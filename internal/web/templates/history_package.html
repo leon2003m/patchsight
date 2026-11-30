@@ -1,0 +1,18 @@
+{{define "content"}}{{with .HistPackage}}
+{{template "histnav" "package"}}
+<form method="get" action="/history/package" class="filter">
+<label>Package name <input name="name" value="{{.Name}}" maxlength="200" size="24" placeholder="openssl" required></label>
+<button type="submit">Show</button>
+</form>
+<p><small>The name of a binary package (for example <code>libssl3</code>) or of its source package (for example <code>openssl</code>). The page lists every time a host showed a CVE for the package.</small></p>
+{{if not .HasName}}<p>Type a package name above and press Show. You will see each CVE of that package, the host where it was open, and how long it stayed open.</p>
+{{else if not .Found}}<div class="note"><strong>No history for {{.Name}}</strong> in the hosts you can see. The name may be wrong, no CVE was ever found for it here, or its history may have been pruned. Container image findings are not listed here: see the CVE timeline.</div>
+{{else}}
+<h2>{{.Name}}</h2>
+<p>{{.Total}} time(s) a host showed a CVE for this package. A fixed finding closes its row; if it comes back it is a new row. "Open for" runs until the finding closed, or until now when it is still open.</p>
+{{template "pagesize" .ListV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .ListV}}</tr>
+{{range .Rows}}<tr><td><a href="{{.CVEURL}}">{{.CVE}}</a></td><td><a href="{{.HostURL}}">{{.Host}}</a></td><td>{{.Sev}}</td><td>{{.Pkg}}</td><td>{{.Installed}}</td><td><a href="{{.OpenedURL}}">{{.Opened}}</a></td><td>{{if .Open}}still open{{else}}{{.Closed}}<br><small>{{.Reason}}</small>{{end}}{{if .Backfilled}} <small class="tag" title="Rebuilt later from a past PatchSight fix: the times are approximate.">(backfilled)</small>{{end}}</td><td>{{.Duration}}</td></tr>
+{{end}}</table></div>{{template "pager" .ListV}}
+{{end}}
+{{end}}{{end}}

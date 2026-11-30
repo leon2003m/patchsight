@@ -1,0 +1,14 @@
+# Optional override: mounts the notification secrets. Use it together with compose.yaml:
+#   docker compose -f deploy/compose.yaml -f deploy/compose.notify.yaml --env-file deploy/.env up -d
+# Both secret files must exist when this file is used. If you configure only one target in
+# [notify], delete the other secret from this file first.
+services:
+  patchsight:
+    secrets:
+      - rocketchat_webhook
+      - matrix_token
+secrets:
+  rocketchat_webhook:
+    file: ${PW_SECRETS_DIR:?set PW_SECRETS_DIR in .env}/rocketchat_webhook
+  matrix_token:
+    file: ${PW_SECRETS_DIR}/matrix_token

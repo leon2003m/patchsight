@@ -1,0 +1,1343 @@
+# Zabbix item keys, formats and status API (v1)
+
+This page is the full reference for the data between Zabbix and PatchSight. It has three parts: what each host sends to
+Zabbix, what PatchSight reads from Zabbix, and what Zabbix reads back from the status API. Read it if you set up Zabbix
+for PatchSight, or if you must explain why a host shows as "not covered".
+
+Why this matters: PatchSight only knows what Zabbix tells it. Bad or missing data must never look like a clean host.
+So PatchSight checks every value strictly and marks a host "unknown" when it is not sure.
+
+Terms used on this page (full list: [GLOSSARY.md](GLOSSARY.md)):
+
+| Term | Meaning here |
+|---|---|
+| host | A Linux computer that Zabbix watches. PatchSight checks it for known security holes. |
+| item | One piece of data that Zabbix collects from a host. Each item has a name, called its **key**. |
+| value | The text that an item holds at one point in time. |
+| [Zabbix Agent 2](GLOSSARY.md#zabbix-agent-2) | The small program on a host that collects items and sends them to Zabbix. |
+| [UserParameter](GLOSSARY.md#userparameter) | A line in the agent configuration that connects an item key to a shell command. |
+| [Trivy](GLOSSARY.md#trivy) | The scanner that PatchSight uses to match package lists against known security holes. |
+| [CVE](GLOSSARY.md#cve) | The public ID of one known security hole, for example `CVE-2026-12345`. |
+| [finding](GLOSSARY.md#finding) | One CVE that affects one package on one host. |
+| [not covered](GLOSSARY.md#not-covered) | PatchSight could not check something. This is **not** the same as "clean". |
+| [tenant](GLOSSARY.md#tenant) | A group of hosts that belongs to one customer or team. |
+
+All inventory values arrive as Zabbix items of type Text from Zabbix Agent 2. PatchSight reads them read-only through
+the Zabbix API (`item.get` and `history.get`). The content is **untrusted data**. PatchSight does these things with it:
+
+- It parses the value strictly.
+- It enforces size limits.
+- It drops invalid lines and counts them.
+- It never runs anything from a value.
+
+## Set it up (copy and paste)
+
+Why: each step below puts one piece in place. Do the steps in this order. The lab files named here are in the
+PatchSight repository. The full install guide is in [RUNBOOK.md](RUNBOOK.md), section 9.
+
+### Step 1. Put the agent scripts on each host
+
+The agent side is in the repository folder `lab/agent/`. Copy it to each host that PatchSight must check. Run these
+commands as root on the host:
+
+```sh
+install -d -m 0755 -o root -g root /usr/local/lib/patchsight
+install -m 0755 -o root -g root lab/agent/pw-*.sh /usr/local/lib/patchsight/
+install -m 0644 -o root -g root lab/agent/patchsight.conf /etc/zabbix/zabbix_agent2.d/patchsight.conf
+```
+
+The scripts must belong to root, and no other user may write to them. `pw-virt-container.sh` must sit next to
+`pw-reboot-required.sh`.
+
+### Step 2. Check the UserParameter lines
+
+The file `/etc/zabbix/zabbix_agent2.d/patchsight.conf` holds one `UserParameter` line per item. These are the main lines:
+
+```
+ForceActiveChecksOnStart=1
+UserParameter=patchsight.dpkg,/usr/local/lib/patchsight/pw-compress.sh pw-dpkg.sh
+UserParameter=patchsight.apt.upgradable,/usr/local/lib/patchsight/pw-compress.sh pw-apt-upgradable.sh
+UserParameter=patchsight.reboot.required,/usr/local/lib/patchsight/pw-reboot-required.sh
+UserParameter=patchsight.virt.container,/usr/local/lib/patchsight/pw-virt-container.sh
+UserParameter=patchsight.virt.machine,/usr/local/lib/patchsight/pw-virt-machine.sh
+UserParameter=patchsight.docker.containers,/usr/local/lib/patchsight/pw-compress.sh pw-docker-containers.sh
+UserParameter=patchsight.dpkg.origin,/usr/local/lib/patchsight/pw-compress.sh pw-dpkg-origin.sh
+UserParameter=patchsight.unmanaged.files,/usr/local/lib/patchsight/pw-compress.sh pw-unmanaged-files.sh
+UserParameter=patchsight.unmanaged.procs,/usr/local/lib/patchsight/pw-compress.sh pw-unmanaged-procs.sh
+UserParameter=patchsight.lang,/usr/local/lib/patchsight/pw-compress.sh pw-lang.sh
+```
+
+Also set these lines in `/etc/zabbix/zabbix_agent2.conf`:
+
+```
+ServerActive=zabbix.example.invalid
+Hostname=web1
+Timeout=30
+```
+
+- `ServerActive` is your Zabbix server or proxy. Do **not** add a `Server=` line.
+- `Hostname` must be the host name in Zabbix.
+- Do not keep the old file `patchwarden.conf` next to the new file. Both define keys, and a key defined twice stops the
+  agent.
+
+### Step 3. Turn on the nightly job for Python, npm and composer packages
+
+Why: package folders in home directories are not readable for the `zabbix` user. A nightly job that runs as root reads
+them and writes one file. The item `patchsight.lang` only reads that file.
+
+```sh
+install -m 0644 lab/agent/pw-lang-scan.service lab/agent/pw-lang-scan.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now pw-lang-scan.timer
+systemctl restart zabbix-agent2
+```
+
+The timer runs the job every night at 03:00 with a random delay of up to one hour. Zabbix reads the result file every
+hour. Both facts are normal: the file is new once per night, and Zabbix reads it once per hour.
+
+### Step 4. Import the Zabbix templates and link them
+
+1. In Zabbix, import `lab/zabbix/patchsight-template.yaml` (template `PatchSight`).
+2. Link the template `PatchSight` to every host that PatchSight must check.
+3. Import `lab/zabbix/patchsight-status-template.yaml` (template `PatchSight status`).
+4. Link the template `PatchSight status` to **one** host that stands for PatchSight itself.
+5. Set the macros on that one host (see Step 6).
+
+### Step 5. Tell PatchSight how to read Zabbix
+
+Put this block in the PatchSight configuration file. The token file holds a read-only Zabbix API token.
+
+```toml
+[zabbix]
+url = "https://zabbix.example.invalid/api_jsonrpc.php"
+token_file = "/run/secrets/zabbix_token"
+poll_interval = "5m"
+host_groups = []
+```
+
+PatchSight sends the token as `Authorization: Bearer`. All keys are in [CONFIG.md](CONFIG.md).
+
+Add these optional blocks for container images, and for applications that Trivy does not know (for example GLPI, a PHP
+application):
+
+```toml
+[images]
+registries = ["registry.example.invalid"]
+
+[advisories]
+enabled = true
+interval = "6h"
+
+[[advisories.app]]
+name = "glpi/glpi"
+repo = "glpi-project/glpi"
+```
+
+- `[images] registries` is the allowlist for the container scan. An empty list turns the container scan off.
+- `[[advisories.app]]` links one application name to its GitHub repository (`owner/name`).
+- More keys are in [CONFIG.md](CONFIG.md), sections `[advisories]` and `[images]`.
+
+### Step 6. Let Zabbix read the PatchSight status
+
+Why: Zabbix can raise an alarm when PatchSight finds critical holes, or when PatchSight itself breaks.
+
+1. Create a password hash for the user `pw-status`. The command asks for a password and prints one line:
+
+   ```sh
+   htpasswd -nB pw-status
+   ```
+
+2. Put that line into the file that Traefik reads as `status_htpasswd`. In the example deployment, this is
+   `secrets/status_htpasswd`.
+3. Set the status listener in the PatchSight configuration:
+
+   ```toml
+   status_listen = "unix:/run/pwstatus/status.sock"
+   ```
+
+4. On the Zabbix host that has the template `PatchSight status`, set these macros:
+
+   | Macro | Value |
+   |---|---|
+   | `{$PW.STATUS.URL}` | `https://<PatchSight host name>/api/v1/status` |
+   | `{$PW.STATUS.USER}` | `pw-status` |
+   | `{$PW.STATUS.PASSWORD}` | the password from step 1 (type: secret text) |
+
+5. Test the endpoint from any computer that may reach it:
+
+   ```sh
+   curl -u pw-status https://<PatchSight host name>/api/v1/status
+   ```
+
+   The answer is JSON that starts with `{"version":1,`.
+
+The Traefik part is in `deploy/traefik-dynamic.yaml` (router `pw-status`, middleware `pw-status-auth`).
+
+## Item keys
+
+Why: every item has one key. This table shows which key carries which data, and how often it updates.
+
+The name `patchwarden.*` (for example `patchwarden.dpkg`) is the legacy name of each key. Agents and templates from
+before the rename still send it. PatchSight reads `patchsight.*` first. It falls back to `patchwarden.*` for each host.
+A host that sends both uses the new key. You can remove the old keys when every host runs the new agent files. The lists
+`stale_items` and `truncated_items` (see "Limits") name the key that the host really uses.
+
+The status API items (`patchsight.status.*` and `patchsight.health[...]`) are in the template `PatchSight status`.
+The old template `patchwarden status` keeps working until you link the new template instead.
+
+| Key | Source | Interval |
+|---|---|---|
+| `patchsight.dpkg` | UserParameter, `dpkg-query` | 1h |
+| `patchsight.apt.upgradable` | UserParameter, `apt-get -s dist-upgrade` (changes nothing on the system) | 1h |
+| `patchsight.reboot.required` | UserParameter `pw-reboot-required.sh`, `0` or `1` (file `/var/run/reboot-required` or running kernel outdated, see below) | 10m |
+| `patchsight.virt.container` | UserParameter `pw-virt-container.sh`, container type (`lxc`, `docker`, ... or `none`), exit 1 = unknown | 1h |
+| `patchsight.virt.machine` | UserParameter `pw-virt-machine.sh`, virtual machine type (`kvm`, `vmware`, ... or `none` = physical), exit 1 = unknown | 1h |
+| `system.sw.os.get` | Built into Zabbix, JSON | 1h |
+| `patchsight.docker.containers` | UserParameter or Docker plugin, see below | 10m |
+| `patchsight.dpkg.origin` | UserParameter, `apt-cache policy` (additive, see "Coverage") | 1h |
+| `patchsight.unmanaged.files` | UserParameter, `dpkg-query -S` (additive) | 1h |
+| `patchsight.unmanaged.procs` | UserParameter, `/proc` + `dpkg-query -S` (additive) | 1h |
+| `patchsight.lang` | UserParameter (`cat` of a file that a root systemd service writes nightly), Python, npm and composer packages | 1h |
+
+"Additive" means that the item adds information. PatchSight works without it, but it then reports "unknown" for that
+part.
+
+Zabbix runs `patchsight.lang` every hour. The root job writes the file once per night. You only need to care about the
+nightly job. If it stops, the file gets old (see "Python, npm and composer packages", rule "State").
+
+The agent side is in `lab/agent/` (`patchsight.conf` and the `pw-*.sh` scripts). The matching Zabbix template is
+`lab/zabbix/patchsight-template.yaml`. Import the template into Zabbix. Copy the agent files to the hosts (see "Set it
+up").
+
+## Compressed values (`#pw-gz1`)
+
+Why: Zabbix cuts a Text item at 65535 bytes (see "Limits"). A big host has a longer package list. So the agent
+compresses the **list items**.
+
+List items are `patchsight.dpkg`, `.apt.upgradable`, `.docker.containers`, `.dpkg.origin`, `.unmanaged.files`,
+`.unmanaged.procs` and `.lang`. The value looks like this:
+
+```
+#pw-gz1 <base64>
+```
+
+A real value looks like this (the compressed form of a one-package list):
+
+```
+#pw-gz1 H4sIAAAAAAACA1MuKNctM1RIKchO50pKLM7gNNUz0jM01TXiTMxNMTPhRBHjAgAZ2+4rLgAAAA==
+```
+
+The parts are:
+
+- The prefix `#pw-gz1 ` with exactly one space.
+- The [Base64](GLOSSARY.md#base64) text (standard alphabet, no line breaks) of the [gzip](GLOSSARY.md#gzip) stream.
+- The gzip stream holds the unchanged plain value. The plain value still starts with its header `#pw-v1 <key>`.
+
+`patchsight.reboot.required`, `patchsight.virt.container`, `patchsight.virt.machine` and `system.sw.os.get` stay
+plain text.
+
+Rules:
+
+- **Plain text stays valid.** Rollouts are mixed, and items can arrive by another route (for example the Docker
+  plugin). PatchSight decides by the prefix. Trailing spaces and newlines after the Base64 text are fine.
+- **Only one level.** If the unpacked value itself starts with `#pw-gz1`, it is invalid.
+- **The size on the wire counts.** What Zabbix stored decides. A value of **65530 bytes or more** counts as cut, plain or
+  compressed. The 5 spare bytes below 65535 cover a cut inside a multi-byte character. The unpacked value may be larger
+  than 65530 bytes. For it, the limits of 4 MiB and 20 000 lines still apply.
+- **Unpacking has a limit.** PatchSight reads at most 4 MiB plus 1 byte from the unpacked data. A hacked host could send
+  a tiny file that unpacks to something huge. The limit stops this. More data is an error. Data after the gzip stream is
+  invalid.
+- **A broken value means not covered.** These cases count as a cut value:
+  - invalid Base64;
+  - a damaged or incomplete gzip stream, or a wrong checksum (CRC);
+  - data after the stream;
+  - a nested or empty value;
+  - a value without a valid `#pw-v1` header.
+
+  For such a value, the item is listed in `truncated_items`. The `coverage_state` is `unknown`. The UI shows
+  "incomplete" and a banner. The collector (the part of PatchSight that reads Zabbix) logs the host and the key, never
+  the value. An empty value or a value without a header never becomes an empty "clean" list.
+
+### What the wrapper does
+
+The script `lab/agent/pw-compress.sh <pw-script.sh>` is the wrapper. It runs one `pw-*.sh` script and prints its output
+in the `#pw-gz1` form. It uses `gzip -n -9`, so the result is always the same for the same input (no timestamp in the
+header).
+
+| Case | What the wrapper does | What Zabbix Agent 2 does | What PatchSight shows |
+|---|---|---|---|
+| The script works | Prints the `#pw-gz1` line on stdout. It drops any stderr text of the script. | Stores the stdout text as the value. | The list, as normal. |
+| The script fails, or prints nothing | Prints **no value** on stdout. It prints a short error text on stderr. It exits with a non-zero status. | Does **not** mark the item "unsupported". It stores the error text as the value. | The item is not covered, because the error text has no `#pw-v1` header. |
+
+Why the wrapper does not use a pipe like `script | gzip`: a pipe would hide the failure behind a valid, empty gzip
+stream. The lab measured the Agent 2 behavior in the table. Agent 2 also mixes stderr into the value. So the wrapper
+drops the stderr text of a script that works.
+
+The `pw-*.sh` scripts themselves still print plain text. Run one directly to debug it. Test the wrapper with
+`bash lab/scripts/test-pw-compress.sh`.
+
+## Formats (text, UTF-8, lines separated by `\n`, fields by `\t`)
+
+Why: PatchSight parses each value with a fixed format. A line that does not fit the format is dropped.
+
+The formats below describe the **plain value** (after unpacking). The first line is always a header `#pw-v1 <key>`.
+Without the header, PatchSight drops the item and counts it as not covered (see above).
+
+### `patchsight.dpkg`
+
+[dpkg](GLOSSARY.md#dpkg) is the package manager of Debian and Ubuntu. This item has one line per package whose files are
+on disk. That means every dpkg state except `not-installed` and `config-files`. So it also lists the states `hold`,
+`deinstall`, `purge`, `half-installed`, `unpacked`, `half-configured` and `triggers-*`. Leftover `rc` packages do not
+count.
+
+```
+#pw-v1 dpkg
+<name>\t<version>\t<arch>\t<source_name>\t<source_version>
+```
+
+- `source_name` and `source_version` are the dpkg values `${source:Package}` and `${source:Version}`. The CVE match
+  needs them, because Debian advisories refer to the source package.
+- The dpkg state (`${db:Status-Status}`) decides, not the wanted state.
+- A package on `hold` (`hi`) misses exactly the security updates. So it must stay in the list.
+- The rule is an exclusion list, not an inclusion list. A new, unknown state in the future is then listed. That gives a
+  false alarm and never a gap.
+- `patchsight.dpkg.origin` uses the same package set.
+
+### `patchsight.reboot.required`
+
+Why: [Trivy](GLOSSARY.md#trivy) only sees the installed package. A fixed kernel that is installed but not running would
+make the host look clean. So the host reports when it must reboot.
+
+The value is exactly `0` or `1`, with exit status 0. A `1` means: reboot the host to finish the security update. The value
+is `1` in these cases:
+
+- The file `/var/run/reboot-required` exists.
+- The running kernel is not the installed one.
+
+The script finds an outdated kernel from dpkg and from `uname -r` (the running kernel release). The kernel is outdated
+if one of these holds:
+
+1. No kernel image package is installed for the running release.
+2. An image of the same flavour has a higher package version. The flavour is a name such as `amd64`, `cloud-amd64`,
+   `generic` or `aws`.
+3. The package of the running release was updated after the boot. Debian keeps the ABI name (the kernel interface
+   version) and changes only the package version. The script compares the package with the text
+   `Debian <ver> (<date>)` at the end of `/proc/version`, or with `/proc/version_signature` on Ubuntu. An unreadable
+   file means outdated.
+
+Special cases:
+
+- **Proxmox** kernels (`proxmox-kernel-` or `pve-kernel-<release>`, also with `-signed`): every update brings a new ABI
+  name, for example `6.8.12-4-pve`. A package is never updated under the running release, so check 3 does not apply.
+  Series meta packages without an ABI number do not count. A running kernel that has a package, and no newer `pve`
+  image, gives `0`.
+- **No kernel image packages** (LXC and Docker guests): only the file counts. This is never an error.
+- **Inside a container:** this means the script `pw-virt-container.sh` reports a positive container type (see below).
+  Then the kernel part is skipped and the result is `0`. The file only counts when it does not come from kernel packages
+  alone (`/var/run/reboot-required.pkgs`).
+- **When in doubt, the value is `1`.**
+
+Limits: live patching, self-built kernels and kernels without a dpkg package are not visible, or they give `1`. A guest
+with installed but unused kernel packages gives `1` all the time. The host then shows "reboot needed" for ever, and a
+reboot does not clear it. Deploy `patchsight.virt.container` to fix this for containers. Test:
+`lab/scripts/test-pw-reboot-required.sh`.
+
+### `patchsight.virt.container`
+
+Why: the kernel packages of a container never run as the kernel of the host. PatchSight must know that a host is a
+container, so that it does not warn about those kernels. A container is a light, isolated environment that shares the
+kernel of its parent host. A virtual machine (VM) is not a container, because a VM has its own kernel.
+
+The value is one lower-case word, with exit status 0. It is the container type from `systemd-detect-virt -c`. The words
+are `lxc`, `lxc-libvirt`, `systemd-nspawn`, `docker`, `podman`, `openvz`, `wsl`, `rkt`, `proot`, `pouch`, or
+`container-other` (a container program that the tool does not know, for example sysbox). The word `none` means: not a
+container.
+
+- Without `systemd-detect-virt`, the script uses these files: `/run/systemd/container`, `/.dockerenv`,
+  `/run/.containerenv`.
+- If the script does not know, it ends with exit status 1 and a short text without that word. Zabbix then marks the item
+  "unsupported". PatchSight reads this as unknown.
+- PatchSight accepts only `none` or a type from the list above. Anything else is unknown, and the value counts as
+  rejected. The host then behaves as it did before this item existed.
+- Only a positive container type has an effect. Its kernel packages never run as the kernel of the host (see
+  [KERNEL-NOISE.md](KERNEL-NOISE.md), "Containers").
+- The script must sit next to `pw-reboot-required.sh`.
+
+Test: `lab/scripts/test-pw-virt-container.sh`.
+
+### `patchsight.virt.machine`
+
+The value is one lower-case word with exit status 0. The script gets it from `systemd-detect-virt -v`. The word is a
+virtual machine type: `kvm`, `qemu`, `vmware`, `microsoft`, `oracle`, `xen`, `bochs`, `uml`, `parallels`, `bhyve`,
+`qnx`, `acrn`, `powervm`, `apple`, `sre`, `google`, `amazon`, `zvm` or `vm-other` (a type that systemd does not know).
+The word `none` means: physical hardware.
+
+- The script has no file fallback. Without `systemd-detect-virt`, or for any other answer, it ends with exit status 1
+  and a short text. Zabbix then marks the item "unsupported". PatchSight reads this as unknown.
+- PatchSight accepts only `none` or a type from the list above. Anything else is unknown, and the value counts as
+  rejected.
+- The value sets the machine type filter on `/vulns` (container image, container host or system container, virtual
+  machine, physical, unknown) and the type column of the host lists.
+- If `patchsight.virt.container` reports a container type, the host is a container. This item then has no effect.
+
+Test: `lab/scripts/test-pw-virt-machine.sh`.
+
+### `patchsight.apt.upgradable`
+
+```
+#pw-v1 apt-upgradable
+<name>\t<current_version>\t<candidate_version>\t<origin_suite>
+```
+
+`origin_suite` is the software source of the update (the suite). Example: `trixie-security` (the security updates of
+the Debian release "trixie"). It is empty if unknown.
+
+### `system.sw.os.get`
+
+This item is a JSON object from Zabbix. PatchSight uses two fields and ignores the others:
+
+- `os_type` must be `linux`.
+- `product_name` must match `^[A-Za-z0-9 ._/()+-]{1,128}$`. The whole value may be at most 64 KiB.
+
+PatchSight maps the name to the OS release that Trivy needs:
+
+| `product_name` | Stored as |
+|---|---|
+| `Debian GNU/Linux 12 (bookworm)` | debian 12 |
+| `Ubuntu 24.04.5 LTS` | ubuntu 24.04 |
+| anything else | a display name only. PatchSight does not match it against CVEs. |
+
+### `patchsight.docker.containers`
+
+```
+#pw-v1 docker
+<container_name>\t<image_ref>\t<image_digest>\t<compose_project>\t<state>\t<compose_working_dir>\t<compose_config_files>
+```
+
+An *image* is the template that a container starts from. A *registry* is the server that stores images. A *compose
+project* is a group of containers that one Docker Compose file starts.
+
+- `compose_working_dir` and `compose_config_files` are the Docker labels `com.docker.compose.project.working_dir` and
+  `com.docker.compose.project.config_files`. They are empty for a container that has no such label.
+- Older agents send only the first five fields. PatchSight accepts that: the two labels are then empty. A line that
+  Zabbix shortened (empty last fields cut off) is read the same way.
+- The two labels are host input and are not trusted. `compose_working_dir` must be an absolute path of at most 512
+  bytes. `compose_config_files` is a comma separated list of such paths, at most 2048 bytes in all. A path must have
+  no control character, no backslash and no `..` element. A value that breaks a rule is dropped (empty). The
+  container line stays valid.
+- Only the MCP tool `list_fix_actions` shows the two labels. No other page shows them.
+
+- `image_digest` is `sha256:...` of the running image (the RepoDigest). It is empty if the image was built on the host.
+- A missing, unsupported or invalid item is **unknown**. It does not mean "no containers".
+- Only the header without any line means: no containers.
+- The item counts like the coverage items below. An "unsupported" item with an old history value is unknown.
+- If the host has another container program but **no** `docker` command, the host is shown as not covered. The other
+  programs are podman, nerdctl or containerd, CRI-O, k3s or crictl, LXD or incus, and `dockerd` or its socket without a
+  command line tool. In this case the script ends without a header and with an exit status that is not 0.
+- One signal is enough to detect a container program: a program file in the usual bin directories or on `PATH`, a
+  runtime socket, or a running runtime process.
+- Only a host without any container program gives the bare header, which means "no containers".
+
+Test: `lab/scripts/test-pw-docker-runtimes.sh`.
+
+### Container scan (visibility only, no fix proposals)
+
+Why: PatchSight can scan the images of running containers with Trivy. A fix proposal for a container makes no sense,
+because you must update the image yourself.
+
+PatchSight derives, for each container, whether Trivy scans its image. The fields come from the host, so PatchSight does
+**not** trust them. Trivy never gets a string from the inventory. It gets only `<registry>/<repo>@sha256:<64 hex>`.
+PatchSight builds that string from these checked parts:
+
+- **Registry:** the host part (`host[:port]`, lower case) must be in the allowlist `[images] registries`. An empty
+  allowlist turns the container scan off. A reference without a registry uses `docker.io`.
+- **Repo path:** components must match `^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`. At most 10 components and 255 bytes.
+  PatchSight drops the tag, because only the digest identifies what runs.
+- **Digest:** must match `^sha256:[0-9a-f]{64}$`. If the `image_ref` contains `@sha256:...`, both must be equal.
+
+Set the allowlist in the PatchSight configuration (see "Set it up", Step 5):
+
+```toml
+[images]
+registries = ["registry.example.invalid", "ghcr.io"]
+```
+
+Cache rules:
+
+- The same digest and the same Trivy database version give no new scan.
+- PatchSight retries a failed scan after 15 minutes.
+- The results belong to the digest, not to the host. They survive every inventory refresh.
+
+The state of each container is one of these:
+
+| State | Meaning |
+|---|---|
+| `scanned` | The scan worked. The counts are real, also when they are 0. |
+| `pending` | PatchSight can scan the image. There is no result yet. |
+| `failed` | The last attempt failed. |
+| `skipped` | PatchSight cannot scan the image. Reasons: no digest because the image was built on the host, the registry is not in the allowlist, the reference is invalid, or the container scan is off. |
+
+**Every state except `scanned` means "not scanned". It never means "clean".** Such a container counts in `not_covered`
+(status API). The "Containers" tab of the host page lists it with the reason. `not_covered` counts containers, not images. Two containers of
+the same image count twice. If the docker item is unknown, `coverage_state` is `unknown` and `not_covered` is `null`.
+
+Findings of successfully scanned images are added to the `findings` of the host:
+
+- They count per container. The same digest in two containers counts twice.
+- They come in addition to the OS package findings of the host.
+- `findings` stays `null` until the OS scan of the host has worked once.
+- The host list and `/vulns` still show only the OS package findings by default. The container CVEs are on the "Vulnerabilities" tab of the host page (source "Container NAME").
+- Container findings create no fix proposals and no rollouts. Update the image by hand.
+
+## Attack path, impact and host IPs of findings
+
+Why: PatchSight ranks findings by how an attacker can reach the hole and what the hole allows. This section lists the
+fields that PatchSight derives for this.
+
+Trivy delivers two things for each finding:
+
+- `CVSS`: scores for each source, with the vectors `V2Vector`, `V3Vector` and `V40Vector`. A [CVSS](GLOSSARY.md#cvss)
+  vector is a short code that describes how an attack works.
+- `CweIDs`: the type of weakness. A [CWE](GLOSSARY.md#cwe) ID is the public number of a kind of software weakness.
+
+PatchSight checks both strictly, like the other fields (pattern and length limit). It drops an invalid value. It never
+takes it over. PatchSight derives the fields below and stores them in `findings`. Old rows read `unknown` until the next
+scan rewrites them.
+
+| Field | Values | Plain meaning |
+|---|---|---|
+| `attack_vector` | `network`, `adjacent`, `local`, `physical`, `unknown` | Where must the attacker be? `network` = anywhere on the network. `adjacent` = in the same local network segment. `local` = logged in on the host. `physical` = at the keyboard. |
+| `priv_required` | `none`, `low`, `high`, `unknown` | How many rights does the attacker need first? |
+| `user_interaction` | `none`, `required`, `unknown` | Must a user do something, for example click a link? |
+| `remote_unauth` | true or false | True when `attack_vector` is `network` and `priv_required` is `none`. That means: anyone on the network can attack without a login. |
+| `impact` | `code-exec`, `auth-bypass`, `privesc`, `memory-corruption`, `info-leak`, `dos`, `other`, `unknown` | What the attacker gets. `privesc` = more rights. `info-leak` = reads secret data. `dos` = stops the service. |
+
+How PatchSight derives them:
+
+- `attack_vector`, `priv_required` and `user_interaction` come from the **most exposed** valid vector over all sources.
+  The order is network, then adjacent, then local, then physical. On a tie, fewer privileges win, then no user
+  interaction. With no valid vector, all three are `unknown`.
+- `impact` comes from the CWE IDs and from keywords in the title. With several hits, the worst wins: code-exec, then
+  auth-bypass, privesc, memory-corruption, info-leak, dos, other. A CWE without an entry gives `other`. Neither a CWE nor
+  a keyword gives `unknown`.
+- `unknown` means "not known". It never means "harmless". The filters on `/vulns` do not hide these findings, unless you
+  set "Hide unknown".
+- Fix proposals (`targets`) carry the same fields. The `target_hash` still comes from CVE, package and versions.
+
+**Host IPs.** Why: the subnet filter in the UI needs the IP address of each host. The collector reads `ip`, `useip` and
+`main` through `host.get` with `selectInterfaces`. PatchSight stores only valid addresses of interfaces with `useip=1`
+(Zabbix uses the IP address, not the DNS name). It stores them per host in `host_ips`. An address is not valid when it
+is empty, `0.0.0.0`, a loopback or multicast address, or a macro. A host without a known IP appears in the subnet
+filter as "IP unknown". It stays in the list unless you set "Hide unknown".
+
+## Coverage (additive): what the CVE scan does not see
+
+Why: Trivy only knows packages from the Linux distribution (the Debian or Ubuntu archive). Software that you install in
+another way is invisible to it. The items in this section report such software, so that PatchSight can say "not
+covered" instead of "clean".
+
+Three more items report software outside the distribution. They have these properties:
+
+- They run as the unprivileged `zabbix` user, read-only, once per hour.
+- A missing, unsupported (Zabbix state "not supported") or invalid item means **unknown** in PatchSight.
+- An empty list means **nothing found**.
+- PatchSight never mixes "unknown" and "nothing found".
+
+### `patchsight.dpkg.origin`
+
+Why: a package that did not come from the Debian or Ubuntu archive (for example from the Docker repository) gets no
+distribution security advisories. An admin must know this.
+
+```
+#pw-v1 dpkg-origin
+@distro\tknown|unknown
+<name>\t<version>\t<origin>
+```
+
+This item lists packages whose **installed version** comes from no Debian or Ubuntu archive.
+
+- The decision uses apt metadata: the `o=` field of the Release file of the package source (`apt-cache policy`). It
+  does not use mirror URLs.
+- `o=Debian` and `o=Ubuntu` count as distribution. This includes the security archive.
+- `origin` is the `o=` value of the first other source, for example `Docker`.
+- `origin` is `unlabeled` if the source has no `o=`.
+- `origin` is `dpkg-status` if the version is only in `/var/lib/dpkg/status` (a .deb file that was installed by hand).
+- The line `@distro unknown` means: no Debian or Ubuntu archive is configured, or the apt lists are missing. No package
+  lines follow, because PatchSight cannot judge the origin.
+- The field `origin` must match `^[A-Za-z0-9._+-]{1,64}$`.
+
+### `patchsight.unmanaged.files`
+
+Why: a program in `/opt` or `/usr/local` was not installed by dpkg. So no distribution advisory covers it.
+
+```
+#pw-v1 unmanaged-files
+<path>
+```
+
+The item lists what dpkg does not manage:
+
+- top-level entries in `/opt`;
+- files in `/usr/local/bin` and `/usr/local/sbin`;
+- non-empty directories directly below `/usr/local/lib` and `/usr/local/share`, except `/usr/local/lib/patchsight`
+  (that folder holds the PatchSight scripts).
+
+The item holds at most 200 entries. A shortened list ends with the line `@truncated`. The item is then also in
+`truncated_items`.
+
+### `patchsight.unmanaged.procs`
+
+Why: a running program that belongs to no dpkg package is outside the scan. This holds even when the program is not in the folders above.
+
+```
+#pw-v1 unmanaged-procs
+<path>
+```
+
+A *process* is a program that runs right now. The item lists the executables of running processes that belong to no
+dpkg package.
+
+- For interpreters (perl, python*, php*, ruby*, node, java, sh, bash, dash, zsh) it lists the script path from the
+  command line. Example: `/usr/bin/perl /usr/local/bin/x` becomes `/usr/local/bin/x`. The interpreter is also listed
+  if it is itself unmanaged.
+- It lists only the path, never the command line.
+- It skips container processes (cgroup names docker, kubepods, libpod, lxc, crio).
+- It holds at most 200 paths. A shortened list ends with `@truncated`.
+
+Limits of the method:
+
+- The `zabbix` user cannot read `/proc/<pid>/exe` of foreign processes. So the path comes from `argv[0]` (the first
+  word of the command line).
+- Processes that rewrite their title are not captured.
+- Relative script paths are not captured.
+
+Path field for both items: `^/[A-Za-z0-9._+/@-]{0,254}$`. The agent scripts replace other characters with `_`. An item
+holds at most 1000 lines.
+
+## Python, npm and composer packages (`patchsight.lang`)
+
+Why: Trivy also knows GitHub advisories for the package systems `pypi` (Python), `npm` (JavaScript) and `composer`
+(PHP). These packages live outside dpkg: pip, virtual environments, `~/.local` and `node_modules`. This item reports
+them. Trivy finds them through an [SBOM](GLOSSARY.md#sbom) (a list of all software parts of a host).
+
+These packages are often in home directories (mode 0700) that the unprivileged `zabbix` user cannot read. So a **root
+systemd job** does the work:
+
+1. The job `pw-lang-scan.service` runs every night. The timer has a random delay.
+2. The job writes its result atomically to `/var/lib/patchsight/lang.txt` (mode 0644).
+3. The UserParameter `pw-lang.sh` only reads that file.
+
+The job is hardened. These are the settings (for developers; you do not need to change them): `ProtectSystem=strict`,
+`ProtectHome=read-only`, only `/var/lib/patchsight` is writable, `PrivateNetwork`, `NoNewPrivileges`,
+`CapabilityBoundingSet=CAP_DAC_READ_SEARCH`, Nice and IO idle priority, and `RuntimeMaxSec`. Setup commands are in "Set it
+up", Step 3.
+
+```
+#pw-v1 lang
+@generated\t<UTC, RFC 3339, e.g. 2026-11-08T03:12:45Z>
+@truncated\t0|1
+<ecosystem>\t<name>\t<version>\t<example_path>\t<count>
+```
+
+- `ecosystem` is `pypi`, `npm` or `composer`.
+- There is one line per `(ecosystem, name, version, role)`.
+- `example_path` is the first location found (sorted).
+- `count` is the number of locations.
+
+**Sources.** The job reads metadata only and never runs anything:
+
+- `*.dist-info/METADATA` and `*.egg-info/PKG-INFO` (`Name:` and `Version:`) in `site-packages` and `dist-packages`.
+- `node_modules/<name>/package.json` and `node_modules/@scope/<name>/package.json`. The `name` must match the
+  directory. Nested folders are also read.
+- Roots: `/home /root /opt /srv /var/www /var/opt /usr/local /usr/lib/node_modules /usr/lib/python3`.
+- The job never searches container storage: `/var/lib/docker`, `/var/lib/containers`, `/var/lib/lxc`, `/var/lib/lxd`,
+  `/var/lib/incus`, and rootless `~/.local/share/containers`, `~/.local/share/docker`, `~/.local/share/incus`.
+
+**composer** covers PHP applications from release tarballs, such as GLPI (an IT asset management program), and their
+bundled libraries. *Vendor* is the folder `vendor/`, where PHP applications keep their libraries. The job reads these
+files:
+
+- `vendor/composer/installed.json` (Composer 1 and 2). It gives the `name` and `version` of each package. A leading `v`
+  is dropped. Development and branch versions such as `dev-main` and `1.x-dev` cannot be matched. The job skips them.
+- `vendor/composer/installed.php`. It gives the root package, which is the application itself (`'name'` and
+  `'pretty_version'`).
+
+How the job finds the version of an application:
+
+1. If the root version is a placeholder or a branch (`dev-main`, `1.0.0+no-version-set`), look for one file
+   `version/<x.y.z>` next to `vendor/`. GLPI ships this way, and its root is only `glpi/glpi` with a placeholder. That
+   file name is then the version.
+2. If there is no such file, the application is listed with the version `unknown`. This means: detected, but not
+   matchable. It is **not covered**, and never "clean". The version `unknown` is allowed only for `composer`.
+
+**Role.** The path in the line decides the role, never the name:
+
+| Path ends with | Role |
+|---|---|
+| `.../vendor/composer/installed.php` | application (root package) |
+| `.../installed.json` | bundled library |
+
+Take the same name and version as an application at one path and as a library at another path. They are two lines. The
+role is part of the key that removes duplicates.
+
+**A found application is not covered, unless you map it to a GitHub repository.** This is true even when it
+has a version. It is also true when Trivy reports findings. Trivy's database only has GitHub advisories for packages from a
+registry. So "0 findings" and "unknown" look the same. The exception: you mapped the application to a GitHub repository
+in `[advisories]`, and the conditions in "GitHub repository advisories" below hold. Libraries are matched, and they do not
+count as not covered. The findings of the application stay visible.
+
+More rules for composer:
+
+- Roots: `/var/www /srv /opt /usr/local /usr/share /home /root`.
+- The composer name is lower case `vendor/name` and matches `^[a-z0-9][a-z0-9._-]{0,99}/[a-z0-9][a-z0-9._-]{0,99}$`.
+- The version starts with a digit and contains neither `dev` nor `no-version-set`.
+- The file, the item and the unit are the same as for pypi and npm.
+- An older PatchSight version drops the line with the unknown ecosystem and counts it as a rejected line. The rest stays
+  valid. You need to do nothing, but update PatchSight to see the composer lines.
+
+**More rules for the whole item:**
+
+- Files that belong to a dpkg package are skipped (`/var/lib/dpkg/info/*.list`, read once). They are already covered as
+  deb packages.
+- The item holds at most 5000 lines. If the job cuts the list, it sets `@truncated 1`. There is no silent cut.
+- PatchSight checks these patterns: pypi name `^[A-Za-z0-9][A-Za-z0-9._-]{0,213}$`; npm name `^(@scope/)?name$` with the
+  characters `[A-Za-z0-9._~-]`; version `^[A-Za-z0-9][A-Za-z0-9.+_~!-]{0,63}$`; path as above; count `1..9999999`.
+  PatchSight drops duplicate keys.
+
+**State.** The state is **unknown**, and never "0 packages", in these cases:
+
+- The file is missing, unreadable, or older than 3 days. Zabbix then marks the item "not supported".
+- The header or `@generated` is invalid.
+- `@generated` is older than 72 hours, or in the future.
+
+A fresh list without lines means: nothing found. While the state is unknown, PatchSight repeats the scan without
+language packages. The last known language findings stay, and the UI marks them "last known".
+
+**CVE match.** For each package, PatchSight puts one component in the SBOM:
+
+| System | Component |
+|---|---|
+| pypi | `pkg:pypi/<name>@<version>` (name in lower case, each of `-_.` becomes `-`) |
+| npm | `pkg:npm/<name>@<version>` (a scope is written as `%40scope/name`) |
+| composer | `pkg:composer/<vendor>/<name>@<version>` (applications with version `unknown` do not go in) |
+
+When the package set changes, the SBOM hash changes, and a new scan runs. Findings carry the ecosystem and an example
+path.
+
+Limit: the GitHub advisory database (and so Trivy) only knows packages that someone published in a registry. GLPI itself
+is not on Packagist (the main composer registry), so it has no advisories there. Its bundled libraries (twig, symfony and
+others) are matched. The application itself is not, and the UI says so. Language findings **never** create an
+apt or Semaphore fix proposal. The proposal text is "manual fix needed". (Semaphore is the tool that runs the fix
+playbooks.)
+
+## GitHub repository advisories (applications)
+
+Why: for an application that is not in a package registry, the only source of advisories is its GitHub repository.
+PatchSight can read them, if you tell it which repository belongs to which application.
+
+There is no agent item for this. The source is the GitHub REST API. You set the mapping in the PatchSight
+configuration, in `[advisories]` and `[[advisories.app]]`:
+
+```toml
+[advisories]
+enabled = true
+interval = "6h"
+token_file = "/run/secrets/github_token"   # optional, raises the rate limit
+
+[[advisories.app]]
+name = "glpi/glpi"
+repo = "glpi-project/glpi"
+```
+
+- `name` is the composer root package, written as in the name pattern above.
+- `repo` is `owner/name` and matches `^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$`. It is not `.`, `..` or
+  `*.git`.
+- The list is your own confirmation that the repository belongs to the application.
+- `token_file` is optional. It holds a read-only GitHub token. The token goes only to the GitHub API host.
+
+Two more ways to get a mapping:
+
+- With `detect_repos = true` (default off), PatchSight makes a **verified suggestion**, and you confirm it in the UI (see
+  "Repository detection" below).
+- **Only a confirmed mapping counts for coverage.** A confirmed mapping is a configuration entry or a UI confirmation. A
+  suggestion never counts.
+
+These are configuration errors, and PatchSight refuses the configuration: duplicate application names, invalid names or repos, `enabled` without any
+entry (when `detect_repos` is off), and unknown keys.
+
+### Fetch
+
+PatchSight fetches advisories with these rules:
+
+- URL: `GET https://api.github.com/repos/{owner}/{repo}/security-advisories?state=published&per_page=100`.
+- It follows the `Link` header (`rel="next"`, same host only) for more pages.
+- It reads each repository once per `interval` (1h to 168h), one after the other.
+- It uses https, a timeout of 30 s and **no redirects**. So the token never leaves the API host.
+- It reads at most 4 MiB per page and at most 20 pages.
+- A limit that is exceeded is a **fetch failure**. It is never a silent cut.
+- It ignores withdrawn advisories (`withdrawn_at`) and unpublished advisories.
+- On an error or on a rate limit (HTTP 403 or 429), the last known advisories stay. PatchSight stores the error and the
+  time. The next try is at the next interval.
+- All text is untrusted. PatchSight stores it as data (control characters removed, text shortened). It shows only
+  `https://github.com/` URLs as links.
+
+### Match
+
+Why: PatchSight must decide for each advisory if it applies to the installed version.
+
+An advisory applies to the application if **any** `vulnerable_version_range` contains the installed version. PatchSight
+does not check the package name or the ecosystem of the advisory.
+
+- **Range grammar:** comparisons separated by commas. The comparisons are `>=`, `>`, `<=`, `<`, `=`, or a bare version.
+  All of them must hold.
+- **Versions:** numeric dot segments. An optional `-pre-release` part sorts before the release. Example: `10.0.9` is
+  older than `10.0.11`.
+- **Needs review:** an advisory is "needs review" when the range or the installed version is unreadable, or when the
+  advisory has no range. It is neither a finding nor "not affected". The UI label is "needs review".
+- **Unknown version:** the version `unknown` never matches.
+
+There is one exception. It applies when all of these hold:
+
+- the advisory has exactly one range;
+- the advisory has exactly one patched version;
+- the installed version is at least as new as the patched version.
+
+Then PatchSight ignores the advisory in two cases:
+
+1. The range is unreadable.
+2. The installed version is on the same major.minor branch as the fix.
+
+On another branch, a matching range stays a finding.
+
+### Findings
+
+A match gives a finding with these fields:
+
+| Field | Value |
+|---|---|
+| ecosystem | `github-repo` |
+| `pkg` | the application name |
+| vulnerability ID | the CVE, otherwise the GHSA ID ([GHSA](GLOSSARY.md#ghsa) = GitHub advisory ID) |
+| title | `summary` |
+| URL | `html_url` |
+| severity | `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`. `null` or unknown becomes `UNKNOWN`. |
+| fixed version | `patched_versions` of the matching range |
+
+These findings count in `findings` and in the status API like all other findings.
+
+- A Trivy scan never replaces them, and it does not create them a second time.
+- Only a new match result replaces them. The causes are: the advisory is withdrawn, the version is outside the range,
+  the application is no longer on the host, or the mapping is removed.
+- If the language inventory of a host is unknown, the last known findings stay.
+- They **never** create a fix proposal. Only `deb` findings do.
+
+### Coverage
+
+Why: "no advisory found" is only safe if PatchSight really asked and got an answer.
+
+The status API field `not_covered` counts applications that are **not** covered. An application is covered only if all of
+these hold:
+
+1. It is mapped.
+2. `enabled = true`.
+3. Its version is known.
+4. The last successful fetch of its repository is younger than 2 x `interval`, and there was one.
+5. No advisory is "needs review".
+
+Zero matching advisories under these conditions is "covered". Otherwise the application stays not covered. The host page
+gives a short phrase for each reason:
+
+| Phrase | Meaning |
+|---|---|
+| `not configured` | No mapping for this application. |
+| `version unknown` | The agent found the application but not its version. |
+| `advisories not fetched yet` | No successful fetch yet. |
+| `advisories stale, last success <time>` | The last successful fetch is too old. |
+| `needs review` | At least one advisory needs a human look. |
+
+The shape of the status API does not change.
+
+Limits:
+
+- The result is only as good as the advisories that the project published.
+- A project without published advisories gives "covered, no findings". The "Software" tab of the host page says so.
+- PatchSight uses the ranges as GitHub published them. A range that reaches further than the patched version also hits
+  that version. Example: range `<= 10.0.11` with patched version `10.0.11`.
+
+### Repository detection (optional, default off)
+
+Why: typing every mapping by hand is slow. PatchSight can look for the repository and suggest one. A human confirms it.
+
+The agent only delivers a name, a version and a path, never a URL. Put these keys under `[advisories]`. All of them need
+`enabled = true`:
+
+```toml
+[advisories]
+enabled = true
+detect_repos = true      # make suggestions
+packagist = false        # true: also ask repo.packagist.org (the composer name leaves your network)
+update_check = false     # true: show "update available" hints
+repo_interval = "24h"    # 1h to 720h
+detect_batch = 3         # 1 to 20 applications per minute round
+```
+
+| Key | Meaning |
+|---|---|
+| `detect_repos` | Make suggestions. |
+| `packagist` | Also ask the outside service Packagist. It needs `detect_repos`. |
+| `update_check` | Make update hints. |
+| `repo_interval` | 1h to 720h, default 24h. Per application it is the time between detections. Per repository it is the time between release checks. |
+| `detect_batch` | 1 to 20, default 3. The number of applications per minute round. |
+
+`enabled` may stand without any `[[advisories.app]]` entry if `detect_repos = true`.
+
+**Candidates.** PatchSight looks only at applications without a mapping. It tries these stages in order. The first stage
+with a verified hit ends the search:
+
+1. Packagist p2 (`https://repo.packagist.org/p2/<vendor>/<name>.json`). It uses `source.url` only if that URL is on
+   GitHub, and only with `packagist = true`. The composer name is then sent to an outside service.
+2. `<vendor>/<name>` directly on GitHub.
+3. A GitHub repository search for the package name (`<name> in:name`). Only the first 5 hits count.
+
+An AI fallback runs only with `[llm] enabled`, and only if nothing was verified. The local AI model names at most 3
+`owner/name` values as strict JSON. PatchSight drops unknown fields and extra text. Every name goes through **the same**
+verification. The source is called `ai`. The UI marks it as an unverified AI guess.
+
+**Verification.** PatchSight shows a candidate only if all of these hold:
+
+- The repository exists. It has no redirect and is not a fork.
+- The file `composer.json` has a `name` that is **exactly equal** to the detected composer name. PatchSight reads it at
+  the tag of the installed version (`<v>` or `v<v>`). If there is no such tag, it reads the default branch.
+
+Special cases:
+
+- An archived repository is allowed, but marked.
+- A known version with no matching tag is allowed, and marked "version tag not found".
+- The version `unknown` gets no tag test.
+- PatchSight only counts unverified candidates (in the log). It never shows them.
+- All answers (GitHub, Packagist, AI) are untrusted. PatchSight checks repo names against the pattern above, caps sizes,
+  and shows texts only through the safe HTML template.
+
+**Rate limit.** A new check runs at most once per `repo_interval`. A round handles at most `detect_batch` applications.
+The GitHub rate limit (403 or 429) ends the round and pauses it for 15 minutes.
+
+**Confirmation.** Why: a mapping is global. It changes the coverage of all tenants. So **only a global admin** may decide.
+A tenant admin is rejected.
+
+1. Open the host page of a host that runs the application, then the "Software" tab.
+2. Find the suggestion for the application.
+3. Click the button "Confirm repo" or "Reject". To undo a confirmed mapping, click "Remove this mapping".
+
+Rules for a decision:
+
+- The host must be in the scope of the admin, and it must run the application.
+- Only an existing suggestion can be confirmed. There is no free text.
+- A mapping from the configuration cannot be overwritten.
+- Every decision writes an audit entry (`app_repo_confirm`, `app_repo_reject` or `app_repo_unconfirm`). The target is the
+  host, with the tenant tag.
+- PatchSight does not suggest a rejected application and repository combination again.
+
+**Effective mapping.** The effective mapping is the configuration plus the confirmed entries. On the same name, the
+configuration wins. At most 100 entries are allowed in total. The advisory fetch reads them again each round. Coverage
+treats a confirmed mapping **exactly like** a configuration entry (same reasons, same conditions). Suggestions never
+change coverage, findings or counts.
+
+**Update hints** (`update_check`). Why: an admin should hear that a newer version of an application exists. This is not a
+security finding.
+
+- For each effective repository, PatchSight reads `GET /repos/{r}/releases`.
+- The highest version among the releases that are neither draft nor prerelease decides. The tag of such a release must
+  be a version without a pre-release part.
+- Without a usable release, the highest stable tag that looks like a version decides (`/tags`).
+- PatchSight compares versions with the logic in "Match".
+- The "Software" tab of the host page shows "Update available: X (installed Y)", with a link to the release page. With the version `unknown`,
+  it shows only "latest: X".
+- **Update hints are not security findings.** They have their own column. They have no influence on `findings`,
+  coverage, the status API or "needs review".
+- The chat gets one line per application and new version, for each chat target. The line names the number of affected
+  hosts. Hosts with a version that cannot be compared do not count.
+- A global target counts all hosts. A tenant target counts only the hosts of its tenant. A host without a tenant goes only
+  to global targets.
+- A restart sends nothing again. A failed send is retried.
+
+## Limits (enforced by PatchSight)
+
+Why: PatchSight must be safe against huge or broken values. These limits protect it, and they also say when PatchSight
+shows "unknown".
+
+- **Size.** An unpacked item value is at most 4 MiB and at most 20 000 lines. Before that, the limit of Zabbix applies. A
+  Text item keeps at most 65535 bytes. A longer value is cut to exactly 65535 bytes **without an error**. The lab measured
+  this, for active and passive checks (see [RUNBOOK.md](RUNBOOK.md), section 9.1). Passive means that the Zabbix server
+  asks the agent. Active means that the agent sends the data. In plain text, 65535 bytes are about 1100 to 1300 dpkg
+  packages. Compressed (`#pw-gz1`), the item holds about three times as many: roughly 3500 to 4300 real packages. The
+  measurements are in RUNBOOK section 9.1 and in `lab/README.md`.
+- **Truncated values** (`ErrTruncated`). PatchSight presumes that every item value of **65530 bytes or more**, as Zabbix
+  stored it (plain or compressed), is cut. It does not accept it. This holds for every item that PatchSight parses. A value
+  just below the limit is accepted as a false alarm. A cut compressed value below the limit is an incomplete gzip
+  stream (`ErrBadEncoding`). It counts as not covered for the same reason. The host is then not covered:
+  - the collector logs one line per host and item, with the length;
+  - the UI shows "incomplete" and the item key;
+  - the status API shows `coverage_state` `unknown` and the key in `truncated_items`.
+
+  Unknown does not mean clean.
+- **Stale values** (`stale_items`). "Stale" means "too old". PatchSight checks `patchsight.dpkg`,
+  `patchsight.apt.upgradable` and all coverage items (origin, unmanaged files and processes, docker, lang). It does not
+  check `system.sw.os.get` and `patchsight.reboot.required`. An item is stale in these cases:
+  - Its newest Zabbix value is older than **24 hours**. This limit is `MaxItemAge`, and you cannot change it.
+  - Its newest value is dated more than 1 hour in the future.
+  - It has no usable date.
+  - The Zabbix item is unsupported (state 1). This happens when an agent run failed. The old history value stays in
+    Zabbix.
+  - `patchsight.dpkg` or `patchsight.apt.upgradable` is missing, or has no value, on a host that is otherwise collected.
+
+  More rules for stale values:
+  - If a coverage item is missing, its source state is already `unknown`. There is no second entry in `stale_items`.
+  - A host without any values is also already `unknown`.
+  - A stale `patchsight.dpkg` list is still applied. Known findings stay visible, but coverage is unknown.
+  - Stale values of the other items never count as current. Their source state is `unknown`.
+  - A non-empty `stale_items` makes `coverage_state` `unknown`. The same is true for `truncated_items`. This comes before
+    the state `no-distro` (see "Status API", `coverage_state`). `not_covered` stays `null`.
+  - The UI shows "outdated" and a banner. The collector logs a warning for each host and item key.
+  - The next fresh value clears the entry.
+- **Incomplete package lists.** These cases also go to `truncated_items`. The UI mark is "incomplete", and the same banner
+  covers them.
+  - For `patchsight.dpkg`, each line that the parser drops counts as incomplete (that package was never scanned). Each
+    rejection of the whole value counts too, also when there are too many lines. A list with only a header and no lines
+    counts too (it is not a real Debian or Ubuntu host). PatchSight still scans the valid lines.
+  - For `patchsight.docker.containers`, each unreadable line counts as incomplete (that container was never scanned).
+  - For `patchsight.apt.upgradable`, each parse error counts. An empty list is normal there.
+  - An error in a coverage item (origin, unmanaged, docker, lang) leaves its source state `unknown`.
+- **Scan limits** (`scan_limits`). They do not come from Zabbix but from the scan. See "Status API" below.
+- **Field size.** A field is at most 256 bytes. Each field has an allowed character pattern: package name
+  `^[a-z0-9][a-z0-9+.-]*$`, version `^[A-Za-z0-9.+:~_-]+$`, arch `^[a-z0-9-]+$`.
+- PatchSight drops lines that do not fit. It counts them as a metric and writes a warning to the log.
+
+## Status API v1 (PatchSight to Zabbix, pull)
+
+Why: Zabbix needs numbers to raise alarms. PatchSight gives them through one HTTP address that Zabbix reads. "Pull" means
+that Zabbix asks PatchSight. PatchSight never writes to Zabbix.
+
+`GET /api/v1/status` returns the fix status of each host. It gives numbers and states only. It never gives CVE IDs,
+package names, AI text or links.
+
+**Security rules for the endpoint:**
+
+- The handler has no password check of its own. Serve it only behind a listener that checks a password.
+- The lab template `lab/zabbix/patchsight-status-template.yaml` uses HTTP Basic Auth. The reverse proxy enforces it.
+- Other HTTP methods give 405. Other paths give 404. The header `Cache-Control: no-store` is set.
+- PatchSight serves it only on the separate `status_listen` listener. An empty value means off. It never serves it on the
+  UI listener. The configuration refuses `status_listen == listen`.
+- The listener is loopback or `unix:` only, unless `status_allow_nonloopback = true`.
+
+In production, do these steps (the copy-paste version is in "Set it up", Step 6):
+
+1. Put Traefik (the reverse proxy) in front of the listener.
+2. Add a `basicAuth` middleware with a bcrypt htpasswd entry. Create it with `htpasswd -nB pw-status`.
+3. Route only `GET /api/v1/status` to the listener.
+4. Use a firewall so that only the proxy reaches the listener.
+5. Keep the password in the Zabbix secret macro `{$PW.STATUS.PASSWORD}`.
+
+**Per tenant:** `GET /api/v1/status/tenant/{id}` returns the same shape for the hosts of one tenant (see
+[TENANTS.md](TENANTS.md), "Per-tenant status endpoint, as built").
+
+- Its `health` has no `skipped_hosts`, `skipped_host_ids`, `unassigned_hosts`, `ambiguous_hosts` and
+  `uninventoried_hosts`.
+- `host_count` counts only the hosts of that tenant.
+- Route each tenant path in Traefik with its own router and its own basic-auth users file. The handler has no password
+  check.
+
+**External assets (optional).** Why: an external asset is a device that has no agent, such as a router. You list it by
+hand, and PatchSight tracks its CVEs (see [EXTERNAL-ASSETS.md](EXTERNAL-ASSETS.md)). With `assets_file` set, both endpoints
+also carry two more objects. Without `assets_file`, the objects are absent, and the answer stays unchanged. On the tenant
+endpoint, they count only the assets of that tenant. They hold numbers only, never asset names or CVE IDs:
+
+```json
+"assets":{"affected":1,"assess":2,"review_due":3,"version_unknown":0},"feeds":{"stale":1}
+```
+
+| Field | Meaning |
+|---|---|
+| `assets.affected`, `assets.assess` | CVEs that no valid review silences. A CVE with several source rows counts once, at its worst state. |
+| `assets.review_due` | The number of assets (not CVEs) whose review is due. |
+| `assets.version_unknown` | The number of assets with an unknown version. |
+| `feeds.stale` | The number of distinct advisory feeds of the counted assets that are older than 2 days, or were never fetched. |
+
+The Zabbix template has one item for each counter, and triggers for them. A stale feed has the priority HIGH.
+
+`null` means unknown. PatchSight never reports it as 0. This is an example answer:
+
+```json
+{"version":1,"generated_at":"2026-11-08T10:00:00Z",
+ "health":{"trivy_db":{"enabled":true,"present":true,"updated_at":"2026-11-08T03:00:00Z","stale":false},
+  "inventory":{"last_ok_at":"2026-11-08T09:58:00Z","age_seconds":120,"last_attempt_at":"2026-11-08T09:58:00Z",
+   "failed":false,"reason":"","stale":false},"host_count":2},
+ "hosts":[
+ {"name":"web1","scan_state":"ok","last_scan_ok":"2026-11-08T09:00:00Z",
+  "findings":{"critical":2,"high":1,"medium":0,"low":0,"unknown":0},
+  "not_affected":0,"open_proposals":1,"awaiting_approval":1,"verified_fixed_7d":3,"rollout_failed":false,
+  "reboot_required":true,"coverage_state":"ok","not_covered":4,"zabbix_name":null},
+ {"name":"new","scan_state":"never","last_scan_ok":null,"findings":null,
+  "not_affected":0,"open_proposals":0,"awaiting_approval":0,"verified_fixed_7d":0,"rollout_failed":false,
+  "reboot_required":null,"coverage_state":"unknown","not_covered":null}]}
+```
+
+### Fields of each host
+
+- `zabbix_name`: the Zabbix technical name, when `name` was derived from it. Example: `"Zabbix server"` for the host
+  `Zabbix-server`. Otherwise it is `null`. It is free text. Do not trust it as HTML. Escape it where you show it.
+- **Host names.** `name` is the PatchSight host name. PatchSight uses it in URLs, store keys and logs. PatchSight builds it
+  from the Zabbix technical name:
+  1. A name that matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` is used unchanged.
+  2. Otherwise, each character outside `[A-Za-z0-9._-]` becomes `-`.
+  3. Runs of `-` collapse into one.
+  4. Leading characters that are not a letter or digit are dropped.
+  5. The result is cut to 128 characters.
+  6. An empty result becomes `zabbix-<hostid>`. The `hostid` is the number that Zabbix gives to the host.
+  7. If a derived name equals the name of another host in the same refresh, the derived host gets `-z<hostid>` added.
+
+  Renaming a host in Zabbix makes it a new host.
+- `truncated_items`, `stale_items` and `scan_limits` are always arrays. They are empty, never `null`.
+- `truncated_items` also names `patchsight.dpkg` or `patchsight.apt.upgradable` in three cases:
+  - PatchSight rejected the item.
+  - The item had a line that PatchSight could not parse. That package is never scanned.
+  - For dpkg, the item had a header and no rows.
+- `stale_items` names the checked items whose newest Zabbix value is older than 24 hours, dated in the future,
+  unsupported or missing. `coverage_state` is then `unknown`.
+- `scan_state`: `never`, `ok` or `failed` (the last attempt). `last_scan_ok` is the last successful scan. A failed attempt
+  keeps it, and it keeps the older `findings`.
+- `reboot_required`: `true` or `false` from `patchsight.reboot.required`. It is `null` when the host did not deliver it.
+
+### `scan_limits`
+
+Why: a scan can work and still be unable to judge everything. These fixed codes say why. They are never text from Trivy.
+
+A non-empty list makes `coverage_state` `unknown` and `not_covered` `null`. The findings that were found still count.
+
+| Code | Meaning |
+|---|---|
+| `os-eol` | Trivy flags the OS release as end of life. Its advisory data stopped. |
+| `os-unknown` | The Trivy database has no data for the release, for example a release newer than the database. PatchSight finds this with a small canary scan (a test scan with one fake package) per release and database version. |
+| `findings-rejected` | Report entries failed the checks and were dropped. |
+| `findings-capped` | There were more than 250000 findings. PatchSight dropped the lowest severities. |
+| `lang-truncated` | The host cut its Python and npm list at 5000 rows. |
+
+The list is the result of the newest successful scan. It clears with the next scan that finds no limit. You need no new
+Zabbix item or trigger. The trigger `coverage_state <> "ok"` in the template already fires.
+
+**Images.** A scan of an image can also work and still not judge it. The codes are `os-eol`, `os-unknown`,
+`findings-rejected` and `no-os-no-packages` (Trivy found neither an OS nor any result section). Then the container counts
+in `not_covered`, like an unscanned one. The host page shows the reason. The findings stay listed and counted in
+`findings`. An image without an OS but with language or binary results stays covered. Example: a scratch image with a Go
+binary.
+
+### Findings and counters
+
+- `findings`: the open counts for each severity. It is `null` until one scan has worked.
+  - The unit is **one CVE per source package build per host**. That is the key `(host, CVE, source package, source
+    version)`. It is not one per binary package. Reason: Trivy repeats every kernel CVE for each binary package of the
+    source `linux` (image, modules, headers, tools and more). That gave about 45000 findings on one Ubuntu host.
+  - A *source package* is the package that holds the program code. A *binary package* is what you install from it. One
+    source package builds many binary packages.
+  - A finding without a known source counts once per package, as before. This covers language packages and rows of scans
+    from before PatchSight stored the source.
+  - The severity of a group is the highest severity of its rows.
+  - Installed kernel builds that are not booted are still counted. Nothing is hidden. In the UI they only get the tier
+    "plan".
+  - The field names are unchanged, and the numbers are smaller. So triggers such as `critical > 0` still work.
+  - Release note for admins: counts and graphs drop on the first scan after an update that introduced this unit.
+  - `findings` also include the CVEs of successfully scanned container images, one count per container (see "Container
+    scan" above).
+- `not_affected`: always present, `0` without assessments. It counts findings (same unit as `findings`) that an admin
+  assessed as not affected, and whose assessment has not expired.
+  - These findings are **not** in `findings`. A finding that is assessed not affected stops counting as open.
+  - It counts as open again in three cases: the assessment expires, a fact it relies on changes, or an admin assesses it
+    again.
+  - The tenant endpoint counts only the hosts of the tenant.
+  - A trigger on `findings` needs no change. Add an item on `not_affected` if you want to graph what was explained away.
+- `parked`: always present. It is an object with the same shape as `findings`. It is `null` exactly when `findings` is
+  `null`. It is all zero when parking is off.
+  - It counts the part of `findings` (same unit, host findings only) that has had no fix for more than
+    `[trivy] park_no_fix_days` days. The default is 30. The value `0` turns it off.
+  - It is **informational**. Those findings are still in `findings`. So totals, triggers and graphs on `findings` do not
+    change.
+  - The UI leaves parked findings out of its default lists and open counts. It shows them as a separate bucket
+    (`/vulns?fix=parked`).
+  - Add an item on `parked` if you want to graph that bucket.
+  - Container image findings are never parked.
+  - The tenant endpoint counts only the hosts of the tenant.
+- `open_proposals`: active proposals. The states are open, approved, started, awaiting_rescan and rescan_stale. A
+  *proposal* is a suggested fix for a finding.
+- `awaiting_approval`: proposals in the state open. In analysis-only mode it counts the recommendations that are not yet
+  verified fixed.
+- `verified_fixed_7d`: proposals that were verified fixed within the last 7 days.
+- `rollout_failed`: `true` when the latest proposal of the host is `failed`. (A rollout is the run of a fix on the host.)
+- `coverage_state`: `ok`, `unknown` or `no-distro`.
+  - `unknown` means that a source is missing or unsupported.
+  - `no-distro` means that the host has no Debian or Ubuntu archive that PatchSight can judge (see
+    `patchsight.dpkg.origin`, line `@distro unknown`).
+  - `not_covered` is the count of uncovered items. It is `null` unless the state is `ok`.
+  - The sources are origin, unmanaged files, unmanaged processes and the docker item. A host that did not deliver the
+    docker item is `unknown`.
+  - Containers without a successful image scan count in `not_covered`, one per container. The reasons are: no digest,
+    registry not in the allowlist, pending, failed, or scanning off.
+
+### `health`: can PatchSight itself be trusted right now?
+
+Why: every host can look green while PatchSight is blind. These fields tell Zabbix about the state of PatchSight itself.
+
+PatchSight only added fields, so `version` stays `1`. **Clients must ignore fields that they do not know.** That means:
+do not fail when a new field appears. The version check in the template rejects only `"version":` followed by something
+other than `1`. Never add a field with that name. The fields hold booleans, RFC 3339 UTC times, counts and fixed codes.
+They never hold error text.
+
+| Field | Meaning |
+|---|---|
+| `trivy_db.enabled` | `false` means that CVE matching is off (`trivy.enabled = false`). Nothing is scanned. |
+| `trivy_db.present` | A readable Trivy database exists. It is `false` when the database is missing, unreadable, or CVE matching is off. |
+| `trivy_db.updated_at` | When the database was built. `null` when it is not present. |
+| `trivy_db.stale` | The database is older than 48 hours, **or it is not present**. So `stale` alone is the alarm. |
+| `inventory.last_ok_at`, `inventory.age_seconds` | The last successful refresh of the host inventory from Zabbix. `null` means never. |
+| `inventory.last_attempt_at` | The last attempt. `null` means no attempt yet. |
+| `inventory.failed` | The last attempt failed. PatchSight keeps the previous inventory, and `last_ok_at` does not move. |
+| `inventory.reason` | `""`, `zabbix_error` (the API call or item read failed), `zero_hosts` or `store_error`. |
+| `inventory.stale` | See below. The server computes it. The Zabbix template only reads the flag. |
+| `host_count` | The hosts in the inventory. It equals the length of `hosts`. |
+| `audit_ok` | See below. |
+| `history_ok`, `history_violations`, `history_failing_since` | The result of the daily history consistency check. See below. |
+| `aggregates_ok`, `aggregates_violations`, `aggregates_failing_since` | The same three values for the check of the derived tables of `/vulns`. See below. |
+| `rollups_ok`, `rollups_violations`, `rollups_failing_since` | The same three values for the check of the host summaries. See below. |
+
+`inventory.stale` is `true` in these cases:
+
+- `failed` is `true`.
+- `last_ok_at` is older than `max(3 x zabbix.poll_interval, 30m)`.
+- No refresh ever succeeded (`last_ok_at` is `null`), and the process has run longer than that limit. This also holds
+  when there was no attempt at all.
+
+PatchSight keeps the state in the database. A restart does not reset a failing refresh to "fine".
+
+**Fields about hosts that PatchSight cannot or does not scan.** These fields are in `inventory`:
+
+| Field | Meaning | What to do |
+|---|---|---|
+| `skipped_hosts` | Hosts of the last refresh that PatchSight could not take at all (no usable Zabbix id, or a name collision that it could not resolve). PatchSight does **not** collect their packages and does **not** scan them. They are not covered. | Alert on `> 0`. The value should stay 0: every other in-scope Zabbix host is collected, also one whose technical name is not a valid host name (see "Host names"). |
+| `skipped_host_ids` | The Zabbix host ids of the skipped hosts. Digits only, at most 20, never a name. | Use them to find the hosts in Zabbix. |
+| `unassigned_hosts`, `ambiguous_hosts` | Hosts of the last stored snapshot that match no `[[tenant]]` block, or more than one (see [TENANTS.md](TENANTS.md)). PatchSight collects and scans them, but they belong to no tenant. Always present. It is 0 without `[[tenant]]` blocks, because every host is then in the implicit tenant `default`. | Fix the tenant `host_groups` in the configuration. |
+| `uninventoried_hosts` | Zabbix hosts of the last refresh that have none of the PatchSight items (neither `patchsight.*` nor the old `patchwarden.*`). Examples: hosts with web checks, SNMP devices, or a host whose template is not linked. Hosts in `zabbix.exclude_host_groups` are not counted. Global endpoint only. Always present. | See the rule below. |
+
+**What to do about `uninventoried_hosts`.** Read this rule with care:
+
+- These hosts are **not** in `hosts`, `host_count` or any coverage count. PatchSight does not call them "uncovered
+  machines". So no coverage trigger in the template fires for them. The template has no item and no trigger for this
+  field.
+- A value above 0 **can still be a coverage gap**. Example: a Linux host where nobody linked the template `PatchSight`.
+  PatchSight does not check that host at all.
+- So PatchSight reports the number on its own. The UI lists these hosts at the bottom of `/hosts`.
+- Recommendation: add a Zabbix item and a trigger on `uninventoried_hosts` if you want an alarm. Open the list in the UI
+  when the value is above 0. Link the template to each host that needs a check. Leave the rest, such as web check hosts
+  and SNMP devices.
+
+**`audit_ok`.** The value is `false` when the check of the audit log chain failed at startup. The causes are:
+
+- rows were rewritten or removed;
+- the chain is corrupt;
+- an `audit_key_file` was never adopted with `-adopt-audit-key`;
+- an adoption failed.
+
+The value is `true` otherwise. It is also `true` when no key is configured. That case only gives a UI banner and a log
+warning. It is in the global endpoint only. Alert on `false`. The check runs at start, so the flag changes at a restart.
+
+**`history_ok`.** The value is `false` while the last daily consistency check of the history tables found a problem.
+`history_violations` is the number of checks that failed. `history_failing_since` is the time (UTC) the check began to
+fail, or `null`. The check runs at start and once per day, so the flag changes at that rhythm. The UI shows the same
+result in the "configuration warnings" banner. The PatchSight log has the names of the failed checks (message
+`HISTORY CONSISTENCY CHECK FAILED`). It is in the global endpoint only. Alert on `false`.
+
+**`aggregates_ok` and `rollups_ok`.** Two more checks of the same kind. `aggregates_*` recomputes the derived tables
+that the `/vulns` lists read (counts, sort data, first-seen dates) from the rows they come from. `rollups_*` recomputes
+the host summaries of the host list. A value of `false` means that a number or the sort order of those pages may be
+wrong. The fields work like the three `history_*` fields: a count of failed checks and the time they began to fail.
+Both are in the global endpoint only. The checks run at start and then every day or every week (see the RUNBOOK).
+`patchsight -verify` runs all three on demand and prints what differs.
+
+**Zero hosts is never accepted.** Why: an empty answer from Zabbix is far more likely a lost permission than a real
+change. A refresh that returns no hosts (after the `zabbix.host_groups` filter) does **not** delete anything, however
+long it lasts. It is a failed refresh with the reason `zero_hosts`. Likely causes: the token lost its permissions, or
+the host group is wrong. This also holds on the first start with an empty database. Then `last_ok_at` stays `null`.
+
+- PatchSight keeps the inventory and the proposals.
+- `inventory.failed` and `inventory.stale` stay `true` until a refresh returns hosts again.
+- There is no timer and no automatic acceptance.
+- An operator who really removed every host must reset the database on purpose.
+
+**Read-time staleness (per host).** Why: a refresh that keeps working must not hide data that stopped updating. When the
+status API and the UI read a host, they check `packages_at`. That is the time Zabbix recorded the package list. If it is
+missing, the time the snapshot was stored counts. If it is older than **24 hours** (`MaxItemAge`):
+
+- `coverage_state` becomes `unknown`;
+- `not_covered` becomes `null`;
+- `patchsight.dpkg` is added to `stale_items`.
+
+This holds whatever the refresh state says. A stale Trivy DB or a short refresh failure do **not** change the state of a
+host. They are global signals only. The global signals never change `coverage_state` of a host. The health triggers
+and what to do when they fire are in [RUNBOOK.md](RUNBOOK.md), section 9.3.
+
+## Priority and location of findings
+
+Why: an admin must know what to fix first. PatchSight derives a priority from severity, attack vector, privileges and
+impact.
+
+- Container image findings (`image_findings`) carry the same derived fields as `findings`: `attack_vector`,
+  `priv_required`, `user_interaction`, `impact` and `remote_unauth`. Old rows read `unknown` until the image is scanned
+  again.
+- PatchSight never stores the **priority**. It derives it each time. The UI shows these labels, in this order of urgency. The labels are display text only: the API and the Zabbix items keep `now`, `soon`, `plan` and `watch`.
+
+| Priority | Label in the UI | When it applies |
+|---|---|---|
+| `now` | `Now` | The vector is `network`, AND `priv_required` is none or unknown, AND the impact is `code-exec`, `auth-bypass`, `memory-corruption` or `info-leak` with a severity above LOW. A data leak counts like code execution. It has a fixed version, or the CVE is on CISA KEV. Without a fix (KEV only): switch the service off or isolate it. |
+| `watch` | `Watch` | The finding would be `now`, but it has no fixed version and the CVE is not on CISA KEV. Nothing to install yet. It is listed and counted, and it becomes `now` at once when a fix appears or the CVE enters KEV. |
+| `plan` | `Plan` | The vector is local, physical or adjacent, AND there is no `info-leak`, AND one of these holds: the impact is `dos` or `other`; the severity is LOW; or it is a local privilege escalation with severity MEDIUM. |
+| `soon` | `Soon` | Everything else. In particular: a network hole that needs a login or user interaction, every local data leak, a network data leak with severity LOW, a local privilege escalation with HIGH or CRITICAL, and **every** finding with an unknown vector or unknown impact. A false alarm is better than a missed vulnerability. |
+
+**Parked findings.** Why: a finding that has no fix for a long time hides the findings that an admin can act on. The
+setting is `[trivy] park_no_fix_days` (default 30, `0` = off). A host finding without a fix, whose `first_seen` is older
+than that, is "parked":
+
+- It is no longer in the default list of `/vulns`.
+- It is no longer in the counters of `/vulns`.
+- It is no longer in the CVE numbers of the host list and the host page.
+- It is no longer in "Hosts by worst open severity".
+- It is in the filter `fix=parked` (`/vulns?fix=parked`). Each of these pages shows the number.
+- `fix=none` still shows all findings without a fix.
+- PatchSight stores nothing for this. When a fix exists, the finding is back in the main list.
+- The status API, the chat and the proposals count unchanged.
+
+**The `/vulns` page.**
+
+- It shows one row per CVE by default. Use `?view=findings` in the address for the per-finding table.
+- The per-finding table lists host package findings and container findings together. It has one row per (host,
+  container, finding).
+- Only containers with a successful image scan deliver rows.
+- The page names the number of unscanned containers on the filtered hosts (failed, pending, skipped). No container row
+  does not mean "clean".
+
+## For developers
+
+This section is for people who change the code. Admins do not need it.
+
+| Topic | Where |
+|---|---|
+| Decode step for `#pw-gz1` (exactly one, before any item is parsed) | `internal/inventory/decode.go` |
+| Error names: `ErrTooLarge` (unpacking read more than `MaxValueBytes`, 4 MiB), `ErrBadEncoding`, `ErrBadHeader`, `ErrTruncated` | `internal/inventory/` |
+| Impact table (CWE to impact) | `internal/vuln/classify.go` |
+| Priority function `Priority` | `internal/store/tier.go` |
+| Status API package | `internal/statusapi` |
+| Attack path columns in `findings` | migration 0017 |
+| Derived fields in `image_findings` | migration 0018 |
+| Repository detection tables | `app_repo_suggestions` (name, repo, source, archived, tag state, checked version, ref, state `pending`, `rejected`, `confirmed` or `superseded`, `checked_at`), `app_repo_checks` (last check per name, number of unverified candidates), `app_repo_mappings` (confirmed mappings) |
+| Update hint tables | `app_release_state` (own table, so no influence on `findings`), `app_update_notified` (send state per target, application and version) |
+| GitHub advisory fields that PatchSight reads | `ghsa_id`, `cve_id`, `html_url`, `summary`, `severity` (`null` = unknown), `state`, `withdrawn_at`, `vulnerabilities[].vulnerable_version_range`, `vulnerabilities[].patched_versions` |
+| Output of GitHub text | only through Go `html/template` |
+| Confirmation endpoint | `POST /hosts/{name}/apps/repo`, fields `action` (`confirm`, `reject` or `unconfirm`), `app`, `repo`. It needs the admin role. Origin and CSRF checks apply, like for every write path. |
+| Lab proofs | `lab/scripts/` (`test-pw-compress.sh`, `test-pw-reboot-required.sh`, `test-pw-virt-container.sh`, `test-pw-virt-machine.sh`, `test-pw-docker-runtimes.sh`, `verify-stale.py`) |
+

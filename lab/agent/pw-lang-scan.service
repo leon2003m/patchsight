@@ -1,0 +1,36 @@
+[Unit]
+Description=PatchSight: inventory Python and npm packages (metadata only)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/patchsight/pw-lang-scan.sh /var/lib/patchsight/lang.txt
+StateDirectory=patchsight
+StateDirectoryMode=0755
+RuntimeMaxSec=1800
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+# Root only to read 0700 home directories: DAC_READ_SEARCH, nothing else.
+User=root
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/patchsight
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UMask=0022

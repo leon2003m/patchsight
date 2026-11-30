@@ -1,0 +1,57 @@
+{{define "content"}}
+{{with .AssetV}}
+<p><a href="/assets">All external assets</a> &middot; <code>{{.Asset.ID}}</code> &middot; tenant {{.Asset.TenantID}} &middot; {{.Asset.Kind}} &middot; {{.Asset.CPEVendor}}:{{.Asset.CPEProduct}} &middot; owner {{.Asset.Owner}}</p>
+<p>Version: {{if .Version}}<strong>{{.Version}}</strong> (from {{if eq .Asset.VersionSource "zabbix"}}a Zabbix item{{else}}the assets file{{end}}){{else}}<span class="unk">unknown</span>{{if .VersionNote}} <span class="warn">{{.VersionNote}}</span>{{end}}{{end}}{{if .ItemAge}} <small>(item value {{.ItemAge}} old)</small>{{end}}.
+{{if not .Version}}Without a version, critical and KEV findings are listed as <strong>assess</strong>.{{end}}</p>
+<p>This page never says an asset is safe. {{if .NotChecked}}<span class="warn">None of its feeds was ever fetched: it is not checked yet.</span>{{else if .AsOf}}No matching advisory known is only a statement about the feed data as of {{.AsOf}}.{{end}}</p>
+{{if .Stale}}<div class="note warn"><strong>Feed stale</strong>: not checked against current advisories.</div>{{end}}
+<h2>Feeds</h2>
+<div class="card tw"><table>
+<tr><th>Feed</th><th>Data as of</th><th>Last success</th><th>State</th></tr>
+{{range .Feeds}}<tr><td><code>{{.Name}}</code></td><td>{{if .Date}}{{.Date}}{{else}}-{{end}}</td><td>{{if .LastOK}}{{ts .LastOK}}{{else}}never{{end}}</td>
+<td>{{if .Stale}}<span class="warn">stale{{if .Never}}, never fetched{{end}}</span>{{else}}current{{end}}{{if .Error}} <small>last error: {{.Error}}</small>{{end}}</td></tr>
+{{end}}</table></div>
+
+<h2>Review</h2>
+<p>{{if .LastReview}}Last review: {{ts .LastReview.At}} by {{.LastReview.User}} ({{.LastReview.Note}}).{{else}}No review yet.{{end}}
+Reviews are due every {{.Asset.ReviewDays}} days.{{if .ReviewDue}} <strong class="warn">Review due.</strong>{{end}}</p>
+{{if $.Admin}}
+<form method="post" action="/assets/{{.Asset.ID}}/review">
+<input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+<label>Review of the whole asset (resets the review timer; it silences nothing) - note, required <textarea name="note" maxlength="2000" rows="2" required></textarea></label>
+<button type="submit">Record review</button>
+</form>
+{{else}}<p>Only admins of this asset's tenant can record a review.</p>{{end}}
+
+<h2>CVEs ({{len .Items}})</h2>
+<p><small>not_affected and mitigated silence one CVE until its feed entry or the asset version changes; then it is listed again. affected only records that a person saw it. Nothing here is ever set automatically.</small></p>
+{{if .Items}}
+<div class="card tw"><table>
+<tr><th>CVE</th><th>State</th><th>Severity</th><th>KEV</th><th>Source</th><th>Reason</th><th>Review</th>{{if $.Admin}}<th>New review</th>{{end}}</tr>
+{{range .Items}}
+<tr>
+<td><code>{{.VulnID}}</code></td>
+<td>{{if .Silenced}}<strong>{{.Review.Verdict}}</strong> (review){{else}}<strong>{{.State}}</strong>{{end}}</td>
+<td class="sev-{{.Severity}}">{{.Severity}}</td>
+<td>{{if .KEV}}yes{{else}}no{{end}}</td>
+<td>{{.Source}}</td>
+<td class="txt">{{.Reason}}</td>
+<td class="txt" data-sort="{{if .Review}}{{.Review.At}}{{end}}">{{if .Review}}{{.Review.Verdict}} by {{.Review.User}}, {{ts .Review.At}}: {{.Review.Note}}{{if .Outdated}} <span class="warn">The feed entry changed since this review: it no longer counts.</span>{{end}}{{else}}none{{end}}</td>
+{{if $.Admin}}<td>
+<form method="post" action="/assets/{{$.AssetV.Asset.ID}}/review">
+<input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="cve" value="{{.VulnID}}">
+<label>Verdict <select name="verdict" required>{{range $.ReviewVerdicts}}<option value="{{.}}">{{.}}</option>{{end}}</select></label>
+<label>Note, required <input name="note" maxlength="2000" required></label>
+<button type="submit">Save</button>
+</form></td>{{end}}
+</tr>
+{{end}}</table></div>
+{{else}}<p>No CVE is listed for this asset in the feed data as of {{if .AsOf}}{{.AsOf}}{{else}}now (nothing was fetched yet){{end}}. That is not a statement that it is free of vulnerabilities.</p>{{end}}
+{{end}}
+
+<h2>Review history ({{len .AssetHistory}})</h2>
+{{if .AssetHistory}}<div class="card tw"><table>
+<tr><th>When</th><th>By</th><th>CVE</th><th>Verdict</th><th>Note</th></tr>
+{{range .AssetHistory}}<tr><td data-sort="{{.At}}">{{ts .At}}</td><td>{{.User}}</td><td>{{if .VulnID}}<code>{{.VulnID}}</code>{{else}}whole asset{{end}}</td><td>{{.Verdict}}</td><td class="txt">{{.Note}}</td></tr>
+{{end}}</table></div>{{else}}<p>None.</p>{{end}}
+{{end}}

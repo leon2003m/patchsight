@@ -1,0 +1,208 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// insertRow inserts a row into table: the columns in set get their value, every other
+// column that is NOT NULL and has no default gets ” (text) or 0 (integer).
+func insertRow(t *testing.T, db *sql.DB, table string, set map[string]any) {
+	t.Helper()
+	rows, err := db.Query(`SELECT name, type, "notnull", dflt_value, hidden FROM pragma_table_xinfo(?)`, table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cols []string
+	var args []any
+	for rows.Next() {
+		var name, typ string
+		var nn, hidden int
+		var dflt sql.NullString
+		if err := rows.Scan(&name, &typ, &nn, &dflt, &hidden); err != nil {
+			t.Fatal(err)
+		}
+		if hidden != 0 {
+			continue
+		}
+		if v, ok := set[name]; ok {
+			cols, args = append(cols, name), append(args, v)
+		} else if nn == 1 && !dflt.Valid {
+			cols = append(cols, name)
+			if strings.EqualFold(typ, "INTEGER") {
+				args = append(args, 0)
+			} else {
+				args = append(args, "")
+			}
+		}
+	}
+	_ = rows.Close()
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(cols)), ",")
+	if _, err := db.Exec(`INSERT INTO `+table+`(`+strings.Join(cols, ",")+`) VALUES (`+ph+`)`, args...); err != nil { // #nosec G202 -- test
+		t.Fatalf("insert into %s: %v", table, err)
+	}
+}
+
+func appliedMigrations(t *testing.T, s *Store, from string) []string {
+	t.Helper()
+	rows, err := s.db.Query(`SELECT name FROM schema_migrations WHERE name >= ? ORDER BY name`, from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+var integMigrations = "0070_sort_side_data.sql 0071_container_seen.sql 0072_repair_container_deploy.sql 0073_tier_watch.sql 0074_rule_days_and_syscontainer_proposals.sql 0075_containers_stale.sql 0080_image_tier_stored.sql 0081_funnel_units.sql 0082_key_class_cells.sql 0090_funnel_act.sql 0100_repair_container_deploy_gap.sql 0110_funnel_images.sql 0120_rowcols_dirty.sql"
+
+// On an empty database the migrations 0070 to 0100 apply in order and the derived tables are consistent.
+func TestIntegMigrationsOnEmptyDatabase(t *testing.T) {
+	s := open(t)
+	if got := strings.Join(appliedMigrations(t, s, "0070"), " "); got != integMigrations {
+		t.Fatalf("applied: %s", got)
+	}
+	verifyAggregates(t, s, "empty database")
+	var v string
+	if err := s.db.QueryRow(`SELECT v FROM summary_state WHERE k='vulns'`).Scan(&v); err != nil || v != "ok" {
+		t.Fatalf("summary_state %q %v", v, err)
+	}
+}
+
+// A database at schema 0069 with host findings (a normal host, a system container with kernel findings),
+// image findings and a KEV entry: the four migrations apply in order, the summary is rebuilt once at
+// start-up, every derived table is consistent, and a second start changes nothing.
+func TestIntegMigrationsFrom0069(t *testing.T) {
+	path := oldSchema(t, "0069_history_episode_fixed_tie.sql")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []struct{ name, virt string }{{"host001.example.org", ""}, {"ct-07.example.org", "lxc"}} {
+		insertRow(t, db, "hosts", map[string]any{"name": h.name, "zabbix_id": h.name, "virt_container": h.virt, "updated_at": "2026-11-01T00:00:00Z"})
+		for _, f := range []struct{ pkg, src, id, fixed string }{
+			{"openssl", "openssl", "CVE-2026-0001", ""},      // would be now, no fix, not KEV: watch
+			{"openssl", "openssl", "CVE-2026-0002", ""},      // KEV, no fix: stays now
+			{"openssl", "openssl", "CVE-2026-0003", "3.0.2"}, // now with a fix
+			{"linux-image-6.1.0-18-amd64", "linux", "CVE-2026-9001", ""},
+			{"linux-libc-dev", "linux", "CVE-2026-9002", "6.1.99"},
+		} {
+			insertRow(t, db, "findings", map[string]any{"host": h.name, "ecosystem": "deb", "vuln_id": f.id, "pkg": f.pkg, "installed": "1", "severity": "HIGH",
+				"fixed_version": f.fixed, "status": "affected", "attack_vector": "network", "priv_required": "none", "impact": "code-exec", "remote_unauth": 1,
+				"source_name": f.src, "source_version": "1", "first_seen": "2026-10-01T00:00:00Z", "last_seen": "2026-11-01T00:00:00Z", "gs": f.src, "gv": "1"})
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO kev(cve,date_added,ransomware) VALUES ('CVE-2026-0002','2026-01-01',0)`); err != nil {
+		t.Fatal(err)
+	}
+	// the group rows that the release at 0069 wrote (kernel groups of the system container included)
+	if _, err := db.Exec(`INSERT INTO finding_groups(` + findingGroupCols + `,sevrank,binaries,maxfix)
+SELECT ` + findingGroupCols + `,1,pkg,fixed_version<>'' FROM findings GROUP BY host, ecosystem, vuln_id, gs, gv`); err != nil {
+		t.Fatal(err)
+	}
+	// the search terms that the release at 0069 wrote when it saved the findings
+	if _, err := db.Exec(`INSERT OR IGNORE INTO vuln_search_terms(vuln_id,term) SELECT vuln_id,vuln_id FROM findings UNION SELECT vuln_id,pkg FROM findings UNION SELECT vuln_id,source_name FROM findings WHERE source_name<>''`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE summary_state SET v='ok' WHERE k='vulns'`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("upgrade from 0069: %v", err)
+	}
+	if got := strings.Join(appliedMigrations(t, s, "0070"), " "); got != integMigrations {
+		t.Fatalf("applied: %s", got)
+	}
+	verifyAggregates(t, s, "after the upgrade")
+	var units int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM funnel_units`).Scan(&units); err != nil || units == 0 {
+		t.Fatalf("funnel_units were not built at start-up: %d rows, %v", units, err)
+	}
+	groups := func(host, where string) int {
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM finding_groups WHERE host=? AND `+where, host).Scan(&n); err != nil { // #nosec G202 -- test
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, c := range []struct {
+		host, where string
+		want        int
+	}{
+		{"host001.example.org", "tier_rank=3", 2}, {"host001.example.org", "tier_rank=0 AND kev=1", 1}, {"host001.example.org", "tier_rank=0 AND fixed_version<>''", 2},
+		{"host001.example.org", "pkg GLOB 'linux-image-*'", 1},
+		{"ct-07.example.org", "pkg GLOB 'linux-image-*'", 0}, {"ct-07.example.org", "tier_rank=3", 1}, {"ct-07.example.org", "1=1", 3},
+	} {
+		if n := groups(c.host, c.where); n != c.want {
+			t.Errorf("%s with %s: %d groups, want %d", c.host, c.where, n, c.want)
+		}
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM finding_groups WHERE vrank NOT BETWEEN 0 AND 5`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("vrank out of range: %d %v", n, err)
+	}
+	s.Close()
+
+	// a second start applies nothing and rebuilds nothing
+	db, err = sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM cve_sort`); err != nil { // a rebuild would bring the rows back
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var after, sorts int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&after)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM cve_sort`).Scan(&sorts)
+	if after != before || sorts != 0 {
+		t.Errorf("second start: %d migrations (was %d), %d cve_sort rows (a rebuild ran)", after, before, sorts)
+	}
+}
+
+// Migration 0072 is idempotent: running its text again inserts nothing.
+func TestIntegMigration0072Idempotent(t *testing.T) {
+	s := open(t)
+	body, err := migrationsFS.ReadFile("migrations/0072_repair_container_deploy.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func() string {
+		var a, b, c int
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM container_deploy`).Scan(&a)
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM hist_digests`).Scan(&b)
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM hist_digests WHERE retired_at IS NULL`).Scan(&c)
+		return fmt.Sprint(a, b, c)
+	}
+	was := count()
+	for i := 0; i < 2; i++ {
+		if _, err := s.db.ExecContext(context.Background(), string(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count() != was {
+		t.Errorf("rows changed: %s, was %s", count(), was)
+	}
+}

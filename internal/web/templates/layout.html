@@ -1,0 +1,130 @@
+{{define "layout"}}<!doctype html>
+<html lang="en"{{if or (eq .Theme "light") (eq .Theme "dark")}} data-theme="{{.Theme}}"{{end}}{{if eq .Palette "classic"}} data-palette="classic"{{end}}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{if .TabTitle}}{{.TabTitle}} - {{end}}{{.Title}} - PatchSight</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/nav.js"></script>
+<script src="/static/sortable.js" defer></script>
+<script src="/static/labels.js" defer></script>
+<script src="/static/rowexpand.js" defer></script>
+<script src="/static/assetadd.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<svg class="defs" width="0" height="0" aria-hidden="true" focusable="false"><defs>
+<pattern id="pw-stripe" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="pt-s1" width="5" height="5"/><rect class="pt-gap" width="2" height="5"/></pattern>
+<pattern id="pw-grid" width="5" height="5" patternUnits="userSpaceOnUse"><rect class="pt-s1" width="5" height="5"/><path class="pt-gapl" d="M0 2.5H5M2.5 0V5"/></pattern>
+<pattern id="pw-dots" width="4" height="4" patternUnits="userSpaceOnUse"><rect class="pt-un" width="4" height="4"/><circle class="pt-gap" cx="2" cy="2" r="1"/></pattern>
+<pattern id="pw-na" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><rect class="pt-na" width="5" height="5"/><rect class="pt-gap" width="1.6" height="5"/></pattern>
+</defs></svg>
+<header class="mast">
+<button type="button" class="navbtn" id="navbtn" aria-label="Menu" aria-controls="nav" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<a class="brand" href="/hosts"><i aria-hidden="true"></i>PatchSight</a>
+<span class="sp"></span>
+<span class="theme" role="group" aria-label="Colour theme"><a{{if or (eq .Theme "auto") (eq .Theme "")}} class="on" aria-current="true"{{end}} href="/theme?set=auto" referrerpolicy="same-origin">Auto</a><a{{if eq .Theme "light"}} class="on" aria-current="true"{{end}} href="/theme?set=light" referrerpolicy="same-origin">Light</a><a{{if eq .Theme "dark"}} class="on" aria-current="true"{{end}} href="/theme?set=dark" referrerpolicy="same-origin">Dark</a></span>
+<span class="palette" role="group" aria-label="Colour palette"><span class="plabel" aria-hidden="true">Colours</span><a{{if ne .Palette "classic"}} class="on" aria-current="true"{{end}} href="/palette?set=default" referrerpolicy="same-origin" title="Colour-blind safe colours">Safe</a><a{{if eq .Palette "classic"}} class="on" aria-current="true"{{end}} href="/palette?set=classic" referrerpolicy="same-origin" title="Classic monitoring colours: red, orange, yellow, blue">Classic</a></span>
+<span class="who">{{.User}}{{if .AnyAdmin}} <span class="role">&middot; admin</span>{{end}}</span>
+<a class="logout" href="{{.LogoutURL}}">Log out</a>
+</header>
+<div class="wrap">
+<nav id="nav" aria-label="Main"><button type="button" class="navclose" id="navclose" aria-label="Close menu"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 5l14 14M19 5L5 19"/></svg></button><a{{if eq .Nav "hosts"}} class="on" aria-current="page"{{end}} href="/hosts">Hosts</a><a{{if eq .Nav "vulns"}} class="on" aria-current="page"{{end}} href="/vulns">Vulnerabilities</a><a{{if eq .Nav "packages"}} class="on" aria-current="page"{{end}} href="/packages">Packages</a><a{{if eq .Nav "containers"}} class="on" aria-current="page"{{end}} href="/containers">Containers</a><a{{if eq .Nav "proposals"}} class="on" aria-current="page"{{end}} href="/proposals">Proposals</a>{{if .HistoryOn}}<a{{if eq .Nav "history"}} class="on" aria-current="page"{{end}} href="/history">History</a>{{end}}{{if .AssetsOn}}<a{{if eq .Nav "assets"}} class="on" aria-current="page"{{end}} href="/assets">Assets</a>{{end}}{{if .ApprovalsOn}}<a{{if eq .Nav "approvals"}} class="on" aria-current="page"{{end}} href="/approvals">Approvals</a>{{end}}<span class="palette navpal" role="group" aria-label="Colour palette"><span class="plabel" aria-hidden="true">Colours</span><a{{if ne .Palette "classic"}} class="on" aria-current="true"{{end}} href="/palette?set=default" referrerpolicy="same-origin" title="Colour-blind safe colours">Safe</a><a{{if eq .Palette "classic"}} class="on" aria-current="true"{{end}} href="/palette?set=classic" referrerpolicy="same-origin" title="Classic monitoring colours: red, orange, yellow, blue">Classic</a></span></nav>
+<div class="scrim" id="navscrim"></div>
+<main id="main" tabindex="-1">
+{{if .RefreshZeroHosts}}<div class="note warn">Inventory refresh is failing: Zabbix returned no hosts, so the previous inventory is kept. Check the Zabbix token permissions and zabbix.host_groups.</div>{{else if .RefreshProblem}}<div class="note warn">Inventory refresh is failing or too old: hosts and findings may be outdated. Check the connection to Zabbix.</div>{{end}}
+{{if .SkippedHosts}}<div class="note warn"><strong>{{.SkippedHosts}} host(s) in Zabbix could not be taken and are NOT scanned</strong>: PatchSight could not give them a usable host name, so their packages are not collected and they are <strong>not covered</strong>. This should not happen: it is a PatchSight problem, not a Zabbix one. Zabbix host id(s): {{range $i, $id := .SkippedHostIDs}}{{if $i}}, {{end}}<code>{{$id}}</code>{{end}}{{if gt .SkippedHosts (len .SkippedHostIDs)}}, ...{{end}}.</div>{{end}}
+{{$n := 0}}{{if .AuditUnkeyed}}{{$n = add $n 1}}{{end}}{{if .AuditFailed}}{{$n = add $n 1}}{{end}}{{if .UnassignedHosts}}{{$n = add $n 1}}{{end}}{{if .AmbiguousHosts}}{{$n = add $n 1}}{{end}}{{range .CheckProblems}}{{$n = add $n 1}}{{end}}{{if .StaleContainerHosts}}{{$n = add $n 1}}{{end}}
+{{if $n}}<details class="note warn cfgwarn"><summary>{{$n}} configuration warning{{if gt $n 1}}s{{end}} &middot; show</summary>
+{{if .AuditFailed}}<div class="cfgitem">Audit log verification FAILED: the history may have been changed or the audit key is not anchored. See the PatchSight log and docs/REFERENCE.md.</div>{{end}}
+{{if .StaleContainerHosts}}<div class="cfgitem"><strong>{{.StaleContainerHosts}} host{{if ne .StaleContainerHosts 1}}s have{{else}} has{{end}} not reported a container list</strong> since {{.StaleContainersSince}} or later. The last known containers and their findings are still shown and counted, marked "last known". A list that is not reported is not "no containers" and not "fixed". They stay until the host reports a list again or leaves the inventory.</div>{{end}}
+{{range .CheckProblems}}<div class="cfgitem"><strong>The {{.Label}} found {{.Count}} problem{{if gt .Count 1}}s{{end}}</strong> (failing since {{.Since}}). {{.Hint}}</div>{{end}}
+{{if .AuditUnkeyed}}<div class="cfgitem">Audit log is not keyed (audit_key_file is not set): someone who can write the database can rewrite it without detection.</div>{{end}}
+{{if .UnassignedHosts}}<div class="cfgitem"><strong>{{.UnassignedHosts}} host(s) match no tenant</strong>: they are scanned like every other host, but belong to no tenant, so only global users (the global admin and viewer groups) see them. Add their Zabbix host group to a <code>[[tenant]]</code> block.</div>{{end}}
+{{if .AmbiguousHosts}}<div class="cfgitem"><strong>{{.AmbiguousHosts}} host(s) match more than one tenant</strong>: this is a configuration error. They are scanned, but belong to no tenant (they are never shown to two tenants). Make the <code>host_groups</code> of the tenants disjoint; the collector log names the host and the tenants.</div>{{end}}
+</details>{{end}}
+{{if .KillSwitch}}<div class="note warn">Kill switch active: no tasks will be started.</div>{{end}}
+{{if .Crumb}}<div class="crumb"><a href="/hosts">Hosts</a> / <span>{{.Crumb}}</span></div>
+{{end}}<div class="phead"><h1>{{.Title}}</h1></div>
+{{template "content" .}}
+</main>
+</div>
+<footer class="foot"><span><span class="dot {{if or .RefreshProblem .KillSwitch}}d-org{{else}}d-grn{{end}}"></span>{{if .RefreshProblem}}Inventory refresh failing or old{{else}}Inventory refresh ok{{end}}</span>{{if .KillSwitch}}<span>Kill switch active</span>{{end}}<span class="sp"></span><span class="hide-s">PatchSight</span></footer>
+</body>
+</html>
+{{end}}
+{{define "vulncount"}}{{if .Scanned}}<span class="vc"><a href="/vulns?host={{.Name}}&amp;location=host" title="Open findings in the packages of this host. Findings in container images are counted next to it, and on the Containers tab and the host page.">{{.OpenTotal}}</a>{{if .ImageFindings}} <span class="imgsum">+ <a href="/vulns?host={{.Name}}&amp;location=container" title="Open findings in the images of the containers of this host (one set per container)">{{thousands .ImageFindings}}</a> in images</span>{{end}}{{if .CriticalActionable}} <a class="chip chip-crit crit-act" href="/vulns?host={{.Name}}&amp;location=host&amp;severity=CRITICAL&amp;fix=available&amp;kernel=active&amp;orphan=none" title="Critical, a fix exists, running kernel: patch these"><b>{{.CriticalActionable}}</b> critical, fixable</a>{{end}}{{if .CriticalRebootNeeded}} <a class="chip chip-crit crit-oth" href="/vulns?host={{.Name}}&amp;location=host&amp;severity=CRITICAL&amp;kernel=reboot" title="Critical, the fixed kernel is already installed: reboot the host"><b>{{.CriticalRebootNeeded}}</b> fixed, reboot pending</a>{{end}}{{if .CriticalNoFix}} <a class="chip chip-crit crit-oth" href="/vulns?host={{.Name}}&amp;location=host&amp;severity=CRITICAL&amp;fix=none&amp;kernel=active&amp;orphan=none" title="Critical, no distro fix yet"><b>{{.CriticalNoFix}}</b> critical, no fix</a>{{end}}{{if .CriticalOrphaned}} <a class="chip chip-crit crit-oth" href="/vulns?host={{.Name}}&amp;location=host&amp;severity=CRITICAL&amp;orphan=only" title="Critical, in packages of an older release that no configured archive carries any more: remove or replace them (the daily upgrade cannot fix them)"><b>{{.CriticalOrphaned}}</b> critical, orphaned</a>{{end}}{{if .CriticalThirdParty}} <a class="chip chip-crit crit-oth" href="/vulns?host={{.Name}}&amp;location=host&amp;severity=CRITICAL&amp;thirdparty=only" title="Critical, no fix, in packages of a third-party repository: the distro tracker entry describes the distro build, not this package; check the vendor's advisories"><b>{{.CriticalThirdParty}}</b> critical, third-party</a>{{end}}{{if .CriticalKernelCleanup}} <a class="chip chip-crit crit-oth" href="/vulns?host={{.Name}}&amp;location=host&amp;severity=CRITICAL&amp;kernel=inactive" title="Critical, in installed kernel builds that are not running: remove them, or patch the host kernel on a container"><b>{{.CriticalKernelCleanup}}</b> critical, old kernel</a>{{end}}{{if .OpenHigh}} <span class="chip chip-high"><b>{{.OpenHigh}}</b> high</span>{{end}}{{if .OpenNoFix}} <span class="chip chip-info nofix"><b>{{.OpenNoFix}}</b> no fix</span>{{end}}{{if .VulnParked}} <a class="chip chip-crit crit-oth" href="/vulns?host={{.Name}}&amp;location=host&amp;fix=parked" title="No fix for a long time: not counted above, still open"><b>{{.VulnParked}}</b> parked{{if .VulnParkedCritical}} ({{.VulnParkedCritical}} critical){{end}}</a>{{end}}</span>{{else}}<span class="unk">not scanned</span>{{end}}{{end}}
+{{define "vec"}}{{if eq .AttackVector "unknown"}}<span class="unk">unknown</span>{{else}}{{.AttackVector}}{{if ne .PrivRequired "unknown"}}, login: {{.PrivRequired}}{{end}}{{if eq .UserInteraction "required"}}, user action{{end}}{{end}}{{if .RemoteUnauth}} <span class="remote" title="Network attack vector and no privileges required">REMOTE, NO LOGIN</span>{{end}}{{end}}
+{{define "impact"}}{{if eq .Impact "unknown"}}<span class="unk">unknown</span>{{else}}{{impactlabel .Impact}}{{end}}{{end}}
+{{define "why"}}<ul class="whychips">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{define "tierbadge"}}<span class="prio prio-{{.}}">{{tierlabel .}}</span>{{end}}
+{{define "prio"}}{{with .Priority}}{{template "tierbadge" .}}{{end}}{{end}}
+{{define "binaries"}}{{if and .SourceName .Binaries}}<br><details><summary>{{len .Binaries}} binary package(s)</summary>{{range .Binaries}}<code>{{.}}</code><br>{{end}}<small>source {{.SourceName}} {{.SourceVersion}}</small></details>{{end}}{{end}}
+{{define "vendorsays"}}{{with .Vendor}}<span class="vendor vendor-{{.Verdict}}">{{vendorlabel .Verdict}}</span> <small>({{.SourceLabel}}{{if .RawState}}: {{.RawState}}{{end}})</small>{{if .Note}}<br><small>{{.Note}}</small>{{end}}{{if .URL}}<br><small><a href="{{.URL}}" rel="noreferrer noopener">{{.SourceLabel}} tracker</a></small>{{end}}{{end}}{{end}}
+{{define "vexsays"}}{{with .Vex}}<span class="vendor vex vex-{{.Status}}">Maintainer says: {{vexlabel .Status}}</span>{{if .Statement}} <small>&mdash; {{.Statement}}</small>{{end}}{{if .Lowered}}<br><small>lowered to Plan, still listed</small>{{else if or (eq .Status "not_affected") (eq .Status "fixed")}}<br><small>not lowered (KEV, high EPSS or a human assessment)</small>{{end}}{{if .Source}}<br><small>{{if .URL}}<a href="{{.URL}}" rel="noreferrer noopener">{{.Source}}</a>{{else}}{{.Source}}{{end}}</small>{{end}}{{end}}{{end}}
+{{define "vexshort"}}{{with .Vex}}<small class="why">Maintainer VEX: {{vexlabel .Status}}{{if .Lowered}} (lowered to Plan){{end}}</small>{{end}}{{end}}
+{{define "vendorshort"}}{{with .Vendor}}<small class="why"><span class="vendor vendor-{{.Verdict}}">{{.SourceLabel}}: {{vendorlabel .Verdict}}</span>{{if .RawState}} <span class="raw">({{.RawState}})</span>{{end}}{{if .URL}} <a href="{{.URL}}" rel="noreferrer noopener">tracker</a>{{end}}</small>{{end}}{{template "vexshort" .}}{{end}}
+{{define "vendorgroupshort"}}{{with .Vendor}}{{$top := index . 0}}<small class="why"><span class="vendor vendor-{{$top.Verdict}}">{{$top.SourceLabel}}: {{vendorlabel $top.Verdict}}</span>{{if $top.RawState}} <span class="raw">({{$top.RawState}})</span>{{end}}{{if gt (len .) 1}} +{{sub (len .) 1}} other{{end}}</small>{{end}}{{end}}
+{{define "vendorgroup"}}{{$g := .}}{{with .Vendor}}{{$top := index . 0}}<span class="vendor vendor-{{$top.Verdict}}">{{vendorlabel $top.Verdict}}</span> <small>({{$top.SourceLabel}}{{if $top.RawState}}: {{$top.RawState}}{{end}}{{if or (gt (len .) 1) $g.VendorNone}}; {{$top.Count}} of {{$g.Findings}} findings{{end}})</small>{{if $top.URL}} <small><a href="{{$top.URL}}" rel="noreferrer noopener">tracker</a></small>{{end}}{{if gt (len .) 1}}<br><small>+{{sub (len .) 1}} other: {{range $i, $v := .}}{{if $i}}{{if gt $i 1}}, {{end}}{{$v.Count}}x {{vendorlabel $v.Verdict}} ({{$v.SourceLabel}}){{end}}{{end}}</small>{{end}}{{if $g.VendorNone}}<br><small>{{$g.VendorNone}} without a verdict</small>{{end}}{{else}}<span class="unk">none</span>{{end}}{{with .Vex}}{{range .}}<br><small>Maintainer VEX: {{.Count}}x {{vexlabel .Status}}</small>{{end}}{{end}}{{end}}
+{{define "ipsnote"}}{{if .IPs}}{{range $i, $ip := .IPs}}{{if $i}}, {{end}}{{$ip}}{{end}}{{else}}<span class="unk">IP unknown</span>{{end}}{{end}}
+{{define "subnetfilter"}}<label>Subnet <input name="subnet" value="{{.FilterSubnet}}" list="networks" placeholder="10.1.0.0/24" maxlength="64" size="20"></label>
+<datalist id="networks">{{range .Networks}}<option value="{{.}}">{{end}}</datalist>
+<label><input type="checkbox" name="hide_unknown" value="1"{{if .HideUnknown}} checked{{end}}> Hide unknown (applies to the filters set)</label>{{end}}
+{{define "assessbadge"}}{{with .Assessment}}{{if .Expired}}<br><span class="warn">assessment expired, reassess</span>{{else if eq .State "under_investigation"}}<br><span class="warn">under investigation{{if .Reason}} ({{.Reason}}){{end}}</span>{{else if eq .State "affected"}}<br><span class="warn">confirmed affected</span>{{end}}{{end}}{{end}}
+{{define "assessedtable"}}<div class="card tw"><table>
+<tr><th>Host</th><th>Severity</th><th>Package</th><th>ID</th><th>Why not affected</th><th>Note</th><th>By</th><th>When</th><th>Expires</th></tr>
+{{range .}}<tr><td><a href="/hosts/{{.Host}}">{{.Host}}</a></td><td class="sev-{{.Severity}}">{{.Severity}}</td><td>{{.DisplayPkg}}</td>
+<td><a href="/cves/{{.VulnID}}">{{.VulnID}}</a> <small><a href="/hosts/{{.Host}}/assess?cve={{.VulnID}}">assess</a></small></td>
+<td class="txt">{{.Assessment.Justification}}</td><td class="txt">{{.Assessment.Note}}</td><td>{{.Assessment.Actor}}</td><td>{{ts .Assessment.CreatedAt}}</td><td>{{ts .Assessment.ExpiresAt}}</td></tr>
+{{end}}</table></div>{{end}}
+{{define "assessedlisttable"}}<div class="card tw"><table>
+<tr><th>ID</th><th>Severity</th><th>Host</th><th>Package</th><th>Location</th><th>Why not affected</th><th>Note</th><th>By</th><th>When</th><th>Expires</th></tr>
+{{range .}}<tr><td class="vid"><a href="/cves/{{.VulnID}}">{{.VulnID}}</a> <small><a href="/hosts/{{.Host}}/assess?cve={{.VulnID}}{{if .Image}}&amp;image={{.Image}}{{end}}">assess</a></small>{{if .Title}}<br><span class="vtitle">{{.Title}}</span>{{end}}</td>
+<td class="sev-{{.Severity}}">{{.Severity}}</td><td><a href="/hosts/{{.Host}}">{{.Host}}</a></td><td>{{.DisplayPkg}}</td>
+<td>{{if .Container}}container {{.Container}}<br><small>{{.ImageRef}}</small>{{else}}host package{{end}}</td>
+<td class="txt">{{.Assessment.Justification}}</td><td class="txt">{{.Assessment.Note}}</td><td>{{.Assessment.Actor}}</td><td>{{ts .Assessment.CreatedAt}}</td><td>{{ts .Assessment.ExpiresAt}}</td></tr>
+{{end}}</table></div>{{end}}
+{{define "assessednote"}}<p><small>Assessed not affected by an admin: the finding stays visible here, but it is not counted as open and is not marked for attention. The assessment expires on the date shown; then the finding is open again. Only a human decision can set it.</small></p>{{end}}
+{{define "aicard"}}{{with .S}}<div class="aihint">
+{{if .Context}}<p><strong>AI preconditions, for context only</strong> (AI-generated text, may be wrong). A human assessment exists for this finding, so no suggestion is made.</p>
+<ul>{{range .Matched}}<li>Ruled out by the fact <code>{{.Fact}}</code> = {{.Value}}: {{.Question}}</li>{{end}}
+{{range .Questions}}<li>No fact <code>{{.Fact}}</code> yet: {{.Question}}</li>{{end}}</ul>
+{{else if .Probable}}<p><strong>Probably not affected</strong> because of {{range $i, $m := .Matched}}{{if $i}}, {{end}}fact <code>{{$m.Fact}}</code> = {{$m.Value}}{{end}}
+<em>(AI suggestion, not an assessment: the finding still counts as open until an admin confirms it)</em>.</p>
+<ul>{{range .Matched}}<li>AI-extracted precondition: {{.Question}} <small>(the host's answer rules the CVE out when it is <code>{{.Safe}}</code>)</small></li>{{end}}</ul>
+<p><small>The wording above is AI-generated and may be wrong; the match itself (the host's fact equals the expected value) is plain code.</small></p>
+{{if $.Admin}}<form method="post" action="/hosts/{{$.Host}}/assess">
+<input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="cve" value="{{$.VulnID}}"><input type="hidden" name="state" value="not_affected">
+{{range $.Relies}}<input type="hidden" name="relies" value="{{.}}">{{end}}
+<label>Justification (choose or confirm) <select name="justification" required>{{range $.Justs}}<option value="{{.}}"{{if eq . $.Selected}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+<label>Note <textarea name="note" maxlength="500" rows="3" required>{{$.Note}}</textarea></label>
+<label>Expires in days (default {{$.DefaultDays}}, at most {{$.MaxDays}}) <input name="expiry_days" type="number" min="1" max="{{$.MaxDays}}" placeholder="{{$.DefaultDays}}"></label>
+<button type="submit">Confirm as not affected</button>
+</form>{{else}}<p><small>Only an admin of the host's tenant can confirm it.</small></p>{{end}}
+{{else}}<p><strong>AI question</strong> (AI-generated, may be wrong): the host has no fact yet for {{if gt (len .Questions) 1}}these preconditions{{else}}this precondition{{end}} of the CVE. Answering records a fact; it does not assess anything.</p>
+{{range .Questions}}{{if $.Admin}}<form method="post" action="/hosts/{{$.Host}}/facts">
+<input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="action" value="set"><input type="hidden" name="key" value="{{.Fact}}">
+<label>{{.Question}} <small>(fact <code>{{.Fact}}</code>)</small> <input name="value" maxlength="200" required placeholder="the AI expects {{.Safe}} to rule the CVE out"></label>
+<label>Expires in days <input name="expiry_days" type="number" min="1" max="{{$.MaxDays}}" placeholder="{{$.DefaultDays}}"></label>
+<button type="submit">Record fact</button>
+</form>{{else}}<p>{{.Question}} <small>(fact <code>{{.Fact}}</code>)</small></p>{{end}}{{end}}
+{{end}}</div>{{end}}{{end}}
+{{define "repoplaybooks"}}{{with .}}<div class="card tw"><table>
+<tr><th>Problem</th><th>Playbook</th><th>Source</th><th>What it does</th><th>Semaphore</th></tr>
+{{range .Groups}}{{$title := .Title}}{{range .Rows}}<tr><td>{{$title}}</td><td><code>{{.Path}}</code></td>
+<td>{{if eq .Source "ai"}}<span class="warn">AI suggestion, not reviewed</span>{{else if eq .Source "header"}}header (reviewed){{else}}configured catalog{{end}}</td>
+<td>{{if .Description}}{{.Description}}{{else}}<span class="unk">no description</span>{{end}}</td>
+<td>{{if eq .TemplateState "found"}}{{range .Templates}}Semaphore template <code>{{.Name}}</code> (#{{.ID}}){{if .Link}} <a href="{{.Link}}" rel="noreferrer noopener">open</a>{{end}}<br>{{end}}{{else if eq .TemplateState "none"}}no Semaphore template yet{{else}}template not checked{{end}}</td></tr>
+{{else}}<tr><td>{{$title}}</td><td colspan="4">No matching playbook in the repository.</td></tr>
+{{end}}{{end}}</table></div>
+{{if .Note}}<p><small>{{.Note}}</small></p>{{end}}{{end}}{{end}}
+{{define "dbwarn"}}{{with .DB}}
+{{if .Missing}}<div class="note warn">Trivy vulnerability DB is missing: no scans run and results may be absent. Update it outside PatchSight.</div>
+{{else if .Stale}}<div class="note warn">Trivy vulnerability DB is older than 48h (updated {{.UpdatedAt}}): results may be outdated.</div>{{end}}
+{{end}}{{end}}
+{{define "uncovered"}}{{if .TruncatedItems}}<span class="warn" title="Value cut off by Zabbix, unreadable or incomplete: {{range .TruncatedItems}}{{.}} {{end}}">incomplete</span> + {{end}}{{if .StaleItems}}<span class="warn" title="Inventory older than 24 hours, missing or unsupported: {{range .StaleItems}}{{.}} {{end}}">outdated</span> + {{end}}{{if .ScanLimits}}<span class="warn" title="The scan could not judge everything: {{range .ScanLimits}}{{.}} {{end}}">limited</span> + {{end}}{{if .NotCovered}}<span class="warn">{{.NotCovered}}</span>{{if .CoverageUnknown}} + unknown{{end}}{{else if .CoverageUnknown}}unknown{{else}}none found{{end}}{{end}}
+
+{{define "sevchips"}}<span class="vc">{{if .Critical}}<span class="chip chip-crit"><b>{{.Critical}}</b> critical</span>{{end}}{{if .High}}<span class="chip chip-high"><b>{{.High}}</b> high</span>{{end}}{{if .Medium}}<span class="chip chip-med"><b>{{.Medium}}</b> medium</span>{{end}}{{if .Low}}<span class="chip chip-low"><b>{{.Low}}</b> low</span>{{end}}{{if .Unknown}}<span class="chip chip-unk"><b>{{.Unknown}}</b> unknown</span>{{end}}</span>{{end}}
+
+{{define "sw"}}<svg class="sw" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><circle class="{{.}}" cx="5" cy="5" r="4.5"/></svg>{{end}}

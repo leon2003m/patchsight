@@ -1,0 +1,7 @@
+# MCP agent API for the lab (docs/MCP.md). NOT part of the default lab config: it is appended to
+# patchsight.toml + patchsight-tenants.toml by `make -C lab/auth mcp-e2e` (patchsight has no include mechanism).
+# A unix socket in the volume shared ONLY with the containers that mount pw-sock (the web proxy and the MCP
+# proxy). The bearer-only oauth2-proxy-mcp in front of it validates the token; PatchSight verifies nothing.
+[mcp]
+enabled = true
+listen = "unix:/run/pw/mcp.sock"

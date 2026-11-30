@@ -1,0 +1,13 @@
+{{define "content"}}
+{{if .Approvals}}
+<div class="card tw"><table class="fit">
+<tr><th>ID</th><th>Time</th><th>Host</th><th>Template</th><th>Parameters</th><th>By</th><th>Status</th><th>Task</th><th>Detail</th></tr>
+{{range .Approvals}}
+<tr><td>{{.ID}}</td><td data-sort="{{.CreatedAt}}">{{ts .CreatedAt}}</td><td>{{.Host}}</td><td>{{.Template}}</td><td><code>{{.Params}}</code></td>
+<td>{{.RequestedBy}}</td><td>{{.Status}}</td><td>{{if .TaskID}}{{.TaskID}}{{end}}</td><td class="txt">{{.Detail}}</td></tr>
+{{end}}
+</table></div>
+{{else}}<div class="card empty"><p><strong>No approvals yet.</strong></p>
+<p>Every approval of a fix is listed here: who approved it, for which host and template, and how the Semaphore task ended. An admin creates one by opening a fix proposal and choosing Approve.</p>
+<p><a class="btnlink" href="/proposals">Open the proposals</a></p></div>{{end}}
+{{end}}

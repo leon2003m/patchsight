@@ -1,0 +1,905 @@
+zabbix_export:
+  version: '8.0'
+  template_groups:
+    - uuid: 76d1c4a579824b4ab29765a782f012db
+      name: Templates
+  templates:
+    - uuid: 65ae5709fc344942aa7a59bb5315c00f
+      template: 'PatchSight status'
+      name: 'PatchSight status'
+      description: |
+        Pulls PatchSight's per-host fix status (GET /api/v1/status, numbers and states only).
+        Apply to ONE host that represents PatchSight. PatchSight never writes to Zabbix.
+        Authentication is HTTP Basic Auth enforced by the reverse proxy: set {$PW.STATUS.USER}
+        and the secret macro {$PW.STATUS.PASSWORD} on that host. null in the JSON means unknown;
+        such items get no value (preprocessing discards null/NaN; never 0, never unsupported).
+        Unknown is raised by the triggers (scan state, coverage state, no scan result).
+      groups:
+        - name: Templates
+      items:
+        - uuid: 62fb4dd0a91345c48f9e90e5bb7f7157
+          name: 'PatchSight: status (raw JSON)'
+          type: HTTP_AGENT
+          key: patchsight.status.raw
+          delay: '{$PW.STATUS.INTERVAL}'
+          history: 1h
+          trends: '0'
+          value_type: TEXT
+          url: '{$PW.STATUS.URL}'
+          authtype: BASIC
+          username: '{$PW.STATUS.USER}'
+          password: '{$PW.STATUS.PASSWORD}'
+          timeout: 10s
+          follow_redirects: 'NO'
+          description: 'Master item: one JSON document for all hosts (status API v1). Credentials come from macros.'
+          preprocessing:
+            - type: NOT_MATCHES_REGEX
+              parameters:
+                - '"version":\s*(?:[^1]|1[.0-9])'
+              error_handler: CUSTOM_ERROR
+              error_handler_params: 'unsupported status API version'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: ffa56fac2277422c9aed43b4fccad0cc
+          name: 'PatchSight health: Trivy DB present'
+          type: DEPENDENT
+          key: 'patchsight.health[trivy_db_present]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: '1 = a readable Trivy DB exists; 0 = missing or CVE matching is off'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.health.trivy_db.present'
+              error_handler: CUSTOM_ERROR
+              error_handler_params: unknown
+            - type: STR_REPLACE
+              parameters:
+                - 'true'
+                - '1'
+            - type: STR_REPLACE
+              parameters:
+                - 'false'
+                - '0'
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: health
+        - uuid: bd73a7887e2e4587b87bf10558ae3ed6
+          name: 'PatchSight health: Trivy DB stale'
+          type: DEPENDENT
+          key: 'patchsight.health[trivy_db_stale]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: '1 = the Trivy DB is older than 48h or not present'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.health.trivy_db.stale'
+              error_handler: CUSTOM_ERROR
+              error_handler_params: unknown
+            - type: STR_REPLACE
+              parameters:
+                - 'true'
+                - '1'
+            - type: STR_REPLACE
+              parameters:
+                - 'false'
+                - '0'
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: health
+        - uuid: bdf0f3825e7d459587c2ffc2db8d7c1c
+          name: 'PatchSight health: Trivy DB updated (unix)'
+          type: DEPENDENT
+          key: 'patchsight.health[trivy_db_updated_ts]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          units: unixtime
+          description: 'When the Trivy DB was built; unsupported = unknown (no DB)'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.health.trivy_db.updated_at'
+              error_handler: CUSTOM_ERROR
+              error_handler_params: unknown
+            - type: JAVASCRIPT
+              parameters:
+                - 'return Math.floor(Date.parse(value) / 1000);'
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: health
+        - uuid: cdd40f3b147c40f096d09a37b9e87ef1
+          name: 'PatchSight health: inventory refresh failed'
+          type: DEPENDENT
+          key: 'patchsight.health[inventory_failed]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: '1 = the last inventory refresh from Zabbix failed (PatchSight keeps the previous inventory)'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.health.inventory.failed'
+              error_handler: CUSTOM_ERROR
+              error_handler_params: unknown
+            - type: STR_REPLACE
+              parameters:
+                - 'true'
+                - '1'
+            - type: STR_REPLACE
+              parameters:
+                - 'false'
+                - '0'
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: health
+        - uuid: 19e7a6f9844f4afc895a7830199680f6
+          name: 'PatchSight health: inventory refresh failure reason'
+          type: DEPENDENT
+          key: 'patchsight.health[inventory_reason]'
+          delay: '0'
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Empty | zabbix_error | zero_hosts | store_error'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.health.inventory.reason'
+              error_handler: CUSTOM_ERROR
+              error_handler_params: unknown
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: health
+        - uuid: e1ec7416d0e84ecaae3a0ece0ffb135d
+          name: 'PatchSight health: inventory age'
+          type: DEPENDENT
+          key: 'patchsight.health[inventory_age]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          units: s
+          description: 'Seconds since the last successful inventory refresh; unsupported = never succeeded'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.health.inventory.age_seconds'
+              error_handler: CUSTOM_ERROR
+              error_handler_params: unknown
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: health
+        - uuid: 4de715a0109e41a3ab7c07701f3a814d
+          name: 'PatchSight health: inventory stale'
+          type: DEPENDENT
+          key: 'patchsight.health[inventory_stale]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: '1 = PatchSight calls its inventory stale: the last refresh failed, the last success is older than the server limit (3 poll intervals, at least 30m), or no refresh ever succeeded since the process started. The limit is computed by PatchSight.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.health.inventory.stale'
+              error_handler: CUSTOM_ERROR
+              error_handler_params: unknown
+            - type: STR_REPLACE
+              parameters:
+                - 'true'
+                - '1'
+            - type: STR_REPLACE
+              parameters:
+                - 'false'
+                - '0'
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: health
+        - uuid: ab2fc8c7de9e49acb31fbec5bef4362b
+          name: 'PatchSight health: host count'
+          type: DEPENDENT
+          key: 'patchsight.health[host_count]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Hosts in PatchSight inventory'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.health.host_count'
+              error_handler: CUSTOM_ERROR
+              error_handler_params: unknown
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: health
+        - uuid: ed47a536d7fc4a7b931be65052e76eb5
+          name: 'PatchSight assets: affected'
+          type: DEPENDENT
+          key: 'patchsight.assets[affected]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'External assets: CVEs in state affected (the version is known and inside an affected range, or the CVE is in KEV with no range data), not silenced by a valid review. Needs attention. The item has no value when PatchSight has no assets file (the JSON has no assets object): preprocessing discards it, it is not unsupported.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.assets.affected'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: assets
+        - uuid: 3dd11a8ffeea41af8a8f537a7f8383d3
+          name: 'PatchSight assets: assess'
+          type: DEPENDENT
+          key: 'patchsight.assets[assess]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'External assets: CVEs that cannot be decided (version unknown with a critical or KEV CVE, or a range that cannot be compared), not silenced by a valid review. Assess them; they are never counted as fine. The item has no value when PatchSight has no assets file (the JSON has no assets object): preprocessing discards it, it is not unsupported.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.assets.assess'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: assets
+        - uuid: 13d0e1ab4eb141c69fb3ee2b528b06e7
+          name: 'PatchSight assets: review due'
+          type: DEPENDENT
+          key: 'patchsight.assets[review_due]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'External assets whose last asset-level review is older than their review_days, or that were never reviewed. The item has no value when PatchSight has no assets file (the JSON has no assets object): preprocessing discards it, it is not unsupported.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.assets.review_due'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: assets
+        - uuid: dcb2e25f3b5344daa5747889f4f5d464
+          name: 'PatchSight assets: version unknown'
+          type: DEPENDENT
+          key: 'patchsight.assets[version_unknown]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'External assets whose version is read from a Zabbix item but is unknown now (item missing, unsupported, too old or not matching). They fall back to the versionless rules. The item has no value when PatchSight has no assets file (the JSON has no assets object): preprocessing discards it, it is not unsupported.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.assets.version_unknown'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: assets
+        - uuid: 0d9a9f3c9f7e48c9b3dd124b018e7cce
+          name: 'PatchSight feeds: stale'
+          type: DEPENDENT
+          key: 'patchsight.feeds[stale]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Advisory feeds (KEV, NVD, vendor CSAF) of the external assets that are older than 2 days or were never fetched. The assets that use them are NOT checked against current advisories. The item has no value when PatchSight has no assets file (the JSON has no assets object): preprocessing discards it, it is not unsupported.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.feeds.stale'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: assets
+      discovery_rules:
+        - uuid: 79bf42e857a74237a4583b73c64172f0
+          name: 'PatchSight: hosts'
+          type: DEPENDENT
+          key: patchsight.status.hosts
+          delay: '0'
+          lifetime: 7d
+          description: 'One entry per inventory host of PatchSight.'
+          master_item:
+            key: patchsight.status.raw
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.hosts[*]'
+          lld_macro_paths:
+            - lld_macro: '{#HOST}'
+              path: $.name
+          item_prototypes:
+            - uuid: cc91ff7db10142c884718ab1634aeafa
+              name: 'PatchSight scan state [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[scan_state,{#HOST}]'
+              delay: '0'
+              history: 30d
+              value_type: TEXT
+              trends: '0'
+              description: 'never | ok | failed'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].scan_state.first()'
+                  error_handler: CUSTOM_ERROR
+                  error_handler_params: unknown
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+            - uuid: 2029648e3240459b9f1016001f138641
+              name: 'PatchSight last successful scan [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[last_scan_ok,{#HOST}]'
+              delay: '0'
+              history: 30d
+              value_type: TEXT
+              trends: '0'
+              description: 'RFC3339 UTC; unsupported = never succeeded'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].last_scan_ok.first()'
+                  error_handler: CUSTOM_ERROR
+                  error_handler_params: unknown
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+            - uuid: e617c497a9d6435d80fb316bfbc4d627
+              name: 'PatchSight last successful scan (unix) [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[last_scan_ok_ts,{#HOST}]'
+              delay: '0'
+              history: 30d
+              value_type: FLOAT
+              trends: 90d
+              units: unixtime
+              description: 'Derived from last_scan_ok; no value = never succeeded (the no scan result trigger fires)'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].last_scan_ok.first()'
+                  error_handler: DISCARD_VALUE
+                - type: NOT_MATCHES_REGEX
+                  parameters:
+                    - '^(null|NaN)$'
+                  error_handler: DISCARD_VALUE
+                - type: JAVASCRIPT
+                  parameters:
+                    - 'return Math.floor(Date.parse(value) / 1000);'
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+            - uuid: 593289ee8f314c5b80fb53ee4edc4afc
+              name: 'PatchSight findings critical [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[findings_critical,{#HOST}]'
+              delay: '0'
+              history: 30d
+              trends: 90d
+              description: 'Open critical findings, one per CVE per source package build (a kernel CVE counts once, not once per binary package); no value = no scan yet (unknown, not 0; see the no scan result trigger)'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].findings.critical.first()'
+                  error_handler: DISCARD_VALUE
+                - type: NOT_MATCHES_REGEX
+                  parameters:
+                    - '^(null|NaN)$'
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+            - uuid: c6faedcf613248d3b5b210f6f293f2e2
+              name: 'PatchSight findings high [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[findings_high,{#HOST}]'
+              delay: '0'
+              history: 30d
+              trends: 90d
+              description: 'Open high findings, one per CVE per source package build (a kernel CVE counts once, not once per binary package)'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].findings.high.first()'
+                  error_handler: DISCARD_VALUE
+                - type: NOT_MATCHES_REGEX
+                  parameters:
+                    - '^(null|NaN)$'
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+            - uuid: 6d3645fa88f74765ab3629881d29ff1e
+              name: 'PatchSight findings medium [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[findings_medium,{#HOST}]'
+              delay: '0'
+              history: 30d
+              trends: 90d
+              description: 'Open medium findings, one per CVE per source package build (a kernel CVE counts once, not once per binary package)'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].findings.medium.first()'
+                  error_handler: DISCARD_VALUE
+                - type: NOT_MATCHES_REGEX
+                  parameters:
+                    - '^(null|NaN)$'
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+            - uuid: 1f6cb07501ef41d7842ca78120d4cd10
+              name: 'PatchSight findings low [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[findings_low,{#HOST}]'
+              delay: '0'
+              history: 30d
+              trends: 90d
+              description: 'Open low findings, one per CVE per source package build (a kernel CVE counts once, not once per binary package)'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].findings.low.first()'
+                  error_handler: DISCARD_VALUE
+                - type: NOT_MATCHES_REGEX
+                  parameters:
+                    - '^(null|NaN)$'
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+            - uuid: 6be3f0761640414fb728b0f757fad426
+              name: 'PatchSight findings unknown severity [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[findings_unknown,{#HOST}]'
+              delay: '0'
+              history: 30d
+              trends: 90d
+              description: 'Open findings with unknown severity, one per CVE per source package build'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].findings.unknown.first()'
+                  error_handler: DISCARD_VALUE
+                - type: NOT_MATCHES_REGEX
+                  parameters:
+                    - '^(null|NaN)$'
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+            - uuid: 3abdb829ca69498bbce2932fc09affc1
+              name: 'PatchSight open proposals [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[open_proposals,{#HOST}]'
+              delay: '0'
+              history: 30d
+              trends: 90d
+              description: 'Active fix proposals'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].open_proposals.first()'
+                  error_handler: CUSTOM_ERROR
+                  error_handler_params: unknown
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+            - uuid: 24cca6c861e449e5804d8f296bcb6ea0
+              name: 'PatchSight proposals awaiting approval [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[awaiting_approval,{#HOST}]'
+              delay: '0'
+              history: 30d
+              trends: 90d
+              description: 'Proposals waiting for an admin'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].awaiting_approval.first()'
+                  error_handler: CUSTOM_ERROR
+                  error_handler_params: unknown
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+            - uuid: 191d7e825134489aaa8c6ee2dda55091
+              name: 'PatchSight verified fixed (7d) [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[verified_fixed_7d,{#HOST}]'
+              delay: '0'
+              history: 30d
+              trends: 90d
+              description: 'Proposals verified fixed in the last 7 days'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].verified_fixed_7d.first()'
+                  error_handler: CUSTOM_ERROR
+                  error_handler_params: unknown
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+            - uuid: f3b0c94713264d1299d5bdb97211a1ce
+              name: 'PatchSight rollout failed [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[rollout_failed,{#HOST}]'
+              delay: '0'
+              history: 30d
+              trends: 90d
+              description: '1 = the latest proposal''s rollout failed'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].rollout_failed.first()'
+                  error_handler: CUSTOM_ERROR
+                  error_handler_params: unknown
+                - type: STR_REPLACE
+                  parameters:
+                    - 'true'
+                    - '1'
+                - type: STR_REPLACE
+                  parameters:
+                    - 'false'
+                    - '0'
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+            - uuid: c4b2db7e142c4c9582c3a347c35f892c
+              name: 'PatchSight reboot required [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[reboot_required,{#HOST}]'
+              delay: '0'
+              history: 30d
+              trends: 90d
+              description: '1/0; no value = unknown'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].reboot_required.first()'
+                  error_handler: DISCARD_VALUE
+                - type: NOT_MATCHES_REGEX
+                  parameters:
+                    - '^(null|NaN)$'
+                  error_handler: DISCARD_VALUE
+                - type: STR_REPLACE
+                  parameters:
+                    - 'true'
+                    - '1'
+                - type: STR_REPLACE
+                  parameters:
+                    - 'false'
+                    - '0'
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+            - uuid: 47d1bec7cdfe4224ae6c1bdbd9b6e412
+              name: 'PatchSight coverage state [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[coverage_state,{#HOST}]'
+              delay: '0'
+              history: 30d
+              value_type: TEXT
+              trends: '0'
+              description: 'ok | unknown | no-distro'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].coverage_state.first()'
+                  error_handler: CUSTOM_ERROR
+                  error_handler_params: unknown
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+            - uuid: f073a56d508944aba11d097517439953
+              name: 'PatchSight not covered by CVE scan [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[not_covered,{#HOST}]'
+              delay: '0'
+              history: 30d
+              trends: 90d
+              description: 'Software the scan does not cover; no value unless coverage state is ok (coverage unknown trigger)'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].not_covered.first()'
+                  error_handler: DISCARD_VALUE
+                - type: NOT_MATCHES_REGEX
+                  parameters:
+                    - '^(null|NaN)$'
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+          trigger_prototypes:
+            - uuid: 074741a115e94f98bbb21227668bd3af
+              expression: 'last(/PatchSight status/patchsight.status[findings_critical,{#HOST}])>0'
+              name: 'PatchSight: {#HOST} has critical findings'
+              priority: HIGH
+              description: 'At least one open critical finding. Not raised while the count is unknown.'
+              tags:
+                - tag: component
+                  value: patchsight
+            - uuid: 13289e14b7474a0aab43f47969413f9b
+              expression: 'last(/PatchSight status/patchsight.status[scan_state,{#HOST}])="failed" or last(/PatchSight status/patchsight.status[scan_state,{#HOST}])="never" or (now()-last(/PatchSight status/patchsight.status[last_scan_ok_ts,{#HOST}]))>{$PW.SCAN.MAXAGE}'
+              name: 'PatchSight: {#HOST} scan failed or stale'
+              priority: AVERAGE
+              description: 'Last scan failed, never ran, or the last successful scan is older than {$PW.SCAN.MAXAGE} seconds.'
+              tags:
+                - tag: component
+                  value: patchsight
+            - uuid: 5a4e04ba51cd4b84a244d6b988744925
+              expression: 'nodata(/PatchSight status/patchsight.status[last_scan_ok_ts,{#HOST}],{$PW.SCAN.MAXAGE})=1'
+              name: 'PatchSight: {#HOST} no scan result'
+              priority: AVERAGE
+              description: 'The status endpoint has delivered no successful-scan time for {$PW.SCAN.MAXAGE} seconds: the host was never scanned successfully or has no inventory (for example a host that is not an agent host). Unknown, not clean.'
+              tags:
+                - tag: component
+                  value: patchsight
+            - uuid: 2b0a0f6ffc9346fe85350ce018689280
+              expression: 'last(/PatchSight status/patchsight.status[rollout_failed,{#HOST}])=1'
+              name: 'PatchSight: {#HOST} rollout failed'
+              priority: AVERAGE
+              description: 'The latest fix rollout (Semaphore task) failed.'
+              tags:
+                - tag: component
+                  value: patchsight
+            - uuid: aef10edfaadc4ab0b534c62e1a287b63
+              expression: 'last(/PatchSight status/patchsight.status[coverage_state,{#HOST}])<>"ok"'
+              name: 'PatchSight: {#HOST} coverage unknown'
+              priority: INFO
+              description: 'At least one coverage source is unknown (or no distro archive); not-covered software cannot be judged.'
+              tags:
+                - tag: component
+                  value: patchsight
+      macros:
+        - macro: '{$PW.HOSTS.DROPWINDOW}'
+          value: 1d
+          description: 'Window for the host count drop trigger: it fires while the count is below its maximum within this window.'
+        - macro: '{$PW.SCAN.MAXAGE}'
+          value: '129600'
+          description: 'Max age of the last successful scan in seconds (default 36h).'
+        - macro: '{$PW.STATUS.INTERVAL}'
+          value: 5m
+        - macro: '{$PW.STATUS.NODATA}'
+          value: 15m
+          description: 'No value from the status endpoint for this long raises the no-data trigger (3 poll intervals).'
+        - macro: '{$PW.STATUS.PASSWORD}'
+          type: SECRET_TEXT
+          description: 'HTTP Basic Auth password for the status endpoint (set on the host).'
+        - macro: '{$PW.STATUS.URL}'
+          value: 'https://patchsight.example.invalid/api/v1/status'
+          description: 'Status API URL behind the authenticating reverse proxy.'
+        - macro: '{$PW.STATUS.USER}'
+          value: pw-status
+          description: 'HTTP Basic Auth user for the status endpoint.'
+  triggers:
+    - uuid: e83dd656c5e74d868b2ba627714720b3
+      expression: 'last(/PatchSight status/patchsight.health[trivy_db_present])=0 or last(/PatchSight status/patchsight.health[trivy_db_stale])=1'
+      name: 'PatchSight: Trivy DB stale or missing'
+      priority: HIGH
+      description: 'The vulnerability DB is missing, older than 48h, or CVE matching is off. New CVEs are NOT being matched: every host may look green while it is vulnerable. Update the DB (RUNBOOK).'
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: health
+    - uuid: a754080f302648999a3854c851e09cfe
+      expression: 'last(/PatchSight status/patchsight.health[inventory_failed])=1 or last(/PatchSight status/patchsight.health[inventory_stale])=1'
+      name: 'PatchSight: inventory refresh failing or too old'
+      priority: HIGH
+      description: 'PatchSight cannot refresh the host inventory from Zabbix (see item inventory_reason: zabbix_error, zero_hosts, store_error), the last success is too old, or none ever succeeded since the start (the server decides, see health.inventory.stale). Zero hosts is never accepted: the old inventory is kept and this stays on until hosts are back. Scans run on old data.'
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: health
+    - uuid: b7f349281ff44e0f8efa71bc7ba2928a
+      expression: 'nodata(/PatchSight status/patchsight.status.raw,{$PW.STATUS.NODATA})=1 or nodata(/PatchSight status/patchsight.health[inventory_failed],{$PW.STATUS.NODATA})=1 or nodata(/PatchSight status/patchsight.health[inventory_stale],{$PW.STATUS.NODATA})=1 or nodata(/PatchSight status/patchsight.health[trivy_db_stale],{$PW.STATUS.NODATA})=1'
+      name: 'PatchSight: no data from the status endpoint'
+      priority: HIGH
+      description: 'No value from the status endpoint for {$PW.STATUS.NODATA}: PatchSight is down, the proxy or Basic Auth credentials are wrong, the raw item is unsupported (HTTP error, unsupported API version) or the health fields are missing.'
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: health
+    - uuid: f609e8ed0ecf4f6b9fa76c2756f5fc4f
+      expression: 'last(/PatchSight status/patchsight.health[host_count])<max(/PatchSight status/patchsight.health[host_count],{$PW.HOSTS.DROPWINDOW})/2'
+      recovery_mode: NONE
+      name: 'PatchSight: host count dropped by more than half'
+      priority: HIGH
+      description: 'The number of hosts in the inventory is less than half of the maximum of the last {$PW.HOSTS.DROPWINDOW}. Many hosts left the inventory at once (host group, template, token permissions): they are no longer scanned or reported. Does NOT resolve by itself: check the cause, then close it manually.'
+      manual_close: 'YES'
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: health
+    - uuid: f3698763cd67432fb304bfce7931a078
+      expression: 'last(/PatchSight status/patchsight.health[host_count])<max(/PatchSight status/patchsight.health[host_count],{$PW.HOSTS.DROPWINDOW}) and last(/PatchSight status/patchsight.health[host_count])>=max(/PatchSight status/patchsight.health[host_count],{$PW.HOSTS.DROPWINDOW})/2'
+      name: 'PatchSight: host count dropped'
+      priority: WARNING
+      description: 'The number of hosts in the inventory is lower than the maximum of the last {$PW.HOSTS.DROPWINDOW}, but not by more than half. A host left the inventory (host group, template, removal). Recovers by itself when the window has passed.'
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: health
+    - uuid: 52cb2f96e098419a972925ddd7c3aff0
+      expression: 'last(/PatchSight status/patchsight.health[host_count])=0'
+      name: 'PatchSight: no hosts in the inventory'
+      priority: HIGH
+      description: 'PatchSight has no hosts at all: nothing is scanned. Usually a lost token permission or a wrong host group; PatchSight keeps the old inventory then (see inventory_reason zero_hosts). Resolves when hosts are back.'
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: health
+    - uuid: 1c3077f8d81d434d81f3439ad4b1d6b9
+      expression: 'last(/PatchSight status/patchsight.assets[affected])>0'
+      name: 'PatchSight: external assets affected'
+      priority: HIGH
+      description: 'At least one external asset has a CVE in state affected that no valid review silences. Open the assets page of patchsight.'
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: assets
+    - uuid: 686f7c8fea624bf9a7f5bdd1f21ab177
+      expression: 'last(/PatchSight status/patchsight.assets[assess])>0'
+      name: 'PatchSight: external assets to assess'
+      priority: AVERAGE
+      description: 'At least one external asset has a CVE that cannot be decided (unknown version with a critical or KEV CVE, or an incomparable range). It is not counted as fine: assess it on the assets page.'
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: assets
+    - uuid: c26edf708def4fd08007e57386e33c08
+      expression: 'last(/PatchSight status/patchsight.assets[review_due])>0'
+      name: 'PatchSight: external asset review due'
+      priority: WARNING
+      description: 'At least one external asset was never reviewed, or its last review is older than its review_days.'
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: assets
+    - uuid: 65e8990f58074071af78afb74f759b8d
+      expression: 'last(/PatchSight status/patchsight.assets[version_unknown])>0'
+      name: 'PatchSight: external asset version unknown'
+      priority: WARNING
+      description: 'The version of at least one Zabbix-backed external asset is unknown (item missing, unsupported, too old, or not matching version_re). It falls back to the versionless rules, which alert on critical and KEV CVEs.'
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: assets
+    - uuid: 4d844395cdb9482bba6e0e2c26513fb0
+      expression: 'last(/PatchSight status/patchsight.feeds[stale])>0'
+      name: 'PatchSight: external asset feed stale'
+      priority: HIGH
+      description: 'At least one advisory feed of the external assets (KEV, NVD or a vendor CSAF provider) is older than 2 days or was never fetched. Those assets are NOT checked against current advisories: a new vulnerability would go unseen. Check the feed URL, the mirror and the PatchSight log.'
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: assets

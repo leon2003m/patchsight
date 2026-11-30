@@ -1,0 +1,32 @@
+{{define "content"}}{{with .HistTrends}}
+{{template "histnav" "trends"}}
+<div class="kindbar"><span>Range</span><div class="seg" role="group" aria-label="Range">{{range .Ranges}}<a href="{{.URL}}"{{if .Sel}} class="on" aria-current="true"{{end}}>{{.Label}}</a>{{end}}</div></div>
+<p><small>How the open findings of the fleet developed. Counts come from the daily snapshot (host and container findings together); a day without a snapshot stays empty and is not filled in, and weeks are Monday to Sunday in UTC.{{if .Recording}} History is recorded since {{.Recording}}.{{end}}</small></p>
+{{if .NoHistory}}<div class="note warn"><strong>No history recorded yet.</strong> Trends start with the first daily snapshot.</div>
+{{else}}
+<h2>Open findings by priority tier</h2>
+<div class="card chartcard"><div class="body">
+{{template "sevblock" .Tier}}
+</div></div>
+<div class="hgrid hg2">
+<section class="card chartcard"><div class="ch"><h2>CVEs opened and fixed per week</h2></div><div class="body">
+{{template "weekblock" .Opened}}
+<small>The tiers: Watch is a finding that would be Now but has no fix and is not on the KEV list. Days before this tier existed were recomputed from the stored counts. The daily counts do not keep the KEV flag, so on those days a KEV finding without a fix shows as Watch too. One count per CVE on a host, however many packages carry it. A CVE is opened when it first shows up on a host while none of its packages was open, and fixed when the last open package of it on that host is updated. Closes because advisory data changed or a package was removed are not counted as fixed. Weeks are Monday to Sunday in UTC.</small>
+</div></section>
+{{if .HasKernel}}<section class="card chartcard"><div class="ch"><h2>Kernel CVEs opened and fixed per week</h2></div><div class="body">
+{{template "weekblock" .Kernel}}
+<small>Kernel packages (linux-image, headers, modules, tools, Proxmox kernels). One kernel update closes thousands of CVEs in one week, so they are not in the panel next to this one.</small>
+</div></section>{{end}}
+<section class="card chartcard"><div class="ch"><h2>Hosts with act-now findings</h2></div><div class="body">
+{{template "weekblock" .Hosts}}
+<small>Hosts with at least one finding of the first tier, on the last snapshot day of each week. A host that was not covered that day is not counted.</small>
+</div></section>
+</div>
+<h3>Data of the charts</h3>
+<p><small>{{.Weeks}} week(s), {{.Snaps}} with a snapshot. Tier columns are the last snapshot of the week; opened and fixed (CVEs on hosts, one each) are the whole week.</small></p>
+{{template "pagesize" .ListV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .ListV}}</tr>
+{{range .Rows}}<tr><td>{{.Week}}</td>{{if .HasSnap}}<td>{{.Snapshot}}</td><td class="num">{{.Now}}</td><td class="num">{{.Soon}}</td><td class="num">{{.Plan}}</td><td class="num">{{.Watch}}</td><td class="num">{{.Total}}</td>{{else}}<td colspan="6"><small>no snapshot this week</small></td>{{end}}<td class="num">{{.Opened}}</td><td class="num">{{.Fixed}}</td>{{if .HasSnap}}<td class="num">{{.ActNow}}</td>{{else}}<td class="num">&ndash;</td>{{end}}</tr>
+{{end}}</table></div>{{template "pager" .ListV}}
+{{end}}
+{{end}}{{end}}

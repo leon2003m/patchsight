@@ -1,0 +1,82 @@
+{
+ "SchemaVersion": 2,
+ "ArtifactType": "cyclonedx",
+ "Metadata": {
+  "OS": {
+   "Family": "ubuntu",
+   "Name": "24.04"
+  }
+ },
+ "Results": [
+  {
+   "Target": "ubuntu 24.04",
+   "Class": "os-pkgs",
+   "Type": "ubuntu",
+   "Vulnerabilities": [
+    {
+     "VulnerabilityID": "CVE-2026-103111",
+     "PkgName": "libpcre2-8-0",
+     "InstalledVersion": "10.42-4ubuntu2.1",
+     "FixedVersion": "10.42-4ubuntu2.2",
+     "Status": "fixed",
+     "Severity": "MEDIUM",
+     "Title": "pcre2: pcre2: Out-of-bounds write via crafted regular expression",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-103111"
+    },
+    {
+     "VulnerabilityID": "CVE-2026-86145",
+     "PkgName": "libpcre2-8-0",
+     "InstalledVersion": "10.42-4ubuntu2.1",
+     "FixedVersion": "10.42-4ubuntu2.2",
+     "Status": "fixed",
+     "Severity": "MEDIUM",
+     "Title": "pcre2: PCRE2: Out-of-bounds write allows arbitrary code execution via crafted regular expressions",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-86145"
+    },
+    {
+     "VulnerabilityID": "CVE-2026-102473",
+     "PkgName": "dash",
+     "InstalledVersion": "0.5.12-6ubuntu5",
+     "Status": "affected",
+     "Severity": "MEDIUM",
+     "Title": "dash: dash: Super-polynomial backtracking in pmatch when libc fnmatch is disabled",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-102473"
+    },
+    {
+     "VulnerabilityID": "CVE-2026-102474",
+     "PkgName": "dash",
+     "InstalledVersion": "0.5.12-6ubuntu5",
+     "Status": "affected",
+     "Severity": "MEDIUM",
+     "Title": "dash: dash: Heap out-of-bounds write in conv_escape via undersized Unicode escape reservation",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-102474"
+    },
+    {
+     "VulnerabilityID": "CVE-2025-29481",
+     "PkgName": "libbpf1",
+     "InstalledVersion": "1:1.3.0-2build2",
+     "Status": "affected",
+     "Severity": "LOW",
+     "Title": "libbpf: Heap Buffer Overflow in libbpf",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2025-29481"
+    },
+    {
+     "VulnerabilityID": "CVE-2099-0001",
+     "PkgName": "evil; rm -rf /",
+     "InstalledVersion": "1",
+     "Status": "affected",
+     "Severity": "HIGH"
+    },
+    {
+     "VulnerabilityID": "CVE-2099-0002",
+     "PkgName": "bash",
+     "InstalledVersion": "5",
+     "Status": "affected",
+     "Severity": "bogus",
+     "Title": "t\u0000x\u202eyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+     "PrimaryURL": "javascript:alert(1)"
+    }
+   ]
+  }
+ ]
+}

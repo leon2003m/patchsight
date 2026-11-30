@@ -1,0 +1,189 @@
+{{define "vfilter"}}<form method="get" action="/vulns" class="filter inline vfilter">
+{{if not .CVEView}}<input type="hidden" name="view" value="findings">{{end}}
+{{if .FilterSev}}<input type="hidden" name="severity" value="{{.FilterSev}}">{{end}}
+<label>Type <select name="type"><option value="">all</option>
+{{range .TypeOpts}}<option value="{{.Value}}"{{if eq .Value $.FilterType}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+<label>Host <select name="host"><option value="">all</option>
+{{range .Hosts}}<option{{if eq .Name $.FilterHost}} selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+<label>Priority <select name="priority"><option value="">all</option>
+{{range .Tiers}}<option value="{{.}}"{{if eq . $.FilterPrio}} selected{{end}}>{{tierlabel .}}</option>{{end}}</select></label>
+<label>Fix <select name="fix"><option value="">all</option>
+<option value="available"{{if eq $.FilterFix "available"}} selected{{end}}>fix available</option><option value="none"{{if eq $.FilterFix "none"}} selected{{end}}>no fix yet{{if $.ParkDays}} (all, parked too){{end}}</option>{{if $.ParkDays}}<option value="parked"{{if eq $.FilterFix "parked"}} selected{{end}}>parked (no fix for {{$.ParkDays}}+ days)</option>{{end}}</select></label>
+<label>Search <input type="search" name="q" value="{{.FilterQuery}}" placeholder="CVE, package or title" maxlength="100"></label>
+<div class="factions"><button type="submit">Filter</button></div>
+<details class="more"><summary>More filters</summary><div class="morebox">
+<label>Location <select name="location"><option value="">all</option>
+<option value="host"{{if eq $.FilterLoc "host"}} selected{{end}}>host</option><option value="container"{{if eq $.FilterLoc "container"}} selected{{end}}>container</option></select></label>
+<label>Kernel <select name="kernel"><option value="">all</option>
+<option value="inactive"{{if eq $.FilterKernel "inactive"}} selected{{end}}>old, not booted, or kernel of a container</option><option value="active"{{if eq $.FilterKernel "active"}} selected{{end}}>all but those</option><option value="reboot"{{if eq $.FilterKernel "reboot"}} selected{{end}}>fixed build installed, reboot pending</option></select></label>
+<label>Orphaned <select name="orphan"><option value="">all</option>
+<option value="only"{{if eq $.FilterOrphan "only"}} selected{{end}}>orphaned only (no archive carries the version: remove)</option><option value="none"{{if eq $.FilterOrphan "none"}} selected{{end}}>all but those</option></select></label>
+<label>Third-party repo <select name="thirdparty"><option value="">all</option>
+<option value="only"{{if eq $.FilterThird "only"}} selected{{end}}>third-party packages only</option><option value="none"{{if eq $.FilterThird "none"}} selected{{end}}>all but those</option></select></label>
+<label>Attack vector <select name="vector"><option value="">all</option>
+{{range .Vectors}}<option{{if eq . $.FilterVector}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+<label>Impact <select name="impact"><option value="">all</option>
+{{range .Impacts}}<option value="{{.}}"{{if eq . $.FilterImpact}} selected{{end}}>{{impactlabel .}}</option>{{end}}</select></label>
+<label><input type="checkbox" name="remote" value="1"{{if .FilterRemote}} checked{{end}}> Remote, no login needed</label>
+{{template "subnetfilter" .}}
+</div></details>
+</form>{{end}}
+{{define "content"}}
+{{if not .DB}}<p>CVE matching is disabled (<code>[trivy] enabled = false</code>).</p>
+{{else}}
+{{template "dbwarn" .}}
+{{if .FilterError}}<p class="warn">Subnet filter not applied: {{.FilterError}}</p>
+<div class="card"><div class="ch"><h2>Findings</h2></div>{{template "vfilter" .}}</div>
+{{else}}
+{{if .Drill}}<div class="card drillhead"><div class="ch"><h2 id="drill-title">{{.DrillTitle}}</h2><span class="cnt">{{.CVETotal}} CVE{{if ne .CVETotal 1}}s{{end}} and {{.FindingTotal}} finding{{if ne .FindingTotal 1}}s{{end}} match these filters</span>
+<a href="/vulns">Back to the overview</a></div></div>{{end}}
+{{if .HideUnknown}}<p>Findings with an unknown attack vector or impact (and hosts without a known IP) are hidden where the matching filter is set.</p>
+{{else}}{{if .LeftOutUnknownVector}}<p class="warn">{{.LeftOutUnknownVector}} finding(s) with unknown attack vector are not listed here (only exact {{.FilterVector}} matches are shown). They may still be remotely exploitable: <a href="{{.NoVectorLink}}">show them (all vectors)</a>.</p>{{end}}
+{{if and (or .FilterVector .FilterRemote) (not .LeftOutUnknownVector)}}{{if .UnknownVector}}<p class="warn">{{.UnknownVector}} finding(s) with unknown attack vector are included (marked unknown): Trivy had no usable CVSS vector, so they may still be remotely exploitable.</p>{{end}}{{end}}
+{{if .FilterImpact}}{{if .UnknownImpact}}<p class="warn">{{.UnknownImpact}} finding(s) with unknown impact are included (marked unknown).</p>{{end}}{{end}}
+{{if and .FilterSubnet .UnknownIPHosts}}<p class="warn">{{.UnknownIPHosts}} host(s) without a known IP are included.</p>{{end}}{{end}}
+{{if not .Drill}}
+{{with .Funnel}}{{if .Ok}}<div class="funnelwrap"><section class="funnel" aria-label="What to do first">
+<div class="kpi" id="do-now"><div class="l">Do now</div>
+<div class="v">{{.ActionCount}} <span class="of">update{{if ne .ActionCount 1}}s{{end}} to install</span></div>
+<div class="s"><a href="#do-now-list">{{.UpdateCount}} package update{{if ne .UpdateCount 1}}s{{end}}</a> on {{.UpdateHosts}} host{{if ne .UpdateHosts 1}}s{{end}} and <a href="#do-now-images">{{.ImageCount}} image update{{if ne .ImageCount 1}}s{{end}}</a> for {{.ImageContainers}} container{{if ne .ImageContainers 1}}s{{end}} on {{.ImageHosts}} host{{if ne .ImageHosts 1}}s{{end}}.</div>
+<div class="s">{{if .ActionCount}}Install these first. Each one fixes an issue that is easy to attack, is on the CISA KEV list{{if $.EPSSFloor}}, or has an EPSS score of {{pct $.EPSSFloor}} or more{{end}}.{{else}}No update is urgent.{{end}}{{if not $.RankData}} No KEV or EPSS data is loaded: only the Now tier counts.{{end}}</div>
+{{if .RebootCVEs}}<div class="s"><strong>Reboot to activate {{.RebootCVEs}} fixed CVE{{if ne .RebootCVEs 1}}s{{end}}</strong> on {{.RebootHosts}} host{{if ne .RebootHosts 1}}s{{end}}: the fixed kernel is installed but not running. <a href="/vulns?kernel=reboot">Show them</a>.</div>{{end}}
+{{if $.ActNow.CVEs}}<div class="s">{{if .ActionCount}}They fix {{$.FunnelFixCVEs}} CVE{{if ne $.FunnelFixCVEs 1}}s{{end}}{{if or .Truncated .ImagesTruncated}} in the rows below{{end}}. {{end}}In all, {{$.ActNow.CVEs}} act-now CVE{{if ne $.ActNow.CVEs 1}}s{{end}} on {{$.ActNow.Hosts}} host{{if ne $.ActNow.Hosts 1}}s{{end}} {{if ne $.ActNow.CVEs 1}}are{{else}}is{{end}} open. No update here fixes: <a href="{{$.NoFixLink}}">{{$.ActNow.NoFix}} with no fix yet</a>{{if .Cleanup}}, {{.Cleanup}} old kernel or orphaned package{{if ne .Cleanup 1}}s{{end}} to remove (<a href="{{$.FunnelBase}}kernel=inactive">old kernels</a>){{end}}.</div>{{end}}</div>
+<div class="kpi" id="matters"><div class="l">Matters</div>
+{{$m := .Matters}}<div class="v">{{$m.Total}} <span class="of">open finding{{if ne $m.Total 1}}s{{end}} of critical, high or unknown severity</span></div>
+<table class="mini"><tr><th>Severity</th><th>Fix exists</th><th>No fix yet</th></tr>
+{{range $sev := $.FunnelMatters}}{{$c := index $.Funnel.Sev $sev}}<tr><td><span class="sev-{{$sev}}">{{$sev}}</span></td><td class="num"><a href="{{$.FunnelBase}}severity={{$sev}}&amp;fix=available">{{$c.Fixable}}</a></td><td class="num"><a href="{{$.FunnelBase}}severity={{$sev}}&amp;fix=none">{{$c.NoFix}}</a></td></tr>
+{{end}}</table></div>
+<div class="kpi" id="background"><div class="l">Background</div>
+{{$b := .Background}}<div class="v">{{$b.Total}} <span class="of">open finding{{if ne $b.Total 1}}s{{end}} of medium or low severity</span></div>
+<table class="mini"><tr><th>Severity</th><th>Fix exists</th><th>No fix yet</th></tr>
+{{range $sev := $.FunnelBackground}}{{$c := index $.Funnel.Sev $sev}}<tr><td><span class="sev-{{$sev}}">{{$sev}}</span></td><td class="num"><a href="{{$.FunnelBase}}severity={{$sev}}&amp;fix=available">{{$c.Fixable}}</a></td><td class="num"><a href="{{$.FunnelBase}}severity={{$sev}}&amp;fix=none">{{$c.NoFix}}</a></td></tr>
+{{end}}</table></div>
+</section>
+{{if .UpdateCount}}<div class="card" id="do-now-list"><div class="ch"><h2>Package updates to install now</h2><span class="cnt">{{if .Truncated}}{{len .Updates}} of {{.UpdateCount}}{{else}}{{.UpdateCount}}{{end}}</span></div>
+<table class="mini wide"><tr><th>Host</th><th>Package</th><th>Installed</th><th>Fixed in</th><th>CVEs fixed</th><th>Worst severity</th><th>Findings</th></tr>
+{{range .Updates}}<tr><td><a href="/hosts/{{.Host}}">{{.Host}}</a></td><td>{{if .Kernel}}Linux kernel (all installed builds){{else}}<code>{{.Package}}</code>{{end}}</td><td><code>{{.Installed}}</code></td><td><code>{{.FixedIn}}</code></td><td class="num">{{.CVEs}}</td><td data-sort="{{.WorstRank}}"><span class="sev-{{.Worst}}">{{.Worst}}</span></td><td><a href="{{$.FunnelBase}}host={{urlquery .Host}}&amp;q={{urlquery .Search}}&amp;fix=available">show</a></td></tr>
+{{end}}</table>
+{{if .Truncated}}<p class="cardnote">The list shows the first {{len .Updates}} updates. Filter by host to see the others.</p>{{end}}</div>{{end}}
+{{if .ImageCount}}<div class="card" id="do-now-images"><div class="ch"><h2>Image updates to install now</h2><span class="cnt">{{if .ImagesTruncated}}{{len .Images}} of {{.ImageCount}}{{else}}{{.ImageCount}}{{end}}</span></div>
+<p class="cardnote"><span>A container image cannot be patched in place. Each row is one image. A new image of it fixes the CVEs. PatchSight does not know whether a newer image exists: check the registry first. Recreate the containers after the pull.</span><a href="{{$.ContainerLink}}">Show all container findings</a></p>
+<table class="mini wide"><tr><th>Image</th><th>Containers</th><th class="num">CVEs fixed</th><th class="num">Findings</th><th>Worst severity</th></tr>
+{{range .Images}}<tr><td><code title="{{.Digest}}">{{wbr (shortdigest .Ref)}}</code><br><small><code>{{shortdigest .Digest}}</code></small></td><td data-sort="{{len .Containers}}"><details class="fold"><summary>{{len .Containers}} container{{if ne (len .Containers) 1}}s{{end}} on {{.Hosts}} host{{if ne .Hosts 1}}s{{end}}{{if .StaleCtrs}} ({{.StaleCtrs}} from a last known list){{end}}</summary><ul>{{range .Containers}}<li><a href="/hosts/{{.Host}}/vulns?source=container:{{.Name | urlquery}}">{{.Host}} / {{.Name}}</a>{{if .State}} <small>{{.State}}</small>{{end}}{{if .Stale}} <small class="tag">last known</small>{{end}}</li>{{end}}</ul></details></td><td class="num">{{.CVEs}}{{if .KEV}} <small class="tag" title="CVEs on the CISA KEV list">{{.KEV}} KEV</small>{{end}}</td><td class="num">{{.Findings}}</td><td data-sort="{{.WorstRank}}"><span class="sev-{{.Worst}}">{{.Worst}}</span></td></tr>
+{{end}}</table>
+{{if .ImagesTruncated}}<p class="cardnote">The list shows the first {{len .Images}} images. Filter by host to see the others.</p>{{end}}</div>{{end}}
+</div>
+{{end}}{{end}}
+<details class="how actnow"><summary>Act-now CVEs: {{.ActNow.CVEs}} on {{.ActNow.Hosts}} host{{if ne .ActNow.Hosts 1}}s{{end}} (the same issues, counted as CVEs)</summary>
+<section class="kpis hero" aria-label="Act on now">
+<div class="kpi act"><div class="l">Act now</div><div class="v">{{.ActNow.CVEs}} <span class="of">CVE{{if ne .ActNow.CVEs 1}}s{{end}} on {{.ActNow.Hosts}} host{{if ne .ActNow.Hosts 1}}s{{end}}</span></div>
+<div class="s">Now tier, on the CISA KEV list{{if .EPSSFloor}}, or EPSS of {{pct .EPSSFloor}} or more{{end}}.{{if not .RankData}} No KEV or EPSS data is loaded: only the Now tier counts.{{end}}</div>
+{{if .ActNow.CVEs}}<ul class="chips" aria-label="Act-now CVEs by worst severity">{{range .Severities}}{{$n := index $.ActNow.Severity .}}{{if $n}}<li><a href="{{$.SevBase}}severity={{.}}"><span class="sev-{{.}}">{{.}}</span> <strong>{{$n}}</strong></a></li>{{end}}{{end}}</ul>
+<div class="s">They show up as {{.ActNow.Findings}} findings: <a href="/proposals">{{.ActNow.OSUpdate}} fixable by OS package update</a> (fix proposals), <a href="{{.ContainerLink}}">{{.ActNow.Image}} in container images</a> (need a new image){{if .ActNow.Manual}}, {{.ActNow.Manual}} manual fix{{end}}, <a href="{{.NoFixLink}}">{{.ActNow.NoFix}} no fix yet</a>.</div>{{end}}</div>
+</section></details>
+<p class="totals"><small>The whole inventory: {{.FindingTotal}} findings across {{.CVETotal}} CVEs.</small></p>
+{{if .HistSev}}<div class="card chartcard"><div class="ch"><h2>Open at the same time, by severity (90 days)</h2></div><div class="body">
+{{template "sevblock" .HistSev}}
+<small>{{.HistSev.Last}} finding(s) open on {{.HistSev.LastDay}}. Click a day to see the CVEs. <a href="/history">More history</a></small>
+</div></div>{{end}}
+<div class="card chartcard">
+<div class="ch"><h2>Findings by priority</h2></div>
+<div class="body">
+<svg class="sbar" height="10" role="img" aria-label="Findings by priority">{{range .PrioBars}}{{if .Wid}}<a href="/vulns?priority={{.Key}}"><rect class="{{.Class}}" x="{{.Off}}%" y="0" width="{{.Wid}}%" height="10"><title>{{.Label}}: {{.Count}}</title></rect></a>{{end}}{{end}}</svg>
+<ul class="legend">{{range .PrioBars}}<li>{{template "sw" .Class}}<a href="/vulns?priority={{.Key}}">{{.Label}}</a> <span class="sub">{{.Host}} host, {{.Container}} container</span><strong>{{.Count}}</strong></li>{{end}}</ul>
+<details class="how"><summary>How this is counted</summary><div class="howbody">
+<p><strong>Do now.</strong> This box counts updates. It does not count findings or CVEs. A package update is one source package on one host. One update can fix many CVEs. All installed kernel builds of a host count as one update, because one new kernel and one reboot fix them all. An image update is one container image (one digest). The findings in an image have no package update: a new image fixes them. All containers that run the digest are listed in the one row.
+An update is in this box when a fix exists and the issue is in the Now tier, is on the CISA KEV list, or has a high EPSS score. KEV is the list of issues that attackers use now. EPSS is the estimated chance that attackers will use an issue.
+The lists below the boxes show every update that is counted.</p>
+<p><strong>Matters.</strong> This box counts open findings of critical or high severity, and findings of unknown severity. A finding is one CVE in one package on one host, or in one container. The split shows if a fixed version exists.</p>
+<p><strong>Background.</strong> This box counts open findings of medium or low severity. Most medium issues crash a program or stop a service. They do not give an attacker control.</p>
+<p><strong>Nothing is hidden.</strong> Every finding is in the Matters box or the Background box. Every number is a link to the list of the findings that it counts. A finding that you assessed as not affected is not open, so it is not counted.</p>
+<p><strong>Priority tiers.</strong> <strong>Now</strong>: an attacker can reach the issue over the network without a login, and the issue runs code, bypasses authentication, corrupts memory, or leaks data. An information leak of severity LOW does not count. If no fix exists, the issue is Now only when it is on the CISA KEV list: then shut down the service or isolate it. Without a fix and not on the KEV list it is Watch.
+<strong>Soon</strong>: all other issues that are not clearly minor. This includes each finding with an unknown attack vector or an unknown impact.
+<strong>Plan</strong>: the attacker needs local, adjacent, or physical access, and the impact is low. Examples are denial of service and local privilege escalation of medium or low severity. An information leak is never Plan.
+<strong>Watch</strong>: the issue would be Now, but no fix exists and it is not on the KEV list. There is nothing to install. Check it again when a fix appears or when it is added to the KEV list. Watch is quieter than Now on purpose: it does not ask you to act today.</p></div></details>
+</div>
+</div>
+{{end}}
+
+{{if ne .StoreLoc "host"}}{{if or .ContainersNotScanned .ContainersLimited}}<details class="note warn ctrcov"><summary><strong>{{if .ContainersNotScanned}}{{.ContainersNotScanned}} container{{if ne .ContainersNotScanned 1}}s{{end}} not scanned{{end}}{{if and .ContainersNotScanned .ContainersLimited}}, {{end}}{{if .ContainersLimited}}{{.ContainersLimited}} not fully covered{{end}}</strong>: they show no rows or part of their rows here. Not clean.</summary>
+<p>Container findings come only from containers whose image was scanned successfully.
+{{if .ContainersNotScanned}}<strong>{{.ContainersNotScanned}} container(s)</strong> on the selected hosts are <strong>not scanned</strong> (scan failed, pending or not possible): they show no rows here, which does not mean clean.{{if .ContainersMissing}} <strong>{{.ContainersMissing}} of them</strong> run an image that is <strong>no longer in the registry</strong>: redeploy these containers on a current image. Such old images are likely to be vulnerable.{{end}}{{end}}
+{{if .ContainersLimited}} {{.ContainersLimited}} scanned container(s) are not fully covered (see the host page).{{end}}</p></details>{{end}}{{end}}
+
+{{if .ParkDays}}{{if eq .FilterFix "parked"}}<div class="note warn" id="parked"><strong>Parked findings: no fix has existed for {{.ParkDays}}+ days.</strong>
+They still exist and are still open: they are only taken out of the default list and its counts so the findings that can be acted on stay visible.
+A parked finding returns to the normal list on its own as soon as a fix is available. The mitigation options for findings without a fix (shut down or isolate the service, limit access) are the notes in the Priority column and the playbook suggestions on the host page.
+<a href="{{.FixBase}}fix=none">All findings without a fix</a> (parked and younger ones) are under "no fix yet".</div>
+{{else if .FixCounts.Parked}}<div class="note warn" id="parked"><strong><a href="{{.FixBase}}fix=parked">{{.FixCounts.Parked}} parked: no fix for {{.ParkDays}}+ days</a></strong>
+are not in the table and the priority counts{{if eq .FilterFix "none"}} (the "no fix yet" view shows them all){{end}}. Parked means no fix has existed for {{.ParkDays}} days or more. These findings still exist and are still open; they return to the normal list when a fix appears. Mitigation options (shut down or isolate the service, limit access) are in the parked view and on the host page.</div>
+{{end}}{{end}}
+<div class="card">
+<div class="ch"><h2>{{if .CVEView}}Vulnerabilities{{else}}Findings{{end}}</h2><span class="cnt">{{if .CVEView}}showing {{len .CVEGroups}} of {{.CVETotal}} CVEs{{else}}showing {{len .Listed}} of {{.FindingTotal}} findings{{end}}</span>
+<div class="seg keep" role="group" aria-label="View"><a href="{{.CVELink}}"{{if .CVEView}} class="on" aria-current="true"{{end}}>One row per CVE</a><a href="{{.FindingsLink}}"{{if not .CVEView}} class="on" aria-current="true"{{end}}>Every finding</a></div>
+<div class="seg" role="group" aria-label="Severity filter"><a href="{{.SevBase}}"{{if not .FilterSev}} class="on" aria-current="true"{{end}}>All</a>{{range .Severities}}<a href="{{$.SevBase}}severity={{.}}"{{if eq . $.FilterSev}} class="on" aria-current="true"{{end}}>{{.}}</a>{{end}}</div></div>
+{{if .Drill}}<details class="how drillfilter"><summary>Change the filters</summary>{{end}}
+{{template "vfilter" .}}{{if .Drill}}</details>{{end}}
+<div class="cardnote"><p><strong>{{.CVETotal}} CVE{{if ne .CVETotal 1}}s{{end}}, {{.FindingTotal}} finding{{if ne .FindingTotal 1}}s{{end}}</strong> match the filters above{{if gt .List.Pages 1}} (page {{.List.Page}} of {{.List.Pages}}){{end}}.
+Fix status, without the Fix filter: {{.FixCounts.Total}} finding{{if ne .FixCounts.Total 1}}s{{end}}: <a href="{{.FixBase}}fix=available">{{.FixCounts.Available}} with a fix</a>, <a href="{{.FixBase}}fix=none">{{.FixCounts.None}} no fix yet</a>{{if .FixCounts.Parked}} (<a href="{{.FixBase}}fix=parked">{{.FixCounts.Parked}} of them parked</a>){{end}}.</p>
+{{if .CVEView}}<details class="how"><summary>How this is counted</summary><div class="howbody"><p>One row per vulnerability, most urgent first: act now (Now tier, KEV or high EPSS), KEV, priority, EPSS, severity, number of hosts. Nothing is hidden: the filters above apply as before, and the CVE id opens the page of that CVE with every finding (host and package).
+A CVE row counts every host and package that has it. Its priority is the worst of its findings.</p></div></details>
+{{else}}<details class="how"><summary>How this is counted</summary><div class="howbody"><p>A host finding is one CVE per source package build. The binary packages that carry it (a kernel build has six to nine) are listed under the row, and a search for any of their names finds it.
+Kernel builds that are installed but not booted (only judged when the host reports that no reboot is pending) are marked <strong>Plan</strong> and are never hidden. The same holds for the kernel packages of a host that is a container (it runs the host's kernel: no effect, patch the host kernel).
+Findings without a fix are marked <span class="nofix">NO FIX</span>.</p></div></details>{{end}}
+</div>
+{{if .CVEView}}{{if .CVEGroups}}
+{{template "pagesize" .List}}
+<div class="tw"><table data-serversort class="vtable vcve">
+<tr>{{template "sorthead" .List}}</tr>
+{{range $i, $g := .CVEGroups}}
+<tr>
+<td class="mono vid"><a href="/cves/{{.VulnID}}">{{.VulnID}}</a>{{if gt .Hosts 1}}<br><small><a href="/vulns/assess?cve={{.VulnID}}">assess on several hosts</a></small>{{end}}{{if .Title}}<br><span class="vtitle">{{.Title}}</span>{{end}}</td>
+<td>{{template "tierbadge" .Worst}}</td>
+<td class="sev-{{.WorstSeverity}}">{{.WorstSeverity}}</td>
+<td class="why">{{template "why" (index $.GroupWhy $i)}}</td>
+<td>{{.Hosts}}</td>
+<td>{{.Findings}}</td>
+<td class="mono">{{range $k, $p := .Packages}}{{if lt $k 3}}{{if $k}}, {{end}}{{$p}}{{end}}{{end}}{{if gt (len .Packages) 3}} <small>+{{sub (len .Packages) 3}} more</small>{{end}}</td>
+<td>{{if eq .FixState "yes"}}yes{{else if eq .FixState "no"}}<span class="nofix">NO FIX</span>{{else}}partly <small>{{.WithFix}} of {{.Findings}}</small>{{end}}</td>
+<td class="txt">{{template "vendorgroup" .}}</td>
+</tr>
+{{end}}
+</table></div>
+{{template "pager" .List}}
+{{else}}
+<p>No findings{{if or .FilterHost .FilterSev .FilterVector .FilterImpact .FilterRemote .FilterQuery .FilterSubnet .FilterLoc .FilterType .FilterPrio .FilterKernel .FilterOrphan .FilterThird .FilterFix}} for this filter{{end}}.</p>
+{{end}}
+{{else if .Listed}}
+{{template "pagesize" .List}}
+<div class="tw"><table data-serversort class="vtable vfind">
+<tr>{{template "sorthead" .List}}</tr>
+{{range $i, $f := .Listed}}
+<tr>
+<td class="mono vid"><a href="/cves/{{.VulnID}}">{{.VulnID}}</a>{{template "assessbadge" .}}{{if .Title}}<br><span class="vtitle">{{.Title}}</span>{{end}}</td>
+<td>{{template "prio" .}}</td>
+<td class="sev-{{.Severity}}">{{.Severity}}</td>
+<td><a href="/hosts/{{.Host}}">{{.Host}}</a> <span class="loc">&mdash; {{if .Container}}container {{.Container}}{{else}}host package{{end}}</span>{{if .Container}}<br><small>{{.ImageRef}}{{if .ComposeProject}}, compose {{.ComposeProject}}{{end}}</small>{{end}}</td>
+<td class="mono">{{.DisplayPkg}} <small>{{.Installed}}</small>{{if and (not .Container) (ne .Ecosystem "deb")}} <small>({{.Ecosystem}})</small>{{end}}{{if .Path}}<br><code>{{.Path}}</code>{{end}}{{template "binaries" .}}</td>
+<td class="mono">{{if .KernelInactive}}<span class="warn">{{.FixText}}</span>{{if .FixedVersion}}<br><small>fixed in {{.FixedVersion}}</small>{{end}}{{else if .KernelRebootPending}}<span class="warn">{{.FixText}}</span><br><small>fixed in {{.FixedVersion}}</small>{{else if .Orphaned}}<span class="warn">{{.FixText}}</span>{{if .FixedVersion}}<br><small>fixed in {{.FixedVersion}}, but no configured archive has it</small>{{end}}{{else if .ThirdParty}}<span class="warn">{{.FixText}}</span>{{if .FixedVersion}}<br><small>fixed in {{.FixedVersion}}</small>{{else if .ThirdPartyLowered}}<br><small>no fix, not in KEV, low EPSS: Plan tier</small>{{end}}{{else if .FixedVersion}}{{.FixedVersion}}{{with .FixNote}} <span class="warn">{{.}}</span>{{end}}{{else}}<span class="nofix">NO FIX</span>{{template "vendorshort" .}}{{end}}</td>
+<td class="why">{{template "why" (index $.ListedWhy $i)}}{{if and (eq .Priority "now") (not .FixedVersion)}}<small>No fix yet, but the CVE is exploited (CISA KEV): shut down or isolate the service.</small>{{end}}</td>
+<td>{{template "vec" .}}<br>{{template "impact" .}}</td>
+<td class="txt">{{template "vendorsays" .}}{{if .Vex}}<br>{{template "vexsays" .}}{{end}}</td>
+<td data-sort="{{.FirstSeen}}">{{if .FirstSeen}}{{ts .FirstSeen}}{{if .SeenSinceStart}} <small class="tag" title="The container was already running when recording started. The finding may be older.">(since recording started)</small>{{end}}{{else}}unknown{{end}}</td>
+<td>{{if .Status}}{{.Status}}{{else}}unknown{{end}}</td>
+<td>{{if not .Container}}<a href="/hosts/{{.Host}}/assess?cve={{.VulnID}}">assess</a>{{else if .Image}}<a href="/hosts/{{.Host}}/assess?cve={{.VulnID}}&amp;image={{.Image}}">assess</a>{{end}}</td>
+</tr>
+{{end}}
+</table></div>
+{{template "pager" .List}}
+{{else}}
+<p>No findings{{if or .FilterHost .FilterSev .FilterVector .FilterImpact .FilterRemote .FilterQuery .FilterSubnet .FilterLoc .FilterType .FilterPrio .FilterKernel .FilterOrphan .FilterThird .FilterFix}} for this filter{{end}}.</p>
+{{end}}
+</div>
+
+{{if .AssessedList}}<h2 id="assessed">Assessed not affected ({{len .AssessedList}})</h2>
+{{template "assessednote"}}
+{{template "assessedlisttable" .AssessedList}}{{end}}
+{{end}}
+{{end}}
+{{end}}

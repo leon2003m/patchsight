@@ -1,0 +1,473 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"sort"
+	"strings"
+)
+
+// Bounds of the fleet-wide container view (the /containers page).
+const (
+	MaxContainerQueryRunes = 100
+	// MaxContainerImagesPage is the default number of images (repositories) per
+	// page; MaxContainerImagesPageSize bounds a requested Limit.
+	MaxContainerImagesPage     = 25
+	MaxContainerImagesPageSize = 500
+	// MaxContainerRefs, MaxContainerUses bound the lines per image and per
+	// image reference; the counts stay exact.
+	MaxContainerRefs = 50
+	MaxContainerUses = 50
+	// containerRowCap is a hard cap on the container rows read.
+	containerRowCap = 20000
+)
+
+// keyDocker is the Zabbix item key of the container list (collector.KeyDocker).
+const keyDocker = "patchsight.docker.containers"
+
+// ContainerFilter selects the containers of ContainerInventoryScoped.
+type ContainerFilter struct {
+	// Query is a case-insensitive (ASCII) substring of the container name, image
+	// reference or compose project. Empty = every container.
+	Query string
+	// Offset is the first image group.
+	Offset int
+	// Limit is the page size (1..MaxContainerImagesPageSize, default MaxContainerImagesPage).
+	Limit int
+	// Sort is one of "name", "containers", "hosts", "digests", "digest", "scan",
+	// "findings"; anything else means name ascending. Desc reverses it. Ties are
+	// broken by name. Of an image (a group of references):
+	//   digests  the number of distinct digests, fewest first;
+	//   digest   the smallest digest text, A to Z (empty = no digest, last);
+	//   scan     the worst scan state of its references, best first: scanned, limited,
+	//            pending, failed, skipped (so Desc lists the unscanned images first);
+	//   findings the worst severity of its scanned digests (most severe first), then
+	//            the number of findings, most first; images without a scan result last.
+	// "findings" counts like the stored digest counts: findings assessed not affected
+	// are not taken out, as they are for the numbers shown.
+	Sort string
+	Desc bool
+}
+
+// ContainerUse is one container running an image.
+type ContainerUse struct {
+	Host, Name, Compose, State string
+	// StaleSince is set when the host has not reported a container list since this time: the container is
+	// from the last list (RFC 3339).
+	StaleSince string
+}
+
+// ContainerImageRef is one image reference and digest with the containers
+// running it and its scan state.
+type ContainerImageRef struct {
+	Ref, Digest string
+	// Scan is ImageScanned, ImageLimited, ImagePending, ImageFailed,
+	// ImageMissing or ImageSkipped; anything but ImageScanned is NOT clean (see Reason, Limits).
+	Scan, Reason string
+	Limits       []string
+	// Severities and Total are valid for ImageScanned and ImageLimited. They count
+	// the findings that are open on at least one container of this reference; a
+	// finding with a current not_affected assessment for (host, image repository,
+	// CVE) on EVERY container running it is not open and is counted in Assessed
+	// instead. A finding assessed on some hosts only stays open here (prefer a
+	// false alarm); the hosts' own pages show their assessed findings.
+	Severities Severities
+	Total      int
+	Assessed   int
+	Containers int
+	// StaleContainers counts the containers of this reference that are from a last known list.
+	StaleContainers int
+	Hosts           int
+	Uses            []ContainerUse // at most MaxContainerUses
+}
+
+// ContainerImage is one image repository (reference without tag and digest).
+type ContainerImage struct {
+	Repo       string
+	Refs       []ContainerImageRef // at most MaxContainerRefs
+	MoreRefs   int
+	Digests    int // distinct known digests: more than 1 = running in several builds
+	Containers int
+	Hosts      int
+}
+
+// ContainerInventory is the answer of ContainerInventoryScoped.
+type ContainerInventory struct {
+	Total  int // image groups matching (all pages)
+	Images []ContainerImage
+	// Hosts is the number of hosts in scope. NoDockerHosts have no current container list (not reported,
+	// outdated, cut off) and no last known one either: nothing is shown for them, which never means
+	// "no containers". StaleHosts have no current list, but their last known containers are in
+	// the result, marked (see ContainerUse.StaleSince).
+	Hosts, NoDockerHosts, StaleHosts int
+	// Truncated: more container rows matched than are read (the result is incomplete).
+	Truncated bool
+}
+
+// ImageRepo is the image reference without digest and tag.
+func ImageRepo(ref string) string {
+	if i := strings.Index(ref, "@"); i >= 0 {
+		ref = ref[:i]
+	}
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		ref = ref[:i]
+	}
+	if ref == "" {
+		return "(unknown image)"
+	}
+	return ref
+}
+
+// imageScanState maps the stored scan facts of a container to the user-facing
+// scan state (the single place of this logic, used by the host page and the
+// fleet view). ok is image_scans.ok, -1 when there is no scan row.
+func imageScanState(skipReason, scanRef string, ok int, limits, errmsg string) (scan, reason string, lim []string) {
+	switch {
+	case skipReason != "" || scanRef == "":
+		scan, reason = ImageSkipped, skipReason
+		if reason == "" {
+			reason = "no scan reference"
+		}
+	case ok == 1:
+		scan = ImageScanned
+		if limits != "" {
+			scan, lim = ImageLimited, splitItems(limits)
+			for _, l := range lim {
+				reason += LimitText(l) + "; "
+			}
+			reason = strings.TrimSuffix(reason, "; ")
+		}
+	case ok == 0 && strings.HasPrefix(errmsg, NotInRegistryPrefix):
+		scan, reason = ImageMissing, errmsg
+	case ok == 0:
+		scan, reason = ImageFailed, errmsg
+	default:
+		scan, reason = ImagePending, "waiting for the first scan"
+	}
+	return scan, reason, lim
+}
+
+// ContainerInventoryScoped lists the containers of the hosts in sc grouped by
+// image repository and, below that, by image reference and digest, with scan
+// state and finding counts. Only hosts with a current container list are read;
+// the others are counted.
+func (s *Store) ContainerInventoryScoped(ctx context.Context, sc Scope, f ContainerFilter) (ContainerInventory, error) {
+	var inv ContainerInventory
+	rows, err := s.db.QueryContext(ctx, `
+SELECT h.name, h.docker_state, h.truncated_items, h.stale_items, h.packages_at, h.updated_at, `+itemClocksSQL+`
+FROM hosts h WHERE `+hostScopeSQL("h.name", "?1")+` ORDER BY h.name`, sc.json()) // #nosec G202 -- constant fragments, every value is bound
+	if err != nil {
+		return inv, err
+	}
+	var okHosts, noList []string
+	for rows.Next() {
+		var name, docker, trunc, stale, pkgsAt, upd, clocks string
+		if err := rows.Scan(&name, &docker, &trunc, &stale, &pkgsAt, &upd, &clocks); err != nil {
+			_ = rows.Close()
+			return inv, err
+		}
+		inv.Hosts++
+		st := ageStale(splitItems(stale), pkgsAt, upd, clocks, s.now())
+		okHosts = append(okHosts, name) // the last known containers of a host without a current list are shown too
+		if docker != StateOK || hasItem(splitItems(trunc), keyDocker) || hasItem(st, keyDocker) {
+			noList = append(noList, name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return inv, err
+	}
+	_ = rows.Close()
+	if len(noList) > 0 {
+		have, err := queryAll(ctx, s.db, `SELECT DISTINCT host FROM containers WHERE host IN (SELECT value FROM json_each(?1))`,
+			func(r *sql.Rows, h *string) error { return r.Scan(h) }, jsonNames(noList))
+		if err != nil {
+			return inv, err
+		}
+		inv.StaleHosts = len(have)
+		inv.NoDockerHosts = len(noList) - len(have)
+	}
+
+	q := strings.ToLower(strings.TrimSpace(f.Query))
+	if r := []rune(q); len(r) > MaxContainerQueryRunes {
+		q = string(r[:MaxContainerQueryRunes])
+	}
+	type row struct {
+		host, name, ref, digest, compose, state, scanRef, skip, stale string
+		ok                                                            int
+		limits, errmsg                                                string
+	}
+	rs, err := queryAll(ctx, s.db, `
+SELECT c.host,c.name,c.image_ref,c.image_digest,c.compose_project,c.state,c.scan_ref,c.skip_reason,
+  COALESCE(s.ok,-1), COALESCE(s.limits,''), COALESCE(s.error,''), c.stale_since
+FROM containers c LEFT JOIN image_scans s ON s.digest=c.image_digest AND c.scan_ref<>''
+WHERE c.host IN (SELECT value FROM json_each(?1)) AND `+hostScopeSQL("c.host", "?2")+`
+  AND (?3='' OR instr(lower(c.name),?3)>0 OR instr(lower(c.image_ref),?3)>0 OR instr(lower(c.compose_project),?3)>0)
+ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
+		func(r *sql.Rows, v *row) error {
+			return r.Scan(&v.host, &v.name, &v.ref, &v.digest, &v.compose, &v.state, &v.scanRef, &v.skip, &v.ok, &v.limits, &v.errmsg, &v.stale)
+		}, jsonNames(okHosts), sc.json(), q, containerRowCap+1)
+	if err != nil {
+		return inv, err
+	}
+	if len(rs) > containerRowCap {
+		rs, inv.Truncated = rs[:containerRowCap], true
+	}
+
+	type refKey struct{ ref, digest, scan string }
+	type group struct {
+		repo   string
+		refs   map[refKey]*ContainerImageRef
+		order  []refKey
+		hosts  map[string]bool
+		digest map[string]bool
+		n      int
+		scan   int // worst scan state rank
+	}
+	groups := map[string]*group{}
+	refHosts := map[*ContainerImageRef]map[string]bool{}
+	// refPairs are the (host, image repository) pairs of the containers of a
+	// reference, for the assessments ("" = cannot be assessed).
+	refPairs := map[*ContainerImageRef]map[[2]string]bool{}
+	for _, r := range rs {
+		repo := ImageRepo(r.ref)
+		g := groups[repo]
+		if g == nil {
+			g = &group{repo: repo, refs: map[refKey]*ContainerImageRef{}, hosts: map[string]bool{}, digest: map[string]bool{}}
+			groups[repo] = g
+		}
+		scan, reason, lim := imageScanState(r.skip, r.scanRef, r.ok, r.limits, r.errmsg)
+		k := refKey{r.ref, r.digest, scan}
+		ir := g.refs[k]
+		if ir == nil {
+			ir = &ContainerImageRef{Ref: r.ref, Digest: r.digest, Scan: scan, Reason: reason, Limits: lim}
+			g.refs[k] = ir
+			g.order = append(g.order, k)
+			refHosts[ir] = map[string]bool{}
+			refPairs[ir] = map[[2]string]bool{}
+		}
+		refPairs[ir][[2]string{r.host, ImageRepoOfScanRef(r.scanRef)}] = true
+		ir.Containers++
+		if r.stale != "" {
+			ir.StaleContainers++
+		}
+		if !refHosts[ir][r.host] {
+			refHosts[ir][r.host] = true
+			ir.Hosts++
+		}
+		if len(ir.Uses) < MaxContainerUses {
+			ir.Uses = append(ir.Uses, ContainerUse{Host: r.host, Name: r.name, Compose: r.compose, State: r.state, StaleSince: r.stale})
+		}
+		g.hosts[r.host] = true
+		g.scan = max(g.scan, scanRank(scan))
+		if r.digest != "" {
+			g.digest[r.digest] = true
+		}
+		g.n++
+	}
+	repos := make([]string, 0, len(groups))
+	for r := range groups {
+		repos = append(repos, r)
+	}
+	sort.Strings(repos)
+	desc := f.Desc
+	var metric func(g *group) int
+	switch f.Sort {
+	case "containers":
+		metric = func(g *group) int { return g.n }
+	case "hosts":
+		metric = func(g *group) int { return len(g.hosts) }
+	case "digests":
+		metric = func(g *group) int { return len(g.digest) }
+	}
+	if f.Sort == "findings" {
+		fm, err := s.imageFindingMetric(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.digest }))
+		if err != nil {
+			return inv, err
+		}
+		metric = func(g *group) int {
+			worst, n := 5, 0 // 5 = no scan result: after every severity
+			for d := range g.digest {
+				if m, ok := fm[d]; ok {
+					worst, n = min(worst, m[0]), n+m[1]
+				}
+			}
+			return (5-worst)*1_000_000_000 + min(n, 999_999_999) // more severe, then more findings, is larger
+		}
+	}
+	if f.Sort == "scan" {
+		metric = func(g *group) int { return g.scan }
+	}
+	if f.Sort == "digest" {
+		metric = nil
+		first := func(g *group) string {
+			m := ""
+			for d := range g.digest {
+				if m == "" || d < m {
+					m = d
+				}
+			}
+			return m
+		}
+		sort.SliceStable(repos, func(i, j int) bool {
+			a, b := first(groups[repos[i]]), first(groups[repos[j]])
+			if a != b {
+				if a == "" || b == "" { // no digest: last in both directions
+					return b == ""
+				}
+				return (a < b) != desc
+			}
+			return repos[i] < repos[j]
+		})
+	}
+	if f.Sort != "digest" {
+		sort.SliceStable(repos, func(i, j int) bool {
+			a, b := repos[i], repos[j]
+			if metric != nil {
+				if ma, mb := metric(groups[a]), metric(groups[b]); ma != mb {
+					return (ma < mb) != desc
+				}
+				return a < b
+			}
+			if desc {
+				return a > b
+			}
+			return a < b
+		})
+	}
+	inv.Total = len(repos)
+	limit := f.Limit
+	if limit < 1 || limit > MaxContainerImagesPageSize {
+		limit = MaxContainerImagesPage
+	}
+	lo := min(max(f.Offset, 0), len(repos))
+	hi := min(lo+limit, len(repos))
+
+	var digests []string
+	pairsFor := map[[2]int]map[[2]string]bool{} // by image and reference index
+	for _, repo := range repos[lo:hi] {
+		g := groups[repo]
+		ci := ContainerImage{Repo: repo, Digests: len(g.digest), Containers: g.n, Hosts: len(g.hosts)}
+		for i, k := range g.order {
+			if i >= MaxContainerRefs {
+				ci.MoreRefs = len(g.order) - i
+				break
+			}
+			ci.Refs = append(ci.Refs, *g.refs[k])
+			pairsFor[[2]int{len(inv.Images), len(ci.Refs) - 1}] = refPairs[g.refs[k]]
+			if k.scan == ImageScanned || k.scan == ImageLimited {
+				digests = append(digests, k.digest)
+			}
+		}
+		inv.Images = append(inv.Images, ci)
+	}
+	if len(digests) == 0 {
+		return inv, nil
+	}
+	type frow struct{ vuln, sev string }
+	byDigest := map[string][]frow{}
+	type drow struct {
+		digest string
+		frow
+	}
+	frs, err := queryAll(ctx, s.db, `SELECT digest, vuln_id, severity FROM image_findings WHERE digest IN (SELECT value FROM json_each(?1))`,
+		func(r *sql.Rows, d *drow) error { return r.Scan(&d.digest, &d.vuln, &d.sev) }, jsonNames(digests))
+	if err != nil {
+		return inv, err
+	}
+	for _, d := range frs {
+		byDigest[d.digest] = append(byDigest[d.digest], d.frow)
+	}
+	cur, err := s.currentImageAssessments(ctx, sc, "")
+	if err != nil {
+		return inv, err
+	}
+	for i := range inv.Images {
+		for j := range inv.Images[i].Refs {
+			r := &inv.Images[i].Refs[j]
+			if r.Scan != ImageScanned && r.Scan != ImageLimited {
+				continue
+			}
+			for _, f := range byDigest[r.Digest] {
+				if allAssessed(pairsFor[[2]int{i, j}], cur, f.vuln) {
+					r.Assessed++
+					continue
+				}
+				r.Total++
+				r.Severities.Add(f.sev, 1)
+			}
+		}
+	}
+	return inv, nil
+}
+
+// allAssessed: every (host, repository) pair has a current, unexpired
+// not_affected assessment of vuln. A pair without a repository, and an empty
+// set of pairs, are never assessed.
+func allAssessed(pairs map[[2]string]bool, cur map[[3]string]*Assessment, vuln string) bool {
+	if len(pairs) == 0 {
+		return false
+	}
+	for p := range pairs {
+		a := cur[[3]string{p[0], p[1], vuln}]
+		if p[1] == "" || a == nil || !a.Active {
+			return false
+		}
+	}
+	return true
+}
+
+// scanRank orders the scan states of an image, best first.
+func scanRank(scan string) int {
+	switch scan {
+	case ImageScanned:
+		return 0
+	case ImageLimited:
+		return 1
+	case ImagePending:
+		return 2
+	case ImageFailed:
+		return 3
+	case ImageMissing:
+		return 4
+	}
+	return 5 // skipped
+}
+
+// groups2digests is the sorted set of the digests of all groups.
+func groups2digests[G any](groups map[string]G, digests func(G) map[string]bool) []string {
+	set := map[string]bool{}
+	for _, g := range groups {
+		for d := range digests(g) {
+			set[d] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for d := range set {
+		out = append(out, d)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// imageFindingMetric reads the worst severity rank (0 = critical) and the number of
+// findings of each digest that has a successful scan (digest_counts).
+func (s *Store) imageFindingMetric(ctx context.Context, digests []string) (map[string][2]int, error) {
+	out := map[string][2]int{}
+	if len(digests) == 0 {
+		return out, nil
+	}
+	type r struct {
+		d    string
+		w, n int
+	}
+	rs, err := queryAll(ctx, s.db, `SELECT digest, MIN(sevrank), SUM(n) FROM digest_counts WHERE digest IN (SELECT value FROM json_each(?1)) GROUP BY digest`,
+		func(rw *sql.Rows, x *r) error { return rw.Scan(&x.d, &x.w, &x.n) }, jsonNames(digests))
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range rs {
+		out[x.d] = [2]int{x.w, x.n}
+	}
+	return out, nil
+}

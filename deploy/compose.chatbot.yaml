@@ -1,0 +1,55 @@
+# Optional override: the Matrix chat bot as its OWN container (docs/RUNBOOK.md, "Chat questions (Matrix)").
+#   docker compose -f deploy/compose.yaml -f deploy/compose.chatbot.yaml --env-file deploy/.env up -d
+# It answers CVE questions in the Matrix rooms of [notify] and can change nothing in PatchSight:
+#   - the data volume is mounted READ-ONLY and the bot opens the database with mode=ro + query_only;
+#   - it holds ONLY the Matrix bot token (matrix_token). It gets no Zabbix, Semaphore, audit, webhook or
+#     registry secret, even though it reads the same config file. Add llm_api_key / nvd_api_key below only
+#     if [llm].api_key_file / [nvd].api_key_file are set;
+#   - its own writable state (sync position, NVD and article cache) is a separate volume, never the data volume.
+# The bot needs the app running: it reads the database through the app's WAL files.
+services:
+  chatbot-volume-init:     # one-shot: give the bot's state volume to uid 65532
+    image: busybox:1.38.0
+    user: "0:0"
+    command: ["chown", "-R", "65532:65532", "/state"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    network_mode: none
+    volumes: [chatbot-state:/state]
+
+  chatbot:
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+    image: ${PW_IMAGE:-patchsight:local}
+    pull_policy: never
+    user: "65532:65532"
+    command: ["chatbot", "-config", "/etc/patchsight/config.toml"]
+    depends_on:
+      chatbot-volume-init: {condition: service_completed_successfully}
+      patchsight: {condition: service_started}
+    networks: [backend]
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - pw-data:/data:ro                  # read-only: the bot cannot write the database
+      - chatbot-state:/state              # [chatbot] state_dir = "/state"
+      - ${PW_CONFIG_FILE:?set PW_CONFIG_FILE in .env}:/etc/patchsight/config.toml:ro
+    secrets:
+      - matrix_token
+    mem_limit: 512m                     # temp_store=MEMORY: SQLite sorts in RAM
+    cpus: 0.5
+    pids_limit: 64
+
+volumes:
+  chatbot-state:
+
+secrets:
+  matrix_token:
+    file: ${PW_SECRETS_DIR:?set PW_SECRETS_DIR in .env}/matrix_token

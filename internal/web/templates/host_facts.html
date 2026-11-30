@@ -1,0 +1,30 @@
+{{define "content"}}
+{{template "hosthead" .}}
+{{template "dbwarn" $}}
+{{$hp := .HostPage}}{{$b := $hp.Base}}
+<section class="card" id="facts"><div class="ch"><h2>Facts</h2><span class="cnt">{{len .Facts}}</span></div>
+<p class="cb"><small>A fact is a short statement about this host (for example <code>gitlab.public_repos</code> = <code>false</code>) that an assessment relies on.
+When a fact changes, is revoked or expires, every assessment that relies on it goes back to under investigation and a chat alert goes out.</small></p>
+{{if .Facts}}<div class="tw"><table data-serversort class="dense"><tr>{{template "sorthead" .List}}</tr>
+{{range .Facts}}<tr><td class="mono lead" data-label="Key"><code>{{.Key}}</code></td><td class="mono wr" data-label="Value">{{.Value}}</td><td data-label="Source"><span class="src">{{.Source}}</span></td><td class="wr" data-label="Confirmed by">{{.ConfirmedBy}}</td><td data-label="Confirmed">{{ts .ConfirmedAt}}</td><td data-label="Expires">{{ts .ExpiresAt}}</td>
+<td class="lnkcell" data-label="Action">{{if $.Admin}}<form method="post" action="{{$b}}/facts"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="action" value="revoke"><input type="hidden" name="key" value="{{.Key}}"><button type="submit" class="lnkbtn">Revoke</button></form>{{end}}</td></tr>
+{{end}}</table></div>{{else}}<p class="cb mut">None.</p>{{end}}
+{{if .Admin}}<details class="fold"><summary>Add or change a fact</summary>
+<form class="approve" method="post" action="{{$b}}/facts">
+<input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="set">
+<label>Key <input name="key" maxlength="64" pattern="[a-z0-9][a-z0-9_.\-]{0,63}" required placeholder="gitlab.public_repos"></label>
+<label>Value <input name="value" maxlength="200" required></label>
+<label>Expires in days <input name="expiry_days" type="number" min="1" max="{{.MaxDays}}" placeholder="{{.DefaultDays}}"></label>
+<button type="submit">Record or change fact</button></form></details>{{end}}</section>
+
+<section class="card" id="assessed"><div class="ch"><h2>Assessed not affected</h2><span class="cnt">{{len $hp.Assessments}}</span></div>
+{{if $hp.Assessments}}<div class="cb">{{template "assessednote"}} <small>They are also listed with the Status filter &ldquo;Assessed not affected&rdquo; on the <a href="{{$b}}/vulns?status=assessed">Vulnerabilities</a> tab.</small></div>
+<div class="tw"><table data-serversort class="dense"><tr>{{template "sorthead" $hp.AssessList}}</tr>
+{{range $hp.Assessments}}<tr><td class="mono lead" data-label="CVE"><a href="/cves/{{.VulnID}}">{{.VulnID}}</a></td>
+<td data-label="Severity">{{if .Severity}}<span class="sev-{{.Severity}}">{{.Severity}}</span>{{else}}<span class="mut">&mdash;</span>{{end}}</td>
+<td class="mono wr" data-label="Package">{{if .Pkg}}{{.Pkg}}{{if .Image}} <small>(image {{.Image}})</small>{{end}}{{else if .Image}}<small>image {{.Image}}</small>{{else}}<span class="mut">&mdash;</span>{{end}}</td>
+<td class="wr" data-label="Why not affected">{{.Justification}}</td><td class="wr full" data-label="Note">{{.Note}}</td><td data-label="By">{{.Actor}}</td><td data-label="When">{{ts .CreatedAt}}</td><td data-label="Expires">{{ts .ExpiresAt}}</td>
+<td class="lnkcell" data-label="Action"><a class="lnkbtn" href="{{$b}}/assess?cve={{.VulnID}}{{if .Image}}&amp;image={{.Image}}{{end}}">Assess</a></td></tr>
+{{end}}</table></div>
+{{else}}<p class="cb mut">None. Open the <a href="{{$b}}/vulns">findings</a> to assess a CVE for this host.</p>{{end}}</section>
+{{end}}

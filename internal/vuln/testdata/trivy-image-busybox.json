@@ -1,0 +1,36 @@
+{
+ "SchemaVersion": 2,
+ "Trivy": {
+  "Version": "0.76.2"
+ },
+ "ArtifactID": "sha256:39c16ec6c12263580e15340096bd2d541f05d9ed88122daaadbc04b7035d06e5",
+ "ArtifactName": "127.0.0.1:18150/demo:1.0",
+ "ArtifactType": "container_image",
+ "Metadata": {
+  "Size": 4684288,
+  "ImageID": "sha256:a958ed20bf6f2bac0cc05b75b9b3036b35e371d9dd6f855eac649b189a2b6cc5",
+  "DiffIDs": [
+   "sha256:6cd030ace585499136a675899c23aeddcf4ae8065a8d35f016a132bfdc3b4aed",
+   "sha256:067f767b402d7ab848c6a0785ebe8b8b7a829a461d2442a861be833ccba14877"
+  ],
+  "RepoTags": [
+   "127.0.0.1:18150/demo:1.0"
+  ],
+  "RepoDigests": [
+   "127.0.0.1:18150/demo@sha256:10b3d1196c8577108635288cb90a68da2261d2b6195b8c3474ee697f375ad0c5"
+  ],
+  "Reference": "127.0.0.1:18150/demo:1.0",
+  "Layers": [
+   {
+    "Size": 4679680,
+    "Digest": "sha256:37bb94b0940bd40749eced2b83080d1b9912f281ac499a7247e4ce7c385792cc",
+    "DiffID": "sha256:6cd030ace585499136a675899c23aeddcf4ae8065a8d35f016a132bfdc3b4aed"
+   },
+   {
+    "Size": 4608,
+    "Digest": "sha256:4bebee6d42f247992ab480844e54b6faa01a6f8d6f814777c2c7e967468621ae",
+    "DiffID": "sha256:067f767b402d7ab848c6a0785ebe8b8b7a829a461d2442a861be833ccba14877"
+   }
+  ]
+ }
+}

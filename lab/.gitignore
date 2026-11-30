@@ -1,0 +1,5 @@
+# secrets, tokens, generated keys (never commit)
+.secrets/
+# generated build artefacts
+*.deb
+.build/

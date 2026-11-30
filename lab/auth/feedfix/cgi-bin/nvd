@@ -1,0 +1,19 @@
+#!/bin/sh
+# Lab fixture for the NVD CVE API 2.0 (busybox httpd CGI). Answers
+# ?virtualMatchString=cpe:2.3:<part>:<vendor>:<product>:... with ../nvd/<part>_<vendor>_<product>.json.
+# A product without a file has no CVEs; a_brokenvendor_brokenprod answers HTTP 500 (the "broken feed").
+q=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^virtualMatchString=//p' | head -n 1 | sed 's/%3[Aa]/:/g')
+key=$(printf '%s' "$q" | awk -F: '{print $3 "_" $4 "_" $5}')
+case "$key" in
+  *[!a-z0-9_]*|"") key="" ;;
+esac
+if [ "$key" = "a_brokenvendor_brokenprod" ]; then
+  printf 'Status: 500 Internal Server Error\r\nContent-Type: text/plain\r\n\r\nfixture: broken feed\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n\r\n'
+if [ -n "$key" ] && [ -f "/www/nvd/$key.json" ]; then
+  cat "/www/nvd/$key.json"
+else
+  printf '{"resultsPerPage":2000,"startIndex":0,"totalResults":0,"vulnerabilities":[]}\n'
+fi

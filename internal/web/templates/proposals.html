@@ -1,0 +1,14 @@
+{{define "content"}}
+{{if .Proposals}}
+{{template "pagesize" .List}}
+<div class="card tw"><table class="fit" data-serversort>
+<tr>{{template "sorthead" .List}}</tr>
+{{range .Proposals}}
+<tr><td class="nw state-{{.State}}">{{.State}}</td><td><a href="/hosts/{{.Host}}">{{.Host}}</a></td><td><a class="idlink" href="{{.Path}}">{{.ID}}</a></td><td>{{ts .UpdatedAt}}</td>
+<td class="txt fixcell">{{.Fix}}</td><td class="num">{{.Count}}</td><td>{{with .Tier}}{{template "tierbadge" .}}{{end}}</td>{{if $.ApprovalsOn}}<td>{{.Template}}</td>{{end}}</tr>
+{{end}}
+</table></div>
+{{template "pager" .List}}
+{{with .RankNote}}<p><small>{{.}}</small></p>{{end}}
+{{else}}<div class="card empty"><p><strong>No proposals yet.</strong></p><p>A proposal appears when a scan finds CVEs that have a fixed version. Check <a href="/hosts">Hosts</a> to see that scans arrive, or <a href="/vulns">Vulnerabilities</a> for what is open.</p></div>{{end}}
+{{end}}

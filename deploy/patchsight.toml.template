@@ -1,0 +1,60 @@
+# PatchSight production configuration for deploy/compose.yaml (V1: analysis only).
+# Copy to the path in PW_CONFIG_FILE and replace every REPLACE-ME. Keys are documented in
+# config.example.toml; unknown keys are an error. Secrets are only file paths below /run/secrets.
+
+# Fixed by the compose file: the app has no TCP port and shares these sockets with the proxy only.
+listen = "unix:/run/pw/web.sock"
+allow_nonloopback = false
+# Status API for Zabbix (GET /api/v1/status only, no auth inside: Traefik enforces Basic Auth).
+status_listen = "unix:/run/pwstatus/status.sock"
+
+# TODO(admin): the external URL, https, identical to https://<PW_HOST> in deploy/.env
+public_url = "https://REPLACE-ME"
+cookie_secure = true
+# logout_url = "/oauth2/sign_out"  # add ?rd=<IdP end-session URL> for a full IdP logout
+
+admin_group  = "patchsight-admin"
+viewer_group = "patchsight-viewer"
+
+db_path = "/data/patchsight.db"
+kill_switch_path = "/data/KILL"
+audit_key_file = "/run/secrets/audit_key"
+
+[zabbix]
+# TODO(admin): API endpoint of your Zabbix frontend (https). The container must be able to reach it.
+url = "https://REPLACE-ME/api_jsonrpc.php"
+token_file = "/run/secrets/zabbix_token"
+timeout = "15s"
+poll_interval = "5m"
+host_groups = []                # TODO(admin): restrict to host groups, empty = every host the token can read
+exclude_host_groups = []        # hosts in these groups are skipped completely (groups that hold no machines)
+
+# Optional multi-tenancy (docs/TENANTS.md, step 1: hosts are assigned, access is not filtered yet).
+# Without any [[tenant]] block every host belongs to the implicit tenant "default".
+# A host belongs to a tenant when one of its Zabbix host groups is listed in host_groups.
+# [[tenant]]
+# id = "acme"                     # [a-z0-9-]{1,32}; "default" is reserved
+# name = "ACME GmbH"
+# host_groups = ["ACME/Linux"]    # required
+# viewer_group = "patchsight-acme-viewer"
+# admin_group = "patchsight-acme-admin"
+
+[trivy]
+enabled = true
+binary = "trivy"
+cache_dir = "/data/trivy-cache"
+scan_interval = "6h"
+timeout = "2m"
+
+# V1: analysis only. No approve route or UI, nothing is started, no Semaphore secret is read.
+# The url is only shown as a link on proposal pages (optional; delete the url line to hide the link).
+[semaphore]
+enabled = false
+url = "https://REPLACE-ME"
+
+# Optional, DEVELOPMENT / EVALUATION ONLY (docs/RUNBOOK.md, "Diagnostics snapshot"): writes host names,
+# packages, CVE ids and error texts to the log. Leave it off on a production install.
+# [diagnostics]
+# log_snapshot = true
+# interval = "6h"
+# max_findings_per_host = 50

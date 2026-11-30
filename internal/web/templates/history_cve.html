@@ -1,0 +1,84 @@
+{{define "content"}}{{with .HistCVE}}
+{{template "histnav" "cve"}}
+<form method="get" action="/history/cve" class="filter">
+<label>CVE or advisory id <input name="id" value="{{.ID}}" maxlength="80" size="24" placeholder="CVE-2026-1000" required></label>
+<label>Date (UTC, optional) <input type="text" inputmode="numeric" pattern="\d{4}-\d{2}-\d{2}" placeholder="yyyy-mm-dd" maxlength="10" size="10" title="Date as yyyy-mm-dd, for example 2026-11-23" name="date" value="{{.DateStr}}"></label>
+<label>Mode <select name="mode"><option value="known"{{if eq .Mode "known"}} selected{{end}}>Known</option><option value="exposed"{{if eq .Mode "exposed"}} selected{{end}}>Exposed</option></select></label>
+<button type="submit">Show</button>
+</form>
+<details class="how"><summary>What "known", "exposed" and "unknown" mean</summary>
+<p><strong>Known</strong>: the scanner showed the finding, from the first scan that showed it until the scan that no longer showed it. It is what PatchSight knew at the time.</p>
+<p><strong>Exposed</strong>: the vulnerable package was installed, from the change that installed it until the fix. It is the wide, conservative answer (the scanner only sees a package at its next scan, so exposure starts before the first finding). Use it after an incident.</p>
+<p><strong>Unknown on a date</strong>: for that host or image there was a gap (host missing from the inventory, failing scan, truncated package list, image not scanned yet), so nothing can be said. Such hosts are listed apart; they are never counted as clean.</p>
+<p>A date means the end of that day in UTC (23:59:59), or now for today.</p>
+</details>
+{{if not .HasID}}<p>Type a CVE or advisory id above (for example CVE-2026-1000) and press Show. You will see when it was first seen, how many hosts and containers had it, and when it was fixed. Add a date to see which hosts had it on that day.</p>
+{{else if not .Found}}<div class="note"><strong>No history for {{.ID}}</strong> in the hosts and images you can see. The id may be wrong, the CVE may never have been found here, or its history may have been pruned.</div>
+{{else}}
+<h2><a href="/cves/{{.ID}}">{{.ID}}</a> <small>{{if eq .Mode "exposed"}}exposed{{else}}known{{end}}</small></h2>
+{{range .Sentence}}<p>{{.}}</p>
+{{end}}
+<p><small>{{.ModeText}}</small></p>
+<div class="kindbar"><span>Mode</span><div class="seg" role="group" aria-label="Mode"><a href="{{index .ModeURLs 0}}"{{if eq .Mode "known"}} class="on" aria-current="true"{{end}}>Known</a><a href="{{index .ModeURLs 1}}"{{if eq .Mode "exposed"}} class="on" aria-current="true"{{end}}>Exposed</a></div></div>
+{{if .HasDate}}
+<h2>On {{.AtLabel}}</h2>
+{{if .DateNote}}<p class="warn">{{.DateNote}}</p>{{end}}
+{{if .NoHistory}}<div class="note warn"><strong>No history recorded for this date.</strong> Recording began {{if .RecLabel}}at {{.RecLabel}}{{else}}never (no snapshot yet){{end}}. Nothing can be said about earlier dates, not even "clean".</div>
+{{else}}
+<p>{{.NOpenHosts}} host(s) and {{.NOpenCtrs}} container(s) had {{.ID}} on that date ({{if eq .Mode "exposed"}}exposed{{else}}known{{end}}). <strong>{{.NUnknownH}} host(s) and {{.NUnknownC}} container(s) are unknown on that date</strong> and listed below: they may have had it. <a href="{{.DayURL}}">All hosts on that day</a></p>
+<h3>Hosts with {{.ID}}</h3>
+{{if .OpenHosts}}{{template "pagesize" .OpenHostsV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .OpenHostsV}}</tr>
+{{range .OpenHosts}}<tr><td><a href="{{.HostURL}}">{{.Host}}</a></td><td>{{.Pkg}}</td><td>{{.Installed}}</td><td>{{.Opened}}</td><td>{{.Present}}</td><td>{{.Note}}{{if .Backfilled}} <small class="tag" title="At least one of these lives was rebuilt later from earlier records: its times are approximate.">(backfilled)</small>{{end}}</td></tr>
+{{end}}</table></div>{{template "pager" .OpenHostsV}}
+{{else}}<p>No host is known to have had it on that date.</p>{{end}}
+<h3>Containers with {{.ID}}</h3>
+{{if .OpenCtrs}}{{template "pagesize" .OpenCtrsV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .OpenCtrsV}}</tr>
+{{range .OpenCtrs}}<tr><td><a href="/hosts/{{.Host}}">{{.Host}}</a></td><td>{{.Container}}</td><td>{{.Image}}</td><td>{{.Pkg}}</td><td>{{.Deployed}}</td><td>{{.Note}}</td></tr>
+{{end}}</table></div>{{template "pager" .OpenCtrsV}}
+{{else}}<p>No container is known to have had it on that date.</p>{{end}}
+<h3>Unknown on that date</h3>
+{{if .Unknown}}{{template "pagesize" .UnknownV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .UnknownV}}</tr>
+{{range .Unknown}}<tr><td><a href="/hosts/{{.Host}}">{{.Host}}</a></td><td>{{.Container}}</td><td>{{.Why}}</td></tr>
+{{end}}</table></div>{{template "pager" .UnknownV}}
+{{else}}<p>No host or container was in a gap on that date.</p>{{end}}
+{{end}}
+{{end}}
+<h2>Affected over time</h2>
+<div class="card chartcard"><div class="body">
+{{with .Chart}}{{$c := .}}{{if .Empty}}<p>No intervals to draw.</p>{{else}}
+<svg class="hchart" viewBox="0 0 {{.W}} {{.H}}" role="img" aria-label="{{.Label}}" focusable="false">
+{{range .YTicks}}<line class="hax" x1="{{$c.PlotL}}" x2="{{$c.PlotR}}" y1="{{.Pos}}" y2="{{.Pos}}"/><text class="htx" x="{{$c.PlotL}}" dx="-6" y="{{.Pos}}" dy="4.5" text-anchor="end">{{.Label}}</text>
+{{end}}{{range .XTicks}}<text class="htx" x="{{.Pos}}" y="{{$c.PlotB}}" dy="17" text-anchor="{{if .Anchor}}{{.Anchor}}{{else}}middle{{end}}">{{.Label}}</text>
+{{end}}{{if .XCaption}}<text class="htx htc" x="{{.W}}" y="{{.H}}" dy="-4" text-anchor="end">{{.XCaption}}</text>
+{{end}}<path class="hc-host" d="{{.HostsArea}}"/><path class="hl-host" d="{{.HostsLine}}"/><path class="hl-ctr" d="{{.Ctr}}"/>
+{{if .DateX}}<line class="hl-date" x1="{{.DateX}}" x2="{{.DateX}}" y1="{{.PlotT}}" y2="{{.PlotB}}"/>{{end}}
+</svg>{{end}}{{end}}
+<ul class="legend"><li><svg class="sw" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><rect class="hc-host" width="10" height="10"/></svg><span>Hosts affected ({{.Summary.OpenHosts}} now, {{.Summary.PeakHosts}} at most)</span></li>
+<li><svg class="sw lw" viewBox="0 0 16 10" aria-hidden="true" focusable="false"><path class="hl-ctr" d="M0 5H16"/></svg><span>Containers affected ({{.Summary.OpenContainers}} now, {{.Summary.PeakContainers}} at most)</span></li>
+{{if .HasDate}}<li><svg class="sw lw" viewBox="0 0 16 10" aria-hidden="true" focusable="false"><path class="hl-date" d="M8 0V10"/></svg><span>The chosen date</span></li>{{end}}</ul>
+<small>A host or container counts while at least one finding of this CVE is {{if eq .Mode "exposed"}}exposed{{else}}known{{end}} on it. Gaps (host not inventoried, scan failing) are not drawn as clean: use the date view for the unknown ones.{{if gt .Summary.StepEvery 1}} One point per {{.Summary.StepEvery}} days.{{end}}</small>
+</div></div>
+<h3>Data of the chart</h3>
+{{template "pagesize" .DaysV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .DaysV}}</tr>
+{{range .Days}}<tr><td>{{.Day}}</td><td class="num">{{.Hosts}}</td><td class="num">{{.Containers}}</td><td class="num">{{.Opn}}</td><td class="num">{{.Endd}}</td></tr>
+{{end}}</table></div>{{template "pager" .DaysV}}
+<h2>Lives per host</h2>
+<p><small>One row per time a host showed this CVE for a package. A fixed finding closes its life; if it comes back it is a new row.</small></p>
+{{if .HostLives}}{{template "pagesize" .HostLivesV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .HostLivesV}}</tr>
+{{range .HostLives}}<tr><td><a href="{{.HostURL}}">{{.Host}}</a></td><td><a href="{{.PkgURL}}">{{.Pkg}}</a></td><td>{{.Installed}}</td><td><a href="{{.OpenedURL}}">{{.Opened}}</a></td><td>{{.Present}}</td><td>{{.Closed}}</td><td>{{.Duration}}</td><td>{{.Reason}}{{if .Backfilled}} <small class="tag" title="Rebuilt later from a past PatchSight fix: the open and close times are approximate (the fix lies between the approval and the confirming re-scan).">(backfilled)</small>{{end}}</td></tr>
+{{end}}</table></div>{{template "pager" .HostLivesV}}
+{{else}}<p>No host had this CVE.</p>{{end}}
+<h2>Lives per container</h2>
+<p><small>One row per container deployment that ran an image with this CVE; the same image on many containers gives a row each.</small></p>
+{{if .CtrLives}}{{template "pagesize" .CtrLivesV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .CtrLivesV}}</tr>
+{{range .CtrLives}}<tr><td><a href="/hosts/{{.Host}}">{{.Host}}</a></td><td>{{.Container}}</td><td>{{.Image}}</td><td>{{.Deployed}}</td><td>{{.Since}}</td><td>{{.Until}}</td><td class="num">{{.Packages}}</td></tr>
+{{end}}</table></div>{{template "pager" .CtrLivesV}}
+{{else}}<p>No container image had this CVE.</p>{{end}}
+{{end}}
+{{end}}{{end}}

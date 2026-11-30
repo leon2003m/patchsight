@@ -1,0 +1,27 @@
+{{define "content"}}{{with .HistOverview}}
+{{template "histnav" "overview"}}
+<p>History answers questions about the past: what was open, on which host, since when and for how long. Start with the chart. Click a day in the chart or in the table to see which CVEs were open on that day.</p>
+<ul>
+<li><a href="/history/day">Open on a day</a>: the CVEs that were open on one day, and the hosts that had them.</li>
+<li><a href="/history/cve">CVE timeline</a>: on which hosts one CVE was open, from when to when, and for how long.</li>
+<li><a href="/history/package">Package</a>: the CVEs of one package, with how long each was open on each host.</li>
+<li><a href="/history/changes">Weekly changes</a> and <a href="/history/trends">Trends</a>: what changed, week by week.</li>
+<li>Per host: open a host and use its History tab.</li>
+</ul>
+<div class="hsearch"><form method="get" action="/history/cve" class="filter inline"><label>CVE or advisory id <input name="id" maxlength="80" size="22" placeholder="CVE-2026-1000" required></label> <button type="submit">Show CVE</button></form>
+<form method="get" action="/history/package" class="filter inline"><label>Package name <input name="name" maxlength="200" size="22" placeholder="openssl" required></label> <button type="submit">Show package</button></form></div>
+<div class="kindbar"><span>Range</span><div class="seg" role="group" aria-label="Range">{{range .Ranges}}<a href="{{.URL}}"{{if .Sel}} class="on" aria-current="true"{{end}}>{{.Label}}</a>{{end}}</div></div>
+<h2>Open at the same time, by severity</h2>
+{{if .NoHistory}}<div class="note warn"><strong>No history recorded yet.</strong> The chart starts with the first daily snapshot.</div>
+{{else}}
+<div class="card chartcard"><div class="body">
+{{template "sevblock" .Sev}}
+<details class="how"><summary>How to read these charts</summary><div class="howbody"><p>Each point is one snapshot day: the findings (one CVE on one host and package) that were open together at the end of that day, hosts and container images together. There is one small chart for each severity, each with its own scale starting at 0, so a few critical findings are not hidden behind thousands of medium ones. The big number is the last snapshot day. Click a day to see the CVEs. A day without a snapshot stays empty. Snapshots more than a week apart are not joined.</p></div></details>
+</div></div>
+<h3>Data of the chart</h3>
+{{template "pagesize" .ListV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .ListV}}</tr>
+{{range .Rows}}<tr><td><a href="{{.URL}}">{{.Day}}</a></td>{{range .Sev}}<td class="num">{{.}}</td>{{end}}<td class="num">{{.Total}}</td></tr>
+{{end}}</table></div>{{template "pager" .ListV}}
+{{end}}
+{{end}}{{end}}

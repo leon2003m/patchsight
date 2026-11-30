@@ -1,0 +1,767 @@
+// Command patchsight is a self-hosted patch-management web app. See README.md and docs/.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"patchsight/internal/advisory"
+	"patchsight/internal/collector"
+	"patchsight/internal/config"
+	"patchsight/internal/diag"
+	"patchsight/internal/exploit"
+	"patchsight/internal/llm"
+	"patchsight/internal/notify"
+	"patchsight/internal/playbook"
+	"patchsight/internal/playbookrepo"
+	"patchsight/internal/proposalnotify"
+	"patchsight/internal/proprank"
+	"patchsight/internal/rollout"
+	"patchsight/internal/secret"
+	"patchsight/internal/semaphore"
+	"patchsight/internal/statusapi"
+	"patchsight/internal/store"
+	"patchsight/internal/updatecover"
+	"patchsight/internal/vexrefresh"
+	"patchsight/internal/vuln"
+	"patchsight/internal/web"
+	"patchsight/internal/zabbix"
+)
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "trivy-db-refresh" {
+		os.Exit(runDBRefresh(os.Args[2:], os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "diag" {
+		os.Exit(runDiag(os.Args[2:], os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "chatbot" {
+		os.Exit(runChatbot(os.Args[2:], os.Stderr))
+	}
+	configPath := flag.String("config", config.DefaultConfigPath, "path to the TOML config file")
+	verify := flag.Bool("verify", false, "check the database and exit: opens it read-only, runs every consistency check (history, derived tables, host summaries), prints violations; exit code 1 on any")
+	verifyDB := flag.String("db", "", "with -verify: the database file to check, instead of db_path of the config file (then no config file is needed)")
+	verifyDir := flag.String("verify-dir", "", "with -verify: directory for the private copy of the database that the derived-tables check needs (default: the directory of the database)")
+	adoptKey := flag.Bool("adopt-audit-key", false, "one-time: anchor audit_key_file on an existing, unkeyed audit chain (verifies it first)")
+	flag.Parse()
+	if *verify {
+		os.Exit(runVerify(*configPath, *verifyDB, *verifyDir, os.Stdout, os.Stderr))
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	slog.SetDefault(log)
+	if err := run(*configPath, *adoptKey, log); err != nil {
+		log.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+}
+
+// rolloutAfterVerify decides whether task starting stays enabled after the
+// audit chain check (verifyErr is the result of Store.Verify). Fail closed: a
+// broken chain disables it. A missing key is fatal: every audit write would
+// fail, and so would the proposal state changes that audit.
+func rolloutAfterVerify(enabled bool, verifyErr error, log *slog.Logger) (bool, error) {
+	switch {
+	case verifyErr == nil:
+		log.Info("audit log chain verified", "task_starting", enabled)
+		return enabled, nil
+	case errors.Is(verifyErr, store.ErrAuditKeyMissing):
+		return false, fmt.Errorf("audit key removed? %w", verifyErr)
+	}
+	log.Error("AUDIT LOG VERIFICATION FAILED; task starting is disabled", "err", verifyErr)
+	return false, nil
+}
+
+func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
+	started := time.Now()
+	cfg, err := loadConfig(configPath, log)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	st, err := store.OpenLazy(cfg.DBPath) // the catch-up work of an upgrade runs in the background (FinishStartup)
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer st.Close()
+
+	// The audit chain is keyed if audit_key_file is set. Without it a database
+	// writer can rewrite history and recompute the chain; say so on every start.
+	var adoptErr error
+	if cfg.AuditKeyFile != "" {
+		key, err := secret.FromFile(cfg.AuditKeyFile)
+		if err != nil {
+			return err
+		}
+		if err := st.SetAuditKey(key); err != nil {
+			return err
+		}
+		// Adopting a key on an existing unkeyed chain is an explicit, one-time
+		// operator act: never automatic, or a forged unkeyed chain would be
+		// blessed at the next start. A fresh database needs no adoption.
+		if adoptAuditKey {
+			anchored, err := st.AdoptAuditKey(ctx)
+			if err != nil {
+				// Not fatal: Verify below fails too and disables task starting.
+				adoptErr = err
+				log.Error("audit key not anchored", "err", err)
+			} else if anchored {
+				log.Info("audit key anchored: the audit chain is keyed from now on")
+			}
+		}
+	} else {
+		log.Warn("audit log chain is NOT keyed: a database writer can rewrite history undetected (set audit_key_file)")
+	}
+
+	// Fail closed on a broken audit chain (see rolloutAfterVerify).
+	verifyErr := st.Verify(ctx)
+	if verifyErr == nil {
+		verifyErr = adoptErr
+	}
+	st.SetAuditVerified(verifyErr)
+	rolloutEnabled, err := rolloutAfterVerify(cfg.Semaphore.Enabled, verifyErr, log)
+	if err != nil {
+		return err
+	}
+
+	// Mirror the assets file into the database (an empty file list removes all).
+	if err := st.SyncAssets(ctx, assetRows(cfg)); err != nil {
+		return fmt.Errorf("sync assets: %w", err)
+	}
+	st.SetAnalysisOnly(!cfg.Semaphore.Enabled)
+	st.SetAssessmentDefaultExpiry(cfg.Assessment.DefaultExpiry.Duration)
+	st.SetVEX(cfg.VEX.Enabled && cfg.Trivy.Enabled, cfg.VEX.EPSSFloor)
+	st.SetParkDays(cfg.Trivy.ParkDays())
+	st.SetThirdPartyRepos(cfg.Inventory.ThirdPartyRepos)
+	st.SetHistory(store.HistoryOptions{
+		Enabled: cfg.History.Enabled, GoneGrace: cfg.History.GoneGraceOrDefault(),
+		RetainFindings: cfg.History.RetainFindingsOrDefault(), RetainDailyHostCounts: cfg.History.RetainDailyHostCountsOrDefault(),
+		PruneBatch: cfg.History.PruneBatchOrDefault(),
+	})
+	// Page reads use their own query_only pool so they never wait for the
+	// background writers on the single write connection. It is opened right after
+	// the policy setters (the later ones propagate to it) so the status API, the
+	// ranking provider and the history check can read through it as well.
+	readPool, err := store.OpenReadPool(st, 8)
+	if err != nil {
+		return err
+	}
+	defer readPool.Close()
+	startAssessmentSweep(ctx, st, assessmentSweepInterval, log)
+	startHistoryJobs(ctx, cfg.History.Enabled, historyStore{Store: st, r: readPool}, log)
+	startIntegrityJobs(ctx, st, readPool, cfg.DBPath, log)
+
+	// Finish approvals that can no longer finish by themselves (crash between
+	// approval and task start, tasks nobody watches). This starts nothing: it
+	// only writes final states, so no proposal hangs in "approved".
+	recoverApprovals := func(grace time.Duration) {
+		n, err := st.RecoverInterruptedApprovals(ctx, grace, cfg.Semaphore.Enabled)
+		if err != nil {
+			log.Error("recover interrupted approvals", "err", err)
+		} else if n > 0 {
+			log.Warn("closed interrupted approvals or proposals; check Semaphore by hand", "count", n)
+		}
+	}
+	recoverApprovals(0) // nothing of this process is in flight yet
+	go func() {
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				recoverApprovals(10 * time.Minute) // longer than any task start
+			}
+		}
+	}()
+
+	var statusToken secret.Secret
+	// The status token (guest role, read only) also feeds the playbook check
+	// in analysis-only mode, when it is set.
+	if cfg.Semaphore.Enabled || cfg.Semaphore.StatusTokenFile != "" {
+		if statusToken, err = secret.FromFile(cfg.Semaphore.StatusTokenFile); err != nil {
+			return err
+		}
+	}
+	templates, err := cfg.SemaphoreTemplates(cfg.Semaphore.Enabled)
+	if err != nil {
+		return err
+	}
+	sem, err := semaphore.New(semaphore.Config{
+		BaseURL: cfg.Semaphore.URL, ProjectID: cfg.Semaphore.ProjectID, StatusToken: statusToken,
+		Templates: templates, Stacks: cfg.Semaphore.Stacks,
+		HostExists: st.HostRolloutTarget,
+	})
+	if err != nil {
+		return err
+	}
+	updCover, err := startUpdateCoverage(ctx, cfg, sem, st, log)
+	if err != nil {
+		return err
+	}
+	repoChk, repoAdv, err := startPlaybookRepo(ctx, cfg, sem, statusToken, log)
+	if err != nil {
+		return err
+	}
+	pb := newPlaybookChecker(cfg, sem, statusToken, log)
+	go pb.Run(ctx, playbook.DefaultInterval)
+	attempts, err := st.StartAttemptsSince(ctx, time.Now().Add(-time.Hour))
+	if err != nil {
+		return err
+	}
+	recent := make([]time.Time, 0, len(attempts))
+	recentTenant := map[string][]time.Time{}
+	for _, a := range attempts {
+		recent = append(recent, a.Time)
+		recentTenant[a.Tenant] = append(recentTenant[a.Tenant], a.Time)
+	}
+	runner := rollout.New(rollout.Options{
+		Sem: sem, Enabled: rolloutEnabled, KillSwitchPath: cfg.KillSwitchPath,
+		MaxPerHour: cfg.MaxTasksPerHour, MaxPerTenantPerHour: cfg.TenantTaskCap(), RecentStarts: recent, RecentTenantStarts: recentTenant,
+		Attempt: func(ctx context.Context, tenant string) error {
+			return st.Audit(ctx, "system", store.ActionTaskStartAttempt, "", store.StartAttemptTenantParams(tenant))
+		},
+	})
+
+	if cfg.Semaphore.Enabled {
+		poller := &rollout.Poller{Sem: sem, Store: st, Log: log}
+		go poller.Run(ctx, 5*time.Second)
+	}
+
+	imgPolicy, err := cfg.ImagePolicy()
+	if err != nil {
+		return err
+	}
+	if cfg.Zabbix.URL != "" {
+		zToken, err := secret.FromFile(cfg.Zabbix.TokenFile)
+		if err != nil {
+			return err
+		}
+		zc := zabbix.New(cfg.Zabbix.URL, zToken, cfg.Zabbix.Timeout.Duration, nil)
+		var rules []collector.TenantRule
+		for _, t := range cfg.Tenants { // none configured = the implicit "default" tenant takes every host
+			rules = append(rules, collector.TenantRule{ID: t.ID, HostGroups: t.HostGroups})
+		}
+		col := &collector.Collector{Src: zc, Store: st, HostGroups: cfg.Zabbix.HostGroups, ExcludeHostGroups: cfg.Zabbix.ExcludeHostGroups, Tenants: rules, Images: imgPolicy, Log: log}
+		go col.Run(ctx, cfg.Zabbix.PollInterval.Duration)
+	} else {
+		log.Warn("zabbix.url is empty: inventory polling disabled")
+	}
+
+	var dbStatus func() vuln.DBStatus
+	if cfg.Trivy.Enabled {
+		bin, err := exec.LookPath(cfg.Trivy.Binary)
+		if err != nil {
+			return fmt.Errorf("trivy.binary: %w", err)
+		}
+		tr := &vuln.Trivy{Binary: bin, CacheDir: cfg.Trivy.CacheDir, Timeout: cfg.Trivy.Timeout.Duration}
+		if cfg.VEX.Enabled && imgPolicy.Enabled() {
+			tr.VEX = vuln.VEXOptions{
+				Enabled: true, OCI: slices.Contains(cfg.VEX.Sources, vuln.VEXOCI), Repo: slices.Contains(cfg.VEX.Sources, vuln.VEXRepo),
+				RepoURLs: cfg.VEX.RepoURLs,
+			}
+			if tr.VEX.Repo {
+				go vexrefresh.Loop(ctx, vexrefresh.Options{Binary: bin, CacheDir: cfg.Trivy.CacheDir, VEX: tr.VEX}, cfg.VEX.Refresh.Duration, log)
+			}
+			log.Info("maintainer VEX on", "sources", cfg.VEX.Sources)
+		}
+		sc := &vuln.Scanner{Engine: tr, Store: st, Interval: cfg.Trivy.ScanInterval.Duration, Log: log}
+		go sc.Run(ctx)
+		if imgPolicy.Enabled() {
+			auth, err := cfg.ImageAuth()
+			if err != nil {
+				return err
+			}
+			isc := &vuln.ImageScanner{Engine: vuln.AuthedEngine{Trivy: tr, Auth: auth}, Store: st, Log: log}
+			go isc.Run(ctx)
+			log.Info("container image scanning on", "registries", len(cfg.Images.Registries))
+		}
+		dbStatus = tr.DBStatus
+	}
+
+	if err := startAdvisories(ctx, cfg, st, log); err != nil {
+		return err
+	}
+
+	if err := startProposalNotify(ctx, cfg, st, pb, log); err != nil {
+		return err
+	}
+
+	if _, err := startExtraction(ctx, cfg, st, readPool, log); err != nil {
+		return err
+	}
+
+	ranking := startExploit(ctx, cfg, st, readPool, log)
+	// Keeps the stored proposal ranks current, so a page request rarely computes anything.
+	go (&proprank.Refresher{Store: st, Source: rankSource(ranking), Log: log}).Run(ctx)
+	startVendor(ctx, cfg, st, log)
+	if err := startAssetFeeds(ctx, cfg, st, log); err != nil {
+		return err
+	}
+	startDiagnosticsWith(ctx, cfg, st, dbStatus, pb, repoChk, ranking, log)
+
+	// Without [[tenant]] blocks the implicit default tenant has no groups of its
+	// own: only the global groups count, as before.
+	var tenantAccess []web.TenantAccess
+	for _, t := range cfg.Tenants {
+		tenantAccess = append(tenantAccess, web.TenantAccess{ID: t.ID, ViewerGroup: t.ViewerGroup, AdminGroup: t.AdminGroup})
+	}
+	srv, err := web.New(web.Options{
+		Store: st, ReadStore: readPool, Runner: runner, Log: log,
+		AdminGroup: cfg.AdminGroup, ViewerGroup: cfg.ViewerGroup, Tenants: tenantAccess,
+		PublicURL: cfg.PublicURL, CookieSecure: cfg.CookieSecure, LogoutURL: cfg.LogoutURL, VulnDB: dbStatus, RefreshMaxAge: store.RefreshMaxAge(cfg.Zabbix.PollInterval.Duration),
+		Assets: cfg.AssetsFile != "", History: cfg.History.Enabled, AssetsNVD: cfg.NVD.URL != "", AssetsCSAF: csafNames(cfg), Approvals: cfg.Semaphore.Enabled, SemaphoreURL: cfg.Semaphore.URL, Playbook: pb, PlaybookRepo: repoAdv,
+		AssessExpiry: cfg.Assessment.DefaultExpiry.Duration, AISuggest: cfg.LLM.Enabled,
+		RepoDetect: cfg.Advisories.Enabled && cfg.Advisories.DetectRepos, UpdateCheck: cfg.Advisories.Enabled && cfg.Advisories.UpdateCheck,
+		Rank: rankSource(ranking), RankStatus: rankStatus(ranking), UpdateCover: updCover,
+	})
+	if err != nil {
+		return err
+	}
+	ln, err := web.Listen(cfg.Listen, cfg.AllowNonLoopback)
+	if err != nil {
+		return err
+	}
+	for _, w := range tcpListenWarnings(cfg) {
+		log.Warn(w)
+	}
+	servers := []*http.Server{web.HTTPServer(srv.Handler())}
+	listeners := []net.Listener{ln}
+	if cfg.StatusListen != "" {
+		// Separate listener, no auth inside: the reverse proxy enforces Basic Auth.
+		// It reads through the query_only pool, never the writer connection.
+		sln, err := web.Listen(cfg.StatusListen, cfg.StatusAllowNonLoopback)
+		if err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("status_listen: %w", err)
+		}
+		servers = append(servers, web.HTTPServer(statusapi.HandlerTenants(readPool, statusapi.Health{DB: dbStatus, Refresh: readPool.RefreshState, MaxAge: store.RefreshMaxAge(cfg.Zabbix.PollInterval.Duration), Started: started, Playbook: pb.Health, AuditOK: readPool.AuditVerifiedOK, Check: readPool.CheckResult, Assets: assetCounts(cfg, readPool)}, nil, tenantIDs(cfg))))
+		listeners = append(listeners, sln)
+		log.Info("status api listening", "addr", cfg.StatusListen)
+	}
+	mcpSrv, mcpLn, err := startMCP(cfg, st, readPool, srv, pb, rankSource(ranking), log)
+	if err != nil {
+		for _, l := range listeners {
+			_ = l.Close()
+		}
+		return fmt.Errorf("mcp: %w", err)
+	}
+	if mcpSrv != nil {
+		servers = append(servers, mcpSrv)
+		listeners = append(listeners, mcpLn)
+	}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		for _, s := range servers {
+			_ = s.Shutdown(shutdownCtx)
+		}
+	}()
+	log.Info("listening", "addr", cfg.Listen, "rollout_enabled", rolloutEnabled)
+	// Last, so no start-up write waits for it: builds the derived tables an upgrade left stale
+	// (the pages compute them from the rows meanwhile) and analyzes the new tables.
+	go func() {
+		t0 := time.Now()
+		// first start after a migration, or a changed park or third-party setting: the pages
+		// compute the host summaries on the fly until the stored ones are written
+		if err := st.RefreshRollups(ctx); err != nil {
+			log.Warn("host rollup refresh failed (pages compute it on the fly)", "err", err)
+		}
+		if err := st.FinishStartup(ctx); err != nil {
+			log.Error("start-up catch-up failed (pages keep computing from the rows)", "err", err)
+		} else {
+			log.Info("start-up catch-up done", "took", time.Since(t0).Round(time.Millisecond))
+		}
+		// the in-memory copy of the findings: the first search then finds it ready (docs/SCALE.md section 16)
+		t1 := time.Now()
+		if err := st.WarmRowCols(ctx); err != nil {
+			log.Warn("finding copy not built (a search builds it)", "err", err)
+		} else {
+			log.Info("finding copy ready", "took", time.Since(t1).Round(time.Millisecond))
+		}
+	}()
+	errc := make(chan error, len(servers))
+	for i := range servers {
+		go func() { errc <- servers[i].Serve(listeners[i]) }()
+	}
+	// The first server to stop (error or shutdown) ends the process.
+	err = <-errc
+	if !errors.Is(err, http.ErrServerClosed) {
+		for _, s := range servers {
+			_ = s.Close()
+		}
+		return err
+	}
+	return nil
+}
+
+// startAdvisories sets the application to GitHub repository mapping and, if
+// enabled, starts the loop that reads those repositories' published security
+// advisories. Disabled: nothing is fetched and earlier advisory data is removed,
+// so a switched-off feature can neither count findings nor cover an application.
+func startAdvisories(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) error {
+	a := cfg.Advisories
+	if !a.Enabled {
+		st.SetAdvisoryPolicy(store.AdvisoryPolicy{})
+		return st.PruneAdvisories(ctx, nil)
+	}
+	var token secret.Secret
+	if a.TokenFile != "" {
+		var err error
+		if token, err = secret.FromFile(a.TokenFile); err != nil {
+			return fmt.Errorf("advisories.token_file: %w", err)
+		}
+	}
+	pol := store.AdvisoryPolicy{Enabled: true, Interval: a.Interval.Duration, Apps: map[string]string{},
+		DetectRepos: a.DetectRepos, UpdateCheck: a.UpdateCheck}
+	for _, x := range a.Apps {
+		pol.Apps[x.Name] = x.Repo
+	}
+	st.SetAdvisoryPolicy(pol)
+	gh := advisory.NewClient(token)
+	l := &advisory.Loop{Fetcher: gh, Store: st, Apps: a.AdvisoryApps(), Interval: a.Interval.Duration, Log: log}
+	go l.Run(ctx)
+	log.Info("repository advisories on", "apps", len(a.Apps), "interval", a.Interval.Duration, "authenticated", token.IsSet(),
+		"detect_repos", a.DetectRepos, "packagist", a.Packagist, "update_check", a.UpdateCheck)
+	return startRepoTools(ctx, cfg, st, gh, log)
+}
+
+// startRepoTools starts the optional repository detection (suggestions an
+// admin confirms in the UI) and the update check (notices that are not security
+// findings). Both are off by default; each makes its own bounded GitHub calls.
+func startRepoTools(ctx context.Context, cfg *config.Config, st *store.Store, gh *advisory.Client, log *slog.Logger) error {
+	a := cfg.Advisories
+	if a.DetectRepos {
+		d := &advisory.Detector{GitHub: gh, Store: st, Interval: a.RepoInterval.Duration, MaxPerCycle: a.DetectBatch, Log: log}
+		if a.Packagist {
+			d.Packagist = advisory.NewPackagist()
+		}
+		cl, err := newLLMClient(cfg.LLM)
+		if err != nil {
+			return err
+		}
+		if cl != nil {
+			d.AI = llm.NewRepoSuggester(cl)
+		}
+		go d.Run(ctx)
+		log.Info("repository detection on", "packagist", a.Packagist, "ai_fallback", cl != nil, "interval", a.RepoInterval.Duration)
+	}
+	if a.UpdateCheck {
+		fan, err := cfg.Notifier()
+		if err != nil {
+			return err
+		}
+		tns, err := cfg.TenantNotifiers()
+		if err != nil {
+			return err
+		}
+		u := &advisory.Updater{GitHub: gh, Store: st, PublicURL: cfg.PublicURL, Interval: a.RepoInterval.Duration, Log: log}
+		for _, t := range fan.Targets {
+			u.Targets = append(u.Targets, advisory.UpdateTarget{Name: t.Name(), Sender: notify.Fanout{Targets: []notify.Notifier{t}, Link: fan.Link}})
+		}
+		for _, t := range tns {
+			u.Targets = append(u.Targets, advisory.UpdateTarget{Name: t.Notifier.Name(), Tenant: t.Tenant,
+				Sender: notify.Fanout{Targets: []notify.Notifier{t.Notifier}, Link: fan.Link}})
+		}
+		go u.Run(ctx)
+		log.Info("update check on", "targets", len(u.Targets), "interval", a.RepoInterval.Duration)
+	}
+	return nil
+}
+
+// startDiagnostics starts the optional diagnostics snapshot loop (development
+// and evaluation installs only, see docs/RUNBOOK.md). With
+// diagnostics.log_snapshot = false (the default) nothing is started. It
+// reports whether the loop was started.
+func startDiagnostics(ctx context.Context, cfg *config.Config, st *store.Store, dbStatus func() vuln.DBStatus, log *slog.Logger) bool {
+	return startDiagnosticsWith(ctx, cfg, st, dbStatus, nil, nil, nil, log)
+}
+
+// startDiagnosticsWith is startDiagnostics that also lists the playbook check
+// (nil = not listed).
+func startDiagnosticsWith(ctx context.Context, cfg *config.Config, st *store.Store, dbStatus func() vuln.DBStatus, pb *playbook.Checker, repo *playbookrepo.Checker, ranking *exploit.Provider, log *slog.Logger) bool {
+	d := cfg.Diagnostics
+	if !d.LogSnapshot {
+		return false
+	}
+	sn := &diag.Snapshotter{Store: st, Log: log, Version: appVersion(), DB: dbStatus, MaxFindings: d.MaxFindingsPerHost, Extraction: cfg.LLM.Enabled}
+	if pb != nil {
+		sn.Playbook = pb.Snapshot
+	}
+	if repo != nil {
+		sn.PlaybookRepo = repo.Status
+	}
+	if ranking != nil {
+		sn.Exploit = ranking.Status
+	}
+	go sn.Run(ctx, d.Interval.Duration, diagFirstDelay)
+	log.Warn("diagnostics snapshot ON: host names, packages, CVE ids and error texts are written to the log (development/evaluation installs only)",
+		"interval", d.Interval.Duration, "max_findings_per_host", d.MaxFindingsPerHost)
+	return true
+}
+
+// diagFirstDelay lets the first inventory refresh and scans land before the
+// first snapshot.
+const diagFirstDelay = time.Minute
+
+// buildVersion is set at link time (-X main.buildVersion=...) by the image build,
+// whose context has no .git.
+var buildVersion string
+
+// appVersion is the link-time version, else the module version or the VCS
+// revision; "unknown" when the build carries none (for example -buildvcs=false).
+func appVersion() string {
+	if buildVersion != "" {
+		return buildVersion
+	}
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+	rev, dirty := "", ""
+	for _, kv := range bi.Settings {
+		switch kv.Key {
+		case "vcs.revision":
+			rev = kv.Value
+		case "vcs.modified":
+			if kv.Value == "true" {
+				dirty = "+dirty"
+			}
+		}
+	}
+	if rev != "" {
+		return rev[:min(len(rev), 12)] + dirty
+	}
+	if v := bi.Main.Version; v != "" && v != "(devel)" {
+		return v
+	}
+	return "unknown"
+}
+
+// startProposalNotify starts the loop that writes AI summaries and sends
+// proposal notifications. With [notify] and [llm] both disabled nothing is
+// started: no goroutine, no network calls.
+func startProposalNotify(ctx context.Context, cfg *config.Config, st *store.Store, pb *playbook.Checker, log *slog.Logger) error {
+	fan, err := cfg.Notifier()
+	if err != nil {
+		return err
+	}
+	tns, err := cfg.TenantNotifiers()
+	if err != nil {
+		return err
+	}
+	sum, err := newSummarizer(cfg.LLM)
+	if err != nil {
+		return err
+	}
+	if len(fan.Targets) == 0 && len(tns) == 0 && sum == nil {
+		return nil
+	}
+	l := &proposalnotify.Loop{Store: st, PublicURL: cfg.PublicURL, Log: log, SummaryTimeout: cfg.LLM.Timeout.Duration, Playbook: pb, Suggestions: cfg.LLM.Enabled}
+	if sum != nil {
+		l.Summarizer = sum
+	}
+	for _, t := range fan.Targets {
+		// One Fanout per target: separate cursor and backoff, so one failing target never delays the others.
+		l.Targets = append(l.Targets, proposalnotify.Target{Name: t.Name(), Sender: notify.Fanout{Targets: []notify.Notifier{t}, Link: fan.Link}})
+	}
+	for _, t := range tns {
+		// Tenant targets get only the events of their tenant's hosts (proposalnotify.Target.Tenant).
+		l.Targets = append(l.Targets, proposalnotify.Target{Name: t.Notifier.Name(), Tenant: t.Tenant,
+			Sender: notify.Fanout{Targets: []notify.Notifier{t.Notifier}, Link: fan.Link}})
+	}
+	go l.Run(ctx)
+	log.Info("proposal notifications", "targets", len(l.Targets), "ai_summary", sum != nil)
+	return nil
+}
+
+// newSummarizer returns nil (not an error) when [llm] is disabled.
+func newSummarizer(c config.LLM) (*llm.Summarizer, error) {
+	cl, err := newLLMClient(c)
+	if err != nil || cl == nil {
+		return nil, err
+	}
+	return llm.NewSummarizer(cl), nil
+}
+
+// newLLMClient returns nil (not an error) when [llm] is disabled.
+func newLLMClient(c config.LLM) (*llm.Client, error) {
+	if !c.Enabled {
+		return nil, nil
+	}
+	var key secret.Secret
+	if c.APIKeyFile != "" {
+		var err error
+		if key, err = secret.FromFile(c.APIKeyFile); err != nil {
+			return nil, err
+		}
+	}
+	g, err := sharedGate(c)
+	if err != nil {
+		return nil, err
+	}
+	return llm.NewClient(llm.Config{URL: c.URL, Model: c.Model, APIKey: key, Timeout: c.Timeout.Duration, Gate: g})
+}
+
+var (
+	gateMu  sync.Mutex
+	gateCur *llm.Gate
+	gateKey llm.GateConfig
+)
+
+// sharedGate returns the one request gate of this process: every client built
+// from the same [llm] config shares one budget.
+func sharedGate(c config.LLM) (*llm.Gate, error) {
+	gc := llm.GateConfig{MaxPerHour: c.MaxRequestsPerHour, QuietHours: c.QuietHours, TimeZone: c.TimeZone}
+	gateMu.Lock()
+	defer gateMu.Unlock()
+	if gateCur != nil && gateKey == gc {
+		return gateCur, nil
+	}
+	g, err := llm.NewGate(gc, nil, slog.Default())
+	if err != nil {
+		return nil, err
+	}
+	gateCur, gateKey = g, gc
+	return g, nil
+}
+
+// newPlaybookChecker builds the playbook check (docs/PLAYBOOK-CHECK.md). It
+// reads templates only with the status token; without a token (or without url
+// and project id) every verdict is "not checked".
+func newPlaybookChecker(cfg *config.Config, sem *semaphore.Client, token secret.Secret, log *slog.Logger) *playbook.Checker {
+	o := playbook.Options{Entries: cfg.PlaybookEntries(), BaseURL: cfg.Semaphore.URL, ProjectID: cfg.Semaphore.ProjectID, Log: log}
+	if token.IsSet() && cfg.Semaphore.URL != "" && cfg.Semaphore.ProjectID > 0 {
+		o.Lister = sem
+	}
+	return playbook.New(o)
+}
+
+// startPlaybookRepo starts the playbook repository reading ([playbook_repo]).
+// It returns nil values when the feature is off, so the UI shows nothing. The
+// AI fallback only runs when [llm] is enabled.
+func startPlaybookRepo(ctx context.Context, cfg *config.Config, sem *semaphore.Client, semToken secret.Secret, log *slog.Logger) (*playbookrepo.Checker, web.PlaybookRepoAdvisor, error) {
+	r := cfg.PlaybookRepo
+	if !r.Enabled {
+		return nil, nil, nil
+	}
+	var tok secret.Secret
+	if r.TokenFile != "" {
+		var err error
+		if tok, err = secret.FromFile(r.TokenFile); err != nil {
+			return nil, nil, fmt.Errorf("playbook_repo.token_file: %w", err)
+		}
+	}
+	o := playbookrepo.Options{APIURL: r.APIURL, Repo: r.Repo, Branch: r.Branch, Dir: r.Dir, Token: tok,
+		Interval: r.Refresh.Duration, BaseURL: cfg.Semaphore.URL, ProjectID: cfg.Semaphore.ProjectID, Log: log}
+	if semToken.IsSet() && cfg.Semaphore.URL != "" && cfg.Semaphore.ProjectID > 0 {
+		o.Templates = sem
+	}
+	cl, err := newLLMClient(cfg.LLM)
+	if err != nil {
+		return nil, nil, err
+	}
+	if cl != nil {
+		o.Describer = llm.NewPlaybookDescriber(cl)
+	}
+	chk := playbookrepo.New(o)
+	go chk.Run(ctx)
+	log.Info("playbook repository reading on", "repo", r.Repo, "branch", r.Branch, "dir", r.Dir, "refresh", r.Refresh.Duration.String(), "ai_fallback", cl != nil)
+	return chk, chk, nil
+}
+
+// startUpdateCoverage starts the update coverage check ([update_coverage]).
+// It returns a nil interface when the feature is off, so the UI shows nothing.
+func startUpdateCoverage(ctx context.Context, cfg *config.Config, sem *semaphore.Client, st *store.Store, log *slog.Logger) (web.UpdateCoverage, error) {
+	u := cfg.UpdateCoverage
+	if !u.Enabled {
+		return nil, nil
+	}
+	var tok secret.Secret
+	if u.FileTokenFile != "" {
+		var err error
+		if tok, err = secret.FromFile(u.FileTokenFile); err != nil {
+			return nil, fmt.Errorf("update_coverage.file_token_file: %w", err)
+		}
+	}
+	chk := updatecover.New(updatecover.Options{
+		Source: sem, TemplateID: u.TemplateID, FileURL: u.FileURL, FileToken: tok,
+		Interval: u.Refresh.Duration, Ignore: u.Ignore, Log: log,
+		Hosts: func(ctx context.Context) ([]updatecover.HostID, error) {
+			hs, err := st.ListHostNamesScoped(ctx, store.AllScope)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]updatecover.HostID, 0, len(hs))
+			for _, h := range hs {
+				out = append(out, updatecover.HostID{Name: h.Name, ZabbixName: h.ZabbixName, IPs: h.IPs})
+			}
+			return out, nil
+		},
+	})
+	go chk.Run(ctx)
+	log.Info("update coverage check on", "template_id", u.TemplateID, "refresh", u.Refresh.Duration.String())
+	return chk, nil
+}
+
+// tenantIDs are the ids the per-tenant status endpoint answers for.
+func tenantIDs(cfg *config.Config) []string {
+	var ids []string
+	for _, t := range cfg.EffectiveTenants() {
+		ids = append(ids, t.ID)
+	}
+	return ids
+}
+
+// loadConfig resolves the default config path (with the fallback to the legacy
+// /etc/patchwarden/config.toml), loads it and logs which legacy fallbacks were used.
+func loadConfig(path string, log *slog.Logger) (*config.Config, error) {
+	path, note := config.ResolvePath(path)
+	if note != "" {
+		log.Warn(note)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range cfg.Notes {
+		log.Warn(n)
+	}
+	return cfg, nil
+}
+
+// tcpListenWarnings names the listeners that are plain TCP. The identity
+// headers are trusted on every listener, so any local process that can reach a
+// TCP port can claim any identity; a unix socket (mode 0600/0660) is the
+// recommended transport.
+func tcpListenWarnings(cfg *config.Config) []string {
+	var out []string
+	check := func(name, addr string) {
+		if addr != "" && !strings.HasPrefix(addr, "unix:") {
+			out = append(out, name+" is a TCP address: identity headers are trusted, so any local process that can connect can act as any user; use a unix: socket (see config.example.toml)")
+		}
+	}
+	check("listen", cfg.Listen)
+	check("status_listen", cfg.StatusListen)
+	if cfg.MCP.Enabled {
+		check("mcp.listen", cfg.MCP.Listen)
+	}
+	return out
+}

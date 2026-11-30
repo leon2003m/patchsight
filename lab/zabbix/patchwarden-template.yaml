@@ -1,0 +1,132 @@
+# legacy name, remove after migration: replaced by patchsight-template.yaml (new names/keys). Kept so existing Zabbix servers
+# keep working until every host and the status host use the patchsight.* keys. Do not edit.
+zabbix_export:
+  version: '8.0'
+  template_groups:
+    - uuid: 7df96b18c230490a9a0a9e2307226338
+      name: Templates
+  templates:
+    - uuid: 7c31714af04742ed83244fc0dd0fa648
+      template: patchwarden
+      name: patchwarden
+      description: 'Inventory items for patchwarden (docs/ZABBIX-KEYS.md v1). Needs the patchwarden UserParameters on the agent (lab/agent/).'
+      groups:
+        - name: Templates
+      items:
+        - uuid: 1ad4413537974768b92feabba415600b
+          name: 'patchwarden: dpkg inventory'
+          key: patchwarden.dpkg
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Installed dpkg packages, ZABBIX-KEYS v1 (#pw-v1 dpkg).'
+          tags:
+            - tag: component
+              value: patchwarden
+        - uuid: d9fff0252e4c44e7a707e4d5c7adc22d
+          name: 'patchwarden: apt upgradable'
+          key: patchwarden.apt.upgradable
+          type: ZABBIX_ACTIVE
+          timeout: 120s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Pending upgrades from `apt-get -s dist-upgrade`, ZABBIX-KEYS v1 (#pw-v1 apt-upgradable). Reflects the host''s last apt update.'
+          tags:
+            - tag: component
+              value: patchwarden
+        - uuid: 7541a4c0e66d454f95236109112e952e
+          name: 'patchwarden: reboot required'
+          key: patchwarden.reboot.required
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 10m
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: '0/1: /var/run/reboot-required exists.'
+          tags:
+            - tag: component
+              value: patchwarden
+        - uuid: abd9ba43e11d4fc191ad36f4369422ce
+          name: 'patchwarden: container type'
+          key: patchwarden.virt.container
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'lxc, docker, ... or none: this host runs the kernel of its host (systemd-detect-virt -c). Its kernel packages then have no effect (docs/KERNEL-NOISE.md). Unsupported = unknown.'
+          tags:
+            - tag: component
+              value: patchwarden
+        - uuid: 14972fd83c23406db336dcf4bd045234
+          name: 'patchwarden: docker containers'
+          key: patchwarden.docker.containers
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 10m
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Containers with running image digest, ZABBIX-KEYS v1 (#pw-v1 docker). Header only on hosts without Docker.'
+          tags:
+            - tag: component
+              value: patchwarden
+        - uuid: 3f45ab794dc949d4b623416854cc0e8e
+          name: 'patchwarden: packages outside the distribution'
+          key: patchwarden.dpkg.origin
+          type: ZABBIX_ACTIVE
+          timeout: 120s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'dpkg packages not from a Debian/Ubuntu archive (apt Release origin), ZABBIX-KEYS (#pw-v1 dpkg-origin). Not covered by the CVE scan.'
+          tags:
+            - tag: component
+              value: patchwarden
+        - uuid: 66fb872e92304532a7bfb0d715cf0ca4
+          name: 'patchwarden: unmanaged files'
+          key: patchwarden.unmanaged.files
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Software in /opt and /usr/local not owned by dpkg, ZABBIX-KEYS (#pw-v1 unmanaged-files). Not covered by the CVE scan.'
+          tags:
+            - tag: component
+              value: patchwarden
+        - uuid: 8bbf82626c25482ea3d3e8a24af6773e
+          name: 'patchwarden: unmanaged running programs'
+          key: patchwarden.unmanaged.procs
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Running executables/scripts not owned by dpkg, ZABBIX-KEYS (#pw-v1 unmanaged-procs). Not covered by the CVE scan.'
+          tags:
+            - tag: component
+              value: patchwarden
+        - uuid: 844e17281e0344159c6077f5dd8d0566
+          name: 'patchwarden: Python, npm and composer packages'
+          key: patchwarden.lang
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Python (pip, venv, ~/.local), npm and composer (PHP applications from release tarballs and their libraries) packages from package metadata, written nightly by pw-lang-scan.service (root), ZABBIX-KEYS (#pw-v1 lang). CVE-matched by Trivy via GitHub advisories.'
+          tags:
+            - tag: component
+              value: patchwarden

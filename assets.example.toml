@@ -1,0 +1,42 @@
+# patchsight external assets example. Referenced by assets_file in config.toml.
+# External assets are third-party software on things patchsight cannot
+# inventory (appliances, firewalls, NAS, vendor VMs, SaaS). Unknown keys and
+# invalid values stop the start. An asset is never shown as clean; a version
+# that cannot be read (stale item, regex miss, no Zabbix) means "unknown".
+
+[[asset]]
+id          = "fw-core"                 # [a-z0-9-]{1,48}, unique, stable
+name        = "Core firewall"
+tenant      = "acme"                    # required when [[tenant]] blocks exist, else "default"
+kind        = "zabbix"                  # manual | zabbix | saas
+cpe         = "cpe:2.3:o:fortinet:fortios:*:*:*:*:*:*:*:*"   # vendor and product; the version part is ignored
+owner       = "netops"                  # free text
+review_days = 90                        # default 90
+csaf        = ["fortinet"]              # optional: names of [[csaf_provider]] blocks in config.toml (vendor CSAF 2.0 advisories)
+# csaf_products = ["CSAFPID-0001"]      # optional: CSAF product ids that mean this asset (besides the match by CPE)
+[asset.zabbix]                          # kind zabbix only
+host        = "fw-core"                 # Zabbix technical host name
+item_key    = "system.descr[sysDescr.0]"
+version_re  = 'v(\d+\.\d+\.\d+)'        # exactly one capture group = the version
+# max_age   = "24h"                     # optional, 5m..720h. An item value older than this no longer
+#                                       # counts: the version is "unknown" (assess for CRITICAL/KEV), shown
+#                                       # with the item's age. A stale item never makes the asset quieter.
+
+[[asset]]
+id      = "nas-office"
+name    = "Office NAS"
+tenant  = "acme"
+kind    = "manual"
+cpe     = "cpe:2.3:a:synology:dsm:*:*:*:*:*:*:*:*"
+version = "7.2.1"                       # manual only; "" = unknown
+owner   = "it"
+
+[[asset]]
+id     = "crm-saas"
+name   = "CRM (SaaS)"
+tenant = "acme"
+kind   = "saas"                         # no version: the vendor patches it
+cpe    = "cpe:2.3:a:examplevendor:crm:*:*:*:*:*:*:*:*"
+owner  = "sales-it"
+csaf   = ["examplevendor"]              # a SaaS asset is matched against CISA KEV and CSAF only (never NVD);
+                                        # every finding is "assess" until reviewed: the vendor applies the fix

@@ -1,0 +1,10 @@
+---
+- name: p
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: check input
+      ansible.builtin.assert:
+        that: [target_hosts is defined]
+    - name: x
+      ansible.builtin.shell: "echo hi | wc -l"

@@ -1,0 +1,39 @@
+{{define "content"}}
+{{template "hosthead" .}}
+{{template "dbwarn" $}}
+{{template "hostnotes" .}}
+{{$hp := .HostPage}}{{$b := $hp.Base}}
+<div class="card"><div class="ch"><h2>Findings</h2><span class="cnt">{{$hp.Sum.Open}} open finding{{if ne $hp.Sum.Open 1}}s{{end}}, one row each</span><span class="sp"></span><div class="seg" role="group" aria-label="Severity filter">{{range $hp.SevSeg}}<a href="{{.URL}}"{{if .On}} class="on" aria-current="true"{{end}}>{{.Label}}</a>{{end}}</div></div>
+<form method="get" action="{{$b}}/vulns" class="filter inline vfilter">
+<label>Source <select name="source">{{range $hp.SourceOpts}}<option value="{{.Value}}"{{if .Sel}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+<label>Fix <select name="fix">{{range $hp.FixOpts}}<option value="{{.Value}}"{{if .Sel}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+<label>Status <select name="status">{{range $hp.StatusOpts}}<option value="{{.Value}}"{{if .Sel}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+<label class="w2">Search <input type="search" name="q" value="{{$hp.FilterQuery}}" placeholder="CVE, package or title" maxlength="100"></label>
+{{if $hp.FilterSeverity}}<input type="hidden" name="severity" value="{{$hp.FilterSeverity}}">{{end}}{{if $hp.FilterPackage}}<input type="hidden" name="package" value="{{$hp.FilterPackage}}">{{end}}
+{{range .List.Sticky}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+<div class="factions"><button type="submit">Filter</button></div></form>
+{{if $hp.HideStatus}}<p class="cb"><small>Status: open, so the Status column is not shown. Choose another status to see it.</small></p>{{end}}
+{{if $hp.FilterPackage}}<p class="cb"><small>Only package <code>{{$hp.FilterPackage}}</code>. <a href="{{$b}}/vulns">Show all findings</a></small></p>{{end}}
+{{if .List.Total}}<div class="pagebar">{{template "pagesize" .List}}{{template "pager" .List}}</div>
+<div class="tw"><table data-serversort class="dense"><tr>{{template "sorthead" .List}}</tr>
+{{range $hp.Findings}}<tr><td class="mono lead nw" data-label="CVE"><a href="/cves/{{.VulnID}}">{{.VulnID}}</a></td>
+<td data-label="Severity"><span class="sev-{{.Severity}}">{{.Severity}}</span></td>
+<td data-label="Priority"><span class="prio prio-{{.Tier}}">{{tierlabel .Tier}}</span>{{if .KernelInactive}}<br><small>old kernel, not booted</small>{{end}}{{if $hp.HideStatus}}{{if .Vex}}<br>{{template "vexsays" .}}{{end}}{{if .AIHint}}<br><a class="tag" href="/hosts/{{$.Host.Name}}/assess?cve={{.VulnID}}" title="AI-generated suggestion, not an assessment">AI hint</a>{{end}}{{end}}</td>
+<td class="wr" data-label="Source">{{if .Container}}<a class="src" href="{{$b}}/vulns?source=container:{{.Container | urlquery}}">Container {{.Container}}</a>{{else if eq .Source "os"}}<span class="src">OS package</span>{{else if eq .Source "php"}}<span class="src">PHP application</span>{{else}}<span class="src">Language package</span>{{end}}</td>
+<td class="wr mono" data-label="Package">{{.Pkg}}{{if eq .Source "lang"}} <small>({{.Eco}})</small>{{end}}</td>
+<td class="ver" data-label="Installed">{{.Installed}}</td>
+<td class="ver" data-label="Fixed in">{{if .Fixed}}{{.Fixed}}{{if and (ne .Source "os") (not .Container)}} <small class="warn">manual fix needed</small>{{else if .Container}} <small>update the image</small>{{end}}{{else}}<span class="nofix">NO FIX</span>{{end}}</td>
+{{if not $hp.HideStatus}}<td class="wr full" data-label="Status">{{if .Assessed}}<span class="vex-not_affected">assessed not affected</span>{{else}}<span class="state-open">open</span>{{end}}{{if .Vex}}<br>{{template "vexsays" .}}{{end}}{{if .AIHint}}<br><a class="tag" href="/hosts/{{$.Host.Name}}/assess?cve={{.VulnID}}" title="AI-generated suggestion, not an assessment">AI hint</a>{{end}}</td>{{end}}
+<td data-label="First seen">{{if ge (len .FirstSeen) 10}}{{slice .FirstSeen 0 10}}{{else if .FirstSeen}}{{.FirstSeen}}{{else if .Container}}unknown{{else}}<span class="mut">&mdash;</span>{{end}}{{if .SeenSinceStart}} <small class="tag" title="The container was already running when recording started. The finding may be older.">(since recording started)</small>{{end}}</td>
+<td class="lnkcell" data-label="Action">{{if not .Container}}<a class="lnkbtn" href="/hosts/{{$.Host.Name}}/assess?cve={{.VulnID}}">Assess</a>{{else if .Image}}<a class="lnkbtn" href="/hosts/{{$.Host.Name}}/assess?cve={{.VulnID}}&amp;image={{.Image}}">Assess</a>{{end}}</td></tr>
+{{end}}</table></div>
+<div class="pagebar end">{{template "pagesize" .List}}{{template "pager" .List}}</div>
+{{else}}<p class="cb">{{if $hp.Filtered}}No finding matches the filters.{{else}}No open finding on this host.{{if not .Host.Scanned}} It has no scan yet: that does not mean clean.{{end}}{{end}}</p>{{end}}
+</div>
+{{if $hp.HostKernelTotal}}<details class="fold card" id="host-kernel"><summary><h2>In the host kernel <span class="cnt">{{$hp.HostKernelTotal}} finding{{if ne $hp.HostKernelTotal 1}}s{{end}}, counted separately: not in the numbers above</span></h2></summary>
+<p class="cb">This host is a system container. It runs the kernel of the machine that hosts it, so a kernel package here is never the running kernel and an update here has no effect. These findings are not in the numbers, the tiers or the proposals of this host. Patch the host that runs this container. PatchSight does not know which host that is.</p>
+<div class="tw"><table class="dense"><tr><th>CVE</th><th>Severity</th><th>Package</th><th>Installed</th><th>Fixed in</th></tr>
+{{range $hp.HostKernel}}<tr><td class="mono lead nw" data-label="CVE"><a href="/cves/{{.VulnID}}">{{.VulnID}}</a></td><td data-label="Severity"><span class="sev-{{.Severity}}">{{.Severity}}</span></td><td class="wr mono" data-label="Package">{{.DisplayPkg}}</td><td class="ver" data-label="Installed">{{.Installed}}</td><td class="ver" data-label="Fixed in">{{if .FixedVersion}}{{.FixedVersion}}{{else}}<span class="nofix">NO FIX</span>{{end}}</td></tr>
+{{end}}</table></div>{{if gt $hp.HostKernelTotal 500}}<p class="cb"><small>The first 500 are shown.</small></p>{{end}}</details>{{end}}
+<p><small>Assessed-not-affected findings (and AI hints, when they are enabled) are values of the Status filter above, not separate blocks. A CVE id opens its page (<code>/cves/{id}</code>); Assess opens the assessment form for this host. Severity numbers count the open findings of the host.</small></p>
+{{end}}

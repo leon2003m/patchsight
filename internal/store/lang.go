@@ -1,0 +1,100 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"time"
+
+	"patchsight/internal/inventory"
+)
+
+// Ecosystems of findings. Only EcoDeb findings can become apt fix proposals.
+const (
+	EcoDeb      = "deb"
+	EcoPyPI     = inventory.EcoPyPI
+	EcoNPM      = inventory.EcoNPM
+	EcoComposer = inventory.EcoComposer
+)
+
+// appRow is a SQL condition on a row of lang_packages: a detected PHP
+// application (composer root package), see inventory.LangPackage.IsApp. Every
+// application counts as not covered, whatever Trivy finds for it.
+const appRow = `ecosystem='composer' AND path LIKE '%/vendor/composer/installed.php'`
+
+// LangInfo is the state of the Python/npm/composer inventory of a host. Packages and
+// Findings are only meaningful for State == StateOK (Findings may be the last
+// known ones otherwise).
+type LangInfo struct {
+	State     string // unknown | ok
+	At        string // when the host generated the list, RFC3339; "" = unknown
+	Truncated bool   // the host cut the list at its cap
+	Packages  []inventory.LangPackage
+	Findings  []Finding // non-deb findings other than github-repo (application advisory) findings
+}
+
+// saveLangTx records the lang state and packages of a host snapshot. nil Lang
+// leaves the defaults (unknown, no rows).
+func saveLangTx(ctx context.Context, tx *sql.Tx, h HostSnapshot) error {
+	if h.Lang == nil {
+		return nil
+	}
+	at := ""
+	if !h.Lang.GeneratedAt.IsZero() {
+		at = h.Lang.GeneratedAt.UTC().Format(time.RFC3339)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE hosts SET lang_state=?, lang_at=?, lang_truncated=? WHERE name=?`,
+		StateOK, at, h.Lang.Truncated, h.Name); err != nil {
+		return err
+	}
+	for _, p := range h.Lang.Packages {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO lang_packages(host,ecosystem,name,version,path,count) VALUES (?,?,?,?,?,?)`,
+			h.Name, p.Ecosystem, p.Name, p.Version, p.Path, p.Count); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// HostLangPackages returns the Python/npm packages of a host and whether the
+// list is known (ok=false: state unknown, the slice is empty and must not be
+// read as "none installed").
+func (s *Store) HostLangPackages(ctx context.Context, host string) (pkgs []inventory.LangPackage, ok bool, err error) {
+	var state string
+	if err = s.db.QueryRowContext(ctx, `SELECT lang_state FROM hosts WHERE name=?`, host).Scan(&state); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if state != StateOK {
+		return nil, false, nil
+	}
+	pkgs, err = queryAll(ctx, s.db,
+		`SELECT ecosystem,name,version,path,count FROM lang_packages WHERE host=? ORDER BY ecosystem,name,version`,
+		func(r *sql.Rows, p *inventory.LangPackage) error {
+			return r.Scan(&p.Ecosystem, &p.Name, &p.Version, &p.Path, &p.Count)
+		}, host)
+	return pkgs, err == nil, err
+}
+
+// HostLang returns the lang inventory state and the language-package findings
+// of a host for display.
+func (s *Store) HostLang(ctx context.Context, host string) (LangInfo, error) {
+	li := LangInfo{State: StateUnknown}
+	var trunc int
+	if err := s.db.QueryRowContext(ctx, `SELECT lang_state, lang_at, lang_truncated FROM hosts WHERE name=?`, host).
+		Scan(&li.State, &li.At, &trunc); err != nil && err != sql.ErrNoRows {
+		return li, err
+	}
+	li.Truncated = trunc == 1
+	var err error
+	if li.State == StateOK {
+		if li.Packages, _, err = s.HostLangPackages(ctx, host); err != nil {
+			return li, err
+		}
+	}
+	li.Findings, err = queryAll(ctx, s.db, `SELECT `+findingCols+` FROM findings WHERE host=?1 AND ecosystem NOT IN ('deb',?2) AND NOT `+activeNotAffectedSQL("?3")+findingOrder,
+		scanFinding, host, EcoGitHubRepo, s.nowStr())
+	return li, err
+}

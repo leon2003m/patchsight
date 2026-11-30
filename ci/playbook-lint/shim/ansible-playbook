@@ -1,0 +1,4 @@
+#!/bin/sh
+# ansible-lint runs `ansible-playbook --syntax-check` itself and cannot pass extra vars; the
+# playbooks need target_hosts/stack/tag to template `hosts:`. Dummy values, syntax checking only.
+exec /opt/venv/bin/ansible-playbook -e target_hosts=dummy-host -e stack=demo -e tag=1.0 "$@"

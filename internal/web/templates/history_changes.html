@@ -1,0 +1,24 @@
+{{define "content"}}{{with .HistChanges}}
+{{template "histnav" "changes"}}
+<p><small>What changed across the fleet in one week (Monday to Sunday, UTC): packages changed, CVEs fixed and opened, rollout runs and inventory or scan gaps. A gap means <strong>unknown</strong>, never clean. A fixed CVE is counted when a scan stops showing it after a package change; the exact time is a window, see the host's History tab.{{if .Recording}} History is recorded since {{.Recording}}.{{end}}</small></p>
+<form method="get" action="/history/changes" class="filter"><label>Week containing <input type="text" inputmode="numeric" pattern="\d{4}-\d{2}-\d{2}" placeholder="yyyy-mm-dd" maxlength="10" size="10" title="Date as yyyy-mm-dd, for example 2026-11-23" name="week" value="{{.Week}}"></label> <button type="submit">Show</button> <span class="seg" role="group" aria-label="Week"><a href="{{.Prev}}" rel="prev">&lsaquo; Previous week</a>{{if .Next}}<a href="{{.Next}}" rel="next">Next week &rsaquo;</a>{{end}}</span></form>
+<h2>Week {{.Week}} to {{.WeekEnd}}</h2>
+<p><small>{{.Label}}</small></p>
+{{if .Note}}<p class="warn">{{.Note}}</p>{{end}}
+{{if .NoHistory}}<div class="note warn"><strong>No history recorded for this week.</strong> Recording began {{if .Recording}}at {{.Recording}}{{else}}never (no snapshot yet){{end}}. Nothing can be said about earlier weeks, not even "clean".</div>
+{{else}}
+<h3 id="hosts">Per host</h3>
+<p>{{.NHosts}} of {{.NScope}} host(s) had activity: {{.TotPkgs}} package change(s), {{.TotFix}} CVE(s) fixed, {{.TotOp}} opened, {{.TotRuns}} run(s), {{.TotGaps}} gap(s).</p>
+{{if .Hosts}}{{template "pagesize" .HostsV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .HostsV}}</tr>
+{{range .Hosts}}<tr><td><a href="{{.Hist}}">{{.Host}}</a></td><td class="num">{{.Pkgs}}</td><td class="num">{{.Fixed}}</td><td class="num">{{.Opened}}</td><td class="num">{{.Runs}}</td><td class="num">{{.Gaps}}</td></tr>
+{{end}}</table></div>{{template "pager" .HostsV}}
+{{else}}<p>No host had a recorded change, finding event, run or gap in this week.</p>{{end}}
+<h3 id="packages">Packages changed on most hosts</h3>
+{{if .Pkgs}}{{template "pagesize" .PkgsV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .PkgsV}}</tr>
+{{range .Pkgs}}<tr><td>{{.Name}}</td><td class="num">{{.Hosts}}</td><td class="num">{{.Changes}}</td></tr>
+{{end}}</table></div>{{template "pager" .PkgsV}}
+{{else if gt .PkgsV.Page 1}}{{template "pager" .PkgsV}}{{else}}<p>No package change was recorded in this week.</p>{{end}}
+{{end}}
+{{end}}{{end}}

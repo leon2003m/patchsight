@@ -1,0 +1,21 @@
+extends: default
+rules:
+  line-length:
+    max: 160
+    level: error
+  document-start:
+    present: true
+  truthy:
+    allowed-values: ["true", "false"]
+    check-keys: true
+  comments:
+    min-spaces-from-content: 2
+  comments-indentation: enable
+  indentation:
+    spaces: 2
+    indent-sequences: true
+  braces:
+    max-spaces-inside: 1
+  octal-values:
+    forbid-implicit-octal: true
+    forbid-explicit-octal: true

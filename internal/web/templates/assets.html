@@ -1,0 +1,88 @@
+{{define "content"}}
+<p>Third-party software on things PatchSight cannot inventory. An asset is never shown as safe: the best result is "no matching advisory known" as of a feed date. When something cannot be decided, it is listed as <strong>assess</strong>.</p>
+{{if .AssetsInfo.StaleFeeds}}<div class="note warn"><strong>{{len .AssetsInfo.StaleFeeds}} {{if eq (len .AssetsInfo.StaleFeeds) 1}}feed is{{else}}feeds are{{end}} stale</strong>: {{.AssetsInfo.Stale}} asset(s) are not checked against current advisories. Advisory data is older than 2 days or was never fetched.
+<details class="more"><summary>Show the stale feeds</summary><ul>{{range .AssetsInfo.StaleFeeds}}<li><code>{{.Name}}</code>: {{if .Never}}never fetched{{if .Error}}, last error: {{.Error}}{{end}}{{else}}last success {{.LastOK}}{{if .Error}}, last error: {{.Error}}{{end}}{{end}}</li>{{end}}</ul></details></div>{{end}}
+{{template "assetadd" .}}
+{{if .Assets}}
+<p class="assetsum">{{.AssetsInfo.Affected}} affected, {{.AssetsInfo.Assess}} to assess, {{.AssetsInfo.ReviewDue}} review due, {{.AssetsInfo.VersionUnknown}} with an unknown version, {{.AssetsInfo.Stale}} with a stale feed.</p>
+<p class="aglegend"><small>Marker at the left edge of a row: an asset and its CVEs share one marker style. The styles repeat in this order:</small> <span class="agk g0" title="solid">solid</span> <span class="agk g1" title="dashed">dashed</span> <span class="agk g2" title="double">double</span> <span class="agk g3" title="dotted">dotted</span></p>
+<div class="card tw"><table>
+<tr><th>Asset</th><th>Tenant</th><th>Kind</th><th>Product</th><th>Version</th><th>Owner</th><th class="num">Review every</th><th>Last review</th><th>State</th></tr>
+{{range $gi, $a := .Assets}}{{$g := mod $gi 4}}
+<tr class="ag g{{$g}} agrow" data-group="{{.Asset.ID}}">
+<td class="agfirst"><a href="/assets/{{.Asset.ID}}">{{.Asset.Name}}</a> <small><code>{{.Asset.ID}}</code></small></td>
+<td>{{.Asset.TenantID}}</td>
+<td>{{.Asset.Kind}}</td>
+<td>{{.Asset.CPEVendor}}:{{.Asset.CPEProduct}}</td>
+<td>{{if .Version}}{{.Version}}{{else}}<span class="unk">unknown</span>{{end}}{{if .ItemAge}} <small>(item value {{.ItemAge}} old)</small>{{end}}{{if .VersionNote}} <small class="warn">{{.VersionNote}}</small>{{end}}</td>
+<td>{{.Asset.Owner}}</td>
+<td class="num" data-sort="{{.Asset.ReviewDays}}">{{.Asset.ReviewDays}} days</td>
+<td data-sort="{{if .LastReview}}{{.LastReview.At}}{{end}}">{{if .LastReview}}{{ts .LastReview.At}} by {{.LastReview.User}}{{else}}<span class="unk">no review yet</span>{{end}}{{if .ReviewDue}} <span class="warn">{{if .LastReview}}review due{{else}}first review due{{end}}</span>{{end}}</td>
+<td class="state" data-sort="{{add (add (mul .Affected 1000000) (mul .Assess 1000)) .Info}}">
+{{if .Affected}}<span class="warn"><strong>{{.Affected}} affected</strong></span>{{end}}
+{{if .Assess}}<span class="warn">{{.Assess}} to assess</span>{{end}}
+{{if .Info}}<span>{{.Info}} info</span>{{end}}
+{{if .NotChecked}}<span class="warn">not checked yet (no feed was fetched)</span>
+{{else if .Stale}}<span class="warn">feed stale</span>
+{{else if not .Findings}}<span>no matching advisory known as of {{.AsOf}}</span>{{end}}
+{{if .Silenced}}<span>{{.Silenced}} reviewed</span>{{end}}
+</td>
+</tr>
+{{if .Items}}{{$n := len .Items}}{{$name := .Asset.Name}}{{$id := .Asset.ID}}
+<tr class="ag g{{$g}} agitem aghead" data-group="{{$id}}"><td colspan="9"><span class="aglabel">CVEs of {{$name}} <small>(<code>{{$id}}</code>, {{$n}})</small></span></td></tr>
+{{if not .Version}}
+<tr class="ag g{{$g}} agitem" data-group="{{$id}}"><td colspan="9"><p class="verask"><strong>The version of {{$name}} is not known.</strong> PatchSight cannot tell which of its {{$n}} CVE{{if ne $n 1}}s{{end}} apply, so it lists all of them to assess. <a class="lnkbtn" href="#add-asset">Set the version</a> in the assets file (the form above makes the text for it).</p>
+<details class="more"><summary>Show all {{$n}} CVE{{if ne $n 1}}s{{end}} of {{$name}}</summary>{{range .Items}}<div class="itemline">{{template "assetitem" .}}</div>{{end}}</details></td></tr>
+{{else}}
+{{range $i, $it := slice .Items 0 (min $n 3)}}
+<tr class="ag g{{$g}} agitem" data-group="{{$id}}"><td colspan="9">{{template "assetitem" $it}}</td></tr>
+{{end}}{{if gt $n 3}}
+<tr class="ag g{{$g}} agitem" data-group="{{$id}}"><td colspan="9"><details class="more"><summary>Show {{sub $n 3}} more of {{$n}} CVEs of {{$name}}</summary>{{range slice .Items 3}}<div class="itemline">{{template "assetitem" .}}</div>{{end}}</details></td></tr>
+{{end}}{{end}}{{end}}
+{{end}}
+</table></div>
+{{else}}<div class="note"><strong>No external assets are shown to you.</strong> The assets file has no <code>[[asset]]</code> block for your tenant, or <code>assets_file</code> in the main config points at an empty file. Add the first asset with the panel above.</div>
+{{end}}
+{{end}}
+
+{{define "assetitem"}}<code>{{.VulnID}}</code> <strong>{{if .Silenced}}{{.Review.Verdict}} (review){{else}}{{.State}}{{end}}</strong> {{.Severity}}{{if .KEV}} KEV{{end}} <small>({{.Source}})</small>: {{.Reason}}{{if .Outdated}} <span class="warn">A review exists, but the feed entry changed since: it no longer counts.</span>{{end}}{{end}}
+{{define "assetadd"}}<details class="card howto addasset" id="add-asset">
+<summary id="add-asset-h">Add an asset</summary>
+<p>Assets are not added in this UI. They are defined in the <strong>assets file</strong> (<code>assets_file</code> in the main config). Infra owns that file, keeps it in git and reviews every change. To add an asset, fill in the form, copy the text and send it to Infra, or paste it into the file at the end of a review. PatchSight reads the file again on every start: restart it after the edit. A wrong file stops the start, so the form checks most of the rules of the loader. The loader has the final word.</p>
+<ul>
+<li><strong>manual</strong>: you give the product (CPE) and the version by hand. For appliances, NAS, vendor VMs.</li>
+<li><strong>zabbix</strong>: the version is read from a Zabbix item (host, item key, regular expression), for example the firmware version of a router or switch polled over SNMP.</li>
+<li><strong>saas</strong>: a hosted service you depend on. It has no version.</li>
+</ul>
+<form id="asset-gen" class="filter assetgen" autocomplete="off" aria-label="Asset block generator" data-ids="{{.AssetIDs}}" data-tenants="{{.AssetTenants}}" data-tenants-required="{{if .TenantsRequired}}1{{end}}">
+<label>Kind <select name="kind"><option value="manual">manual</option><option value="zabbix">zabbix</option><option value="saas">saas</option></select></label>
+<label>Name <input name="name" placeholder="Office NAS" maxlength="100"></label>
+<label>ID (from the name) <input name="id" placeholder="nas-office" maxlength="48"></label>
+<label>Tenant <input name="tenant" placeholder="acme (needed when tenants exist)" maxlength="64"></label>
+<label>CPE part <select name="part"><option value="a">a: application</option><option value="o">o: operating system or firmware</option><option value="h">h: hardware</option></select></label>
+<label>CPE vendor <input name="vendor" placeholder="synology" maxlength="100"></label>
+<label>CPE product <input name="product" placeholder="dsm" maxlength="100"></label>
+<label data-kind="manual">Version <input name="version" placeholder="7.2.1" maxlength="100"></label>
+<label data-kind="zabbix" hidden>Zabbix host <input name="host" placeholder="fw-core" maxlength="100"></label>
+<label data-kind="zabbix" hidden>Zabbix item key <input name="itemKey" placeholder="system.descr[sysDescr.0]" maxlength="200"></label>
+<label data-kind="zabbix" hidden>Version regular expression (one group) <input name="versionRe" value="v(\d+\.\d+\.\d+)" maxlength="200"></label>
+<label>Owner <input name="owner" placeholder="it" maxlength="100"></label>
+</form>
+<p>Vendor and product are the two names in the CPE, for example <code>synology</code> and <code>dsm</code> in <code>cpe:2.3:a:synology:dsm:*:*:*:*:*:*:*:*</code>. Look them up in the NVD CPE search.</p>
+<div role="status" aria-live="polite"><ul id="asset-gen-errors" class="warn"></ul></div>
+<h2>Text for the assets file</h2>
+<pre id="asset-gen-out" class="asset-toml" tabindex="0" aria-label="Generated asset block">{{template "assetexample"}}</pre>
+<p><button type="button" id="asset-gen-copy" disabled>Copy to clipboard</button> <span id="asset-gen-status" role="status" aria-live="polite"></span></p>
+<details class="uses"><summary>Full example (also shown without JavaScript)</summary>
+<pre class="asset-toml" id="asset-example" tabindex="0">{{template "assetexample"}}</pre>
+<p>All keys, bounds and rules: <code>docs/EXTERNAL-ASSETS.md</code>, section &quot;How to add an asset&quot;; <code>docs/CONFIG.md</code>, section &quot;External assets (assets_file)&quot;; the template <code>assets.example.toml</code>.</p></details>
+</details>{{end}}
+{{define "assetexample"}}[[asset]]
+id     = "nas-office"
+name   = "Office NAS"
+tenant = "acme"
+kind   = "manual"
+cpe    = "cpe:2.3:a:synology:dsm:*:*:*:*:*:*:*:*"
+version = "7.2.1"
+owner  = "it"
+{{end}}

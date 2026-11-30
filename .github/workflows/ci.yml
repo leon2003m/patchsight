@@ -1,0 +1,36 @@
+# CI: runs `make check` (vet, tests with the race detector, lint, gosec, govulncheck) inside the Go
+# version named in go.mod. Only shell steps: no third-party actions, no Node.js.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraHeader=$auth" clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" src
+          git -C src -c "http.extraHeader=$auth" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C src checkout --quiet "$GITHUB_SHA"
+
+      - name: make check
+        run: |
+          set -eu
+          goversion="$(awk '/^go [0-9]/ {print $2; exit}' src/go.mod)"
+          echo "Go version from go.mod: $goversion"
+          docker run --rm -v "$PWD/src:/src" -w /src \
+            -e GOFLAGS=-mod=vendor -e CGO_ENABLED=0 \
+            "golang:${goversion}" \
+            sh -c 'git config --global --add safe.directory /src && make sec-tools && make check'

@@ -1,0 +1,84 @@
+# External assets of the lab check `make -C lab/auth tenants-assets-e2e` (docs/EXTERNAL-ASSETS.md, build-order step 7).
+# A TEMPLATE: scripts/tenants-assets.py gen replaces @RUN@ by a per-run suffix, so every run has fresh asset ids
+# (reviews are append-only and a chat message is sent once per asset and CVE, so a rerun needs new ids).
+# Feed data: feedfix/ (NVD and KEV fixtures served by busybox httpd). Expected states, with the tenants of
+# patchsight-tenants.toml (acme: affected 2, assess 1, review_due 3; beta: affected 1, assess 1, version_unknown 1,
+# review_due 4, feeds stale 1):
+#
+#   acme-nas      manual 7.2.1 synology:dsm       CVE-2026-90001 affected (9.8, < 7.2.2); CVE-2026-90002 not listed (< 7.0.0)
+#   acme-fw       manual, NO version fortios      CVE-2026-90020 assess (critical + KEV); CVE-2026-90021 info (medium, not KEV)
+#   acme-kernel   zabbix item of pw-debian13      CVE-2026-90010 affected (7.8, < 6.19.0, version 6.18.x from the item)
+#   beta-qts      manual 5.1.0 qnap:qts           CVE-2026-90030 affected (8.8, < 5.1.5)
+#   beta-widget   manual, NO version vendorx      CVE-2026-90041 assess (KEV, no NVD entry); CVE-2026-90040 info (7.0, not KEV)
+#   beta-broken   manual 1.0, feed answers 500    no data: "feed stale", never fetched
+#   beta-zbx-miss zabbix item that does not exist version unknown (reason shown); CVE-2026-90030 info (8.8, not KEV)
+
+[[asset]]
+id          = "acme-nas-@RUN@"
+name        = "Lab NAS (acme)"
+tenant      = "acme"
+kind        = "manual"
+cpe         = "cpe:2.3:a:synology:dsm:*:*:*:*:*:*:*:*"
+version     = "7.2.1"
+owner       = "it"
+
+[[asset]]
+id          = "acme-fw-@RUN@"
+name        = "Lab firewall without a version (acme)"
+tenant      = "acme"
+kind        = "manual"
+cpe         = "cpe:2.3:o:fortinet:fortios:*:*:*:*:*:*:*:*"
+version     = ""
+owner       = "netops"
+
+[[asset]]
+id          = "acme-kernel-@RUN@"
+name        = "Lab kernel from Zabbix (acme)"
+tenant      = "acme"
+kind        = "zabbix"
+cpe         = "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*"
+owner       = "ops"
+[asset.zabbix]
+host        = "pw-debian13"
+item_key    = "system.sw.os.get"
+version_re  = '"kernel":"(\d+\.\d+\.\d+)'
+max_age     = "720h"   # the lab agents are not running continuously; the default 24h would make the version unknown
+
+[[asset]]
+id          = "beta-qts-@RUN@"
+name        = "Lab QNAP (beta)"
+tenant      = "beta"
+kind        = "manual"
+cpe         = "cpe:2.3:a:qnap:qts:*:*:*:*:*:*:*:*"
+version     = "5.1.0"
+owner       = "beta-it"
+
+[[asset]]
+id          = "beta-widget-@RUN@"
+name        = "Lab widget without a version (beta)"
+tenant      = "beta"
+kind        = "manual"
+cpe         = "cpe:2.3:a:vendorx:widget:*:*:*:*:*:*:*:*"
+version     = ""
+owner       = "beta-it"
+
+[[asset]]
+id          = "beta-broken-@RUN@"
+name        = "Lab asset with a broken feed (beta)"
+tenant      = "beta"
+kind        = "manual"
+cpe         = "cpe:2.3:a:brokenvendor:brokenprod:*:*:*:*:*:*:*:*"
+version     = "1.0"
+owner       = "beta-it"
+
+[[asset]]
+id          = "beta-zbx-miss-@RUN@"
+name        = "Lab Zabbix asset whose item is missing (beta)"
+tenant      = "beta"
+kind        = "zabbix"
+cpe         = "cpe:2.3:a:qnap:qts:*:*:*:*:*:*:*:*"
+owner       = "beta-it"
+[asset.zabbix]
+host        = "pw-debian12"
+item_key    = "no.such.item"
+version_re  = 'v(\d+\.\d+\.\d+)'

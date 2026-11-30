@@ -1,0 +1,535 @@
+// Package web is the HTTP UI. Identity comes only from oauth2-proxy headers;
+// every route is declared in the table in routes.go.
+package web
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"embed"
+	"errors"
+	"html/template"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"patchsight/internal/advisory"
+	"patchsight/internal/exploit"
+	"patchsight/internal/inventory"
+	"patchsight/internal/playbook"
+	"patchsight/internal/proprank"
+	"patchsight/internal/rollout"
+	"patchsight/internal/store"
+	"patchsight/internal/updatecover"
+	"patchsight/internal/vuln"
+)
+
+//go:embed templates/*.html
+var templatesFS embed.FS
+
+//go:embed static
+var staticFS embed.FS
+
+const maxBodyBytes = 64 << 10
+
+// webStore is the part of the store the UI may use. Every read takes a
+// store.Scope, so no unscoped variant is reachable from this package (the
+// compiler enforces it; scope_test.go also checks the call sites). The three
+// methods without a scope hold no tenant data: the audit chain state, the
+// refresh state (counters are masked per scope in refreshBanner) and the audit
+// write.
+type webStore interface {
+	AuditKeyed() bool
+	AuditVerifiedOK() bool
+	CheckProblems() []store.CheckProblem
+	StaleContainerHosts(ctx context.Context) (int, string, error)
+	RefreshState(ctx context.Context) (store.RefreshState, error)
+	Audit(ctx context.Context, actor, action, target, params string) error
+	// FinishApproval acts on an approval id the handler just created with the
+	// admin scope; see its doc comment.
+	FinishApproval(ctx context.Context, actor string, id int64, status string, taskID int, detail string) error
+
+	KEVOfScoped(ctx context.Context, sc store.Scope, cves []string) (map[string]store.KEVRow, error)
+	CVEDescriptionScoped(ctx context.Context, sc store.Scope, vuln string) (string, error)
+	EPSSOfScoped(ctx context.Context, sc store.Scope, cves []string) (map[string]store.EPSSRow, error)
+	ListHostsScoped(ctx context.Context, sc store.Scope) ([]store.HostSummary, error)
+	OverviewScoped(ctx context.Context, sc store.Scope) (store.Overview, error)
+	ListHostNamesScoped(ctx context.Context, sc store.Scope) ([]store.HostSummary, error)
+	HostsPageScoped(ctx context.Context, sc store.Scope) (store.HostsPage, error)
+	ListAssetsScoped(ctx context.Context, sc store.Scope) ([]store.AssetRow, error)
+	ListAssetFindingsScoped(ctx context.Context, sc store.Scope) ([]store.AssetFinding, error)
+	AssetFeedStates(ctx context.Context, sc store.Scope) (map[string]store.FeedState, error)
+	GetAssetScoped(ctx context.Context, sc store.Scope, id string) (store.AssetRow, bool, error)
+	LatestAssetReviewsScoped(ctx context.Context, sc store.Scope) ([]store.AssetReview, error)
+	AssetReviewHistoryScoped(ctx context.Context, sc store.Scope, assetID string, limit int) ([]store.AssetReview, error)
+	// AssetReviewScoped appends a review (admin scope) and its audit entry.
+	AssetReviewScoped(ctx context.Context, sc store.Scope, actor string, in store.AssetReviewInput) (store.AssetReview, error)
+	GetHostScoped(ctx context.Context, sc store.Scope, name string) (store.HostDetail, bool, error)
+	// The host sub-pages (hostpages.go): the light header, the tab counts and the paged lists.
+	HostHeaderScoped(ctx context.Context, sc store.Scope, name string) (store.HostDetail, bool, error)
+	HostTabsScoped(ctx context.Context, sc store.Scope, host string) (store.HostTabs, error)
+	HostFindingsPageScoped(ctx context.Context, sc store.Scope, host string, f store.HostFindFilter, offset, limit int) (store.HostFindPage, error)
+	HostFindingSummaryScoped(ctx context.Context, sc store.Scope, host string, aiVulns []string, inactive map[[2]string]bool) (store.HostFindSummary, error)
+	HostSoftwarePageScoped(ctx context.Context, sc store.Scope, host string, f store.HostSoftwareFilter, offset, limit int) (store.HostSoftwarePage, error)
+	HostSoftwareCountsScoped(ctx context.Context, sc store.Scope, host string, covered []string) ([]store.OriginCount, error)
+	HostAppsScoped(ctx context.Context, sc store.Scope, host string) ([]store.AppView, error)
+	HostContainersScoped(ctx context.Context, sc store.Scope, host string) ([]store.HostContainer, error)
+	HostAssessmentsScoped(ctx context.Context, sc store.Scope, host string) ([]store.HostAssessment, error)
+	ListOpenProposalsHostScoped(ctx context.Context, sc store.Scope, host string) ([]store.Proposal, error)
+	HostExistsScoped(ctx context.Context, sc store.Scope, name string) (bool, error)
+	HostTenantScoped(ctx context.Context, sc store.Scope, host string) (string, bool, error)
+	HostKernelBuildsScoped(ctx context.Context, sc store.Scope, host string) ([]store.KernelBuild, error)
+	HostPackagesScoped(ctx context.Context, sc store.Scope, host string) ([]inventory.Package, error)
+	// Patch history of one host (history_host.go).
+	HistoryHostInfo(ctx context.Context, sc store.Scope, name string) (store.HistHostInfo, error)
+	HistoryPkgChanges(ctx context.Context, sc store.Scope, host string, from, to time.Time, l store.HistList) (store.HistPkgChanges, error)
+	HistoryFindings(ctx context.Context, sc store.Scope, host string, from, to time.Time, l store.HistList) (store.HistFindings, error)
+	HistoryEvents(ctx context.Context, sc store.Scope, host string, from, to time.Time, l store.HistList) (store.HistEvents, error)
+	HistoryHostCVE(ctx context.Context, sc store.Scope, host, vuln string) (*store.HistHostCVE, error)
+	PackageInventoryScoped(ctx context.Context, sc store.Scope, f store.PackageFilter) (store.PackageInventory, error)
+	OpenGroupsByPackageScoped(ctx context.Context, sc store.Scope, query string, names []string) (map[string]int, error)
+	ContainerInventoryScoped(ctx context.Context, sc store.Scope, f store.ContainerFilter) (store.ContainerInventory, error)
+	// Patch history reads of the CVE timeline and day pages (history_cve.go).
+	HistoryAsOf(ctx context.Context, sc store.Scope, q store.HistAsOfQuery) (*store.HistAsOf, error)
+	HistoryCVE(ctx context.Context, sc store.Scope, vuln string, mode store.HistMode) (*store.HistCVE, error)
+	ProposalsOfCVEScoped(ctx context.Context, sc store.Scope, vuln string) (int, error)
+	HistoryCVEHostLives(ctx context.Context, sc store.Scope, vuln, sortKey string, desc bool, limit, offset int) ([]store.HistCVEHostRow, int, error)
+	HistoryCVEContainerLives(ctx context.Context, sc store.Scope, vuln string, mode store.HistMode, sortKey string, desc bool, limit, offset int) ([]store.HistCVEContainerRow, int, error)
+	HistoryDay(ctx context.Context, sc store.Scope, at time.Time) (*store.HistDay, error)
+	// Fleet history pages (history_fleet.go).
+	HistoryWeek(ctx context.Context, sc store.Scope, weekStart int64) (*store.HistWeek, error)
+	HistoryWeekPackages(ctx context.Context, sc store.Scope, weekStart int64, l store.HistList) (store.HistWeekPkgs, error)
+	HistoryTrends(ctx context.Context, sc store.Scope, from, to int64) (*store.HistTrends, error)
+	// Breakdowns (history_break.go).
+	HistorySevSeries(ctx context.Context, sc store.Scope, host string, from, to int64) ([]store.HistSevDay, error)
+	HistoryRuleDays(ctx context.Context) ([]store.RuleDay, error)
+	HistoryOpenCVEsOnDay(ctx context.Context, sc store.Scope, end int64, sortKey string, desc bool, limit, offset int) ([]store.HistOpenCVE, int, error)
+	HistoryHostOpenOnDay(ctx context.Context, sc store.Scope, host string, end, now int64, sortKey string, desc bool, limit, offset int) ([]store.HistLife, int, error)
+	HistoryPackageLives(ctx context.Context, sc store.Scope, pkg string, now int64, sortKey string, desc bool, limit, offset int) ([]store.HistLife, int, error)
+	HistoryHostCoverage(ctx context.Context, sc store.Scope, host string, end int64) (store.HistState, string, error)
+	HostAptScoped(ctx context.Context, sc store.Scope, host string) (*store.HostApt, error)
+	InactiveKernelsScoped(ctx context.Context, sc store.Scope, host string) (map[[2]string]bool, error)
+	HostContainerScoped(ctx context.Context, sc store.Scope, host string) (string, error)
+	VerdictsOfScoped(ctx context.Context, sc store.Scope, fs []store.Finding) (map[store.VerdictKey]store.VendorVerdict, error)
+	ListCombinedScoped(ctx context.Context, sc store.Scope, f store.CombinedFilter, limit int) (store.CombinedList, error)
+	ListCVEPage(ctx context.Context, sc store.Scope, f store.CombinedFilter, spec store.CVESpec) (store.CVEGroupList, error)
+	ListFindingsPage(ctx context.Context, sc store.Scope, f store.CombinedFilter, offset, limit int) (store.CVEGroupList, store.CombinedList, error)
+	ParkDays() int
+	ListFindingsScoped(ctx context.Context, sc store.Scope, host, severity string, limit int) ([]store.Finding, int, error)
+	ListApprovalsScoped(ctx context.Context, sc store.Scope, limit int) ([]store.Approval, error)
+	ListOpenProposalsScoped(ctx context.Context, sc store.Scope, limit int) ([]store.Proposal, error)
+	ListNonOpenProposalsPageScoped(ctx context.Context, sc store.Scope, limit, offset int) ([]store.Proposal, int, error)
+	GetProposalScoped(ctx context.Context, sc store.Scope, id int64) (store.Proposal, []store.ProposalEvent, bool, error)
+	// Stored proposal ranking (proprank.RankStore): reads, except SaveProposalRanks and FinishRanking.
+	RankState(ctx context.Context) (store.RankState, error)
+	OpenProposalHosts(ctx context.Context) ([]string, error)
+	ProposalsToRank(ctx context.Context, all bool, afterID int64, limit int) ([]store.RankInput, error)
+	SaveProposalRanks(ctx context.Context, rs []store.ProposalRank, revs []int64) error
+	FinishRanking(ctx context.Context, fp string, at time.Time) error
+	RankedProposalsPageScoped(ctx context.Context, sc store.Scope, q store.RankQuery) ([]store.RankedProposal, int, error)
+	RankedProposalScoped(ctx context.Context, sc store.Scope, id int64) (store.RankedProposal, bool, error)
+	ProposalsByIDScoped(ctx context.Context, sc store.Scope, ids []int64) (map[int64]store.Proposal, error)
+	// Feedback on a proposal (MCP, docs/MCP.md): read only here, shown escaped.
+	ListFeedbackScoped(ctx context.Context, sc store.Scope, proposalID int64, limit, offset int) ([]store.Feedback, int, error)
+	CreateApprovalScoped(ctx context.Context, sc store.Scope, actor, host, template, paramsJSON string) (int64, error)
+	CreateProposalApprovalScoped(ctx context.Context, sc store.Scope, actor string, proposalID int64, host, template, paramsJSON string) (int64, error)
+
+	// Contextual assessment (assess.go). Writes take the admin scope.
+	AssessmentViewImageScoped(ctx context.Context, sc store.Scope, host, image, vuln string) (store.AssessmentView, bool, error)
+	BulkViewScoped(ctx context.Context, sc store.Scope, vuln string) (store.BulkView, error)
+	AssessBulkScoped(ctx context.Context, sc store.Scope, actor string, in store.AssessInput, targets []store.AssessTarget) ([]store.Assessment, error)
+	ListAssessedScoped(ctx context.Context, sc store.Scope, host string) ([]store.Finding, error)
+	ListFindingsFilteredScoped(ctx context.Context, sc store.Scope, f store.FindingFilter, limit int) (store.FindingList, error)
+	HostFactsScoped(ctx context.Context, sc store.Scope, host string) ([]store.Fact, error)
+	AssessScoped(ctx context.Context, sc store.Scope, actor string, in store.AssessInput) (store.Assessment, error)
+	// Repository mapping decisions (apprepo.go). The host must be in the scope and run the application.
+	ConfirmAppRepo(ctx context.Context, sc store.Scope, actor, host, name, repo string) error
+	RejectAppRepo(ctx context.Context, sc store.Scope, actor, host, name, repo string) error
+	UnconfirmAppRepo(ctx context.Context, sc store.Scope, actor, host, name string) error
+	SetFactScoped(ctx context.Context, sc store.Scope, actor, host, key, value string, days int) (bool, error)
+	RevokeFactScoped(ctx context.Context, sc store.Scope, actor, host, key string) error
+	// AI hints (part 2): read only, display only.
+	SuggestionsScoped(ctx context.Context, sc store.Scope, host string) (map[string]*store.Suggestion, error)
+}
+
+// Options configures the Server.
+type Options struct {
+	Store *store.Store
+	// ReadStore is an optional query_only read pool on the same database
+	// (store.OpenReadPool): every page read uses it, so reads never wait for
+	// the writer. nil = reads share Store.
+	ReadStore   *store.Store
+	Runner      *rollout.Runner
+	Log         *slog.Logger
+	AdminGroup  string
+	ViewerGroup string
+	// Tenants are the access groups of the [[tenant]] blocks (none = single
+	// tenant: only the global groups count).
+	Tenants      []TenantAccess
+	PublicURL    string // optional, scheme://host used for the Origin check
+	CookieSecure bool
+	LogoutURL    string               // header "Log out" link; empty = /oauth2/sign_out
+	VulnDB       func() vuln.DBStatus // nil = CVE matching disabled
+	// RefreshMaxAge is how old the last successful inventory refresh may be
+	// before the UI warns (0 = only a failed refresh warns).
+	RefreshMaxAge time.Duration
+	// Approvals registers the approve routes and shows the approve UI. False
+	// (semaphore.enabled = false) is analysis-only: nothing can be started.
+	Approvals bool
+	// Assets shows the external assets list (assets_file is set).
+	Assets bool
+	// History shows the History nav entry (history.enabled). The history pages
+	// stay reachable either way; without capture they show what was recorded.
+	History bool
+	// AssetsNVD says an NVD feed is configured (nvd.url); without it the NVD
+	// part of every non-SaaS asset shows as missing.
+	AssetsNVD bool
+	// AssetsCSAF are the names of the configured CSAF providers.
+	AssetsCSAF []string
+	// SemaphoreURL is shown as a plain link in analysis-only mode ("" = none).
+	SemaphoreURL string
+	// Playbook answers "which reviewed Semaphore template fits this fix"
+	// (docs/PLAYBOOK-CHECK.md); nil = no playbook lines on the proposal page.
+	Playbook PlaybookAdvisor
+	// PlaybookRepo suggests playbooks from the playbook repository
+	// ([playbook_repo]); nil = feature off, no UI for it.
+	PlaybookRepo PlaybookRepoAdvisor
+	// UpdateCover answers "does the automatic update job cover this host"
+	// (update_coverage); nil = feature off, no UI for it.
+	UpdateCover UpdateCoverage
+	// RepoDetect and UpdateCheck say that repository suggestions and update
+	// notices are configured ([advisories]); the host page then explains them.
+	RepoDetect, UpdateCheck bool
+	// AssessExpiry is the default expiry shown on the assessment forms (the store
+	// applies the same value); 0 = 90 days.
+	AssessExpiry time.Duration
+	// AISuggest shows the local AI's hints (probably not affected, questions) on
+	// the assessment and host pages. False ([llm] disabled): the pages are what
+	// they were before part 2.
+	AISuggest bool
+	// Rank supplies KEV, EPSS and exposure data to the proposal ranking (nil =
+	// none: the order uses only the data PatchSight already has).
+	Rank proprank.Source
+	// RankStatus reports the state of the ranking data for the /proposals page
+	// note (nil = no note).
+	RankStatus func(context.Context) (exploit.Status, error)
+}
+
+// UpdateCoverage is *updatecover.Checker. Verdict never does I/O.
+type UpdateCoverage interface {
+	Verdict(updatecover.HostID) updatecover.Verdict
+}
+
+// PlaybookAdvisor is *playbook.Checker.
+type PlaybookAdvisor interface {
+	Advise(fixes ...string) playbook.Advice
+}
+
+// Server serves the UI.
+type Server struct {
+	store        webStore
+	tenants      []TenantAccess
+	runner       *rollout.Runner
+	log          *slog.Logger
+	adminGroup   string
+	viewerGroup  string
+	publicOrigin string
+	cookieSecure bool
+	logoutURL    string
+	vulnDB       func() vuln.DBStatus
+	refreshMax   time.Duration
+	started      time.Time // process start, for the never-refreshed case
+	approvals    bool
+	assets       bool
+	history      bool
+	assetsNVD    bool
+	assetsCSAF   map[string]bool
+	semaphoreURL string
+	playbook     PlaybookAdvisor
+	playbookRepo PlaybookRepoAdvisor
+	updateCover  UpdateCoverage
+	assessExpiry time.Duration
+	repoDetect   bool
+	updateCheck  bool
+	aiSuggest    bool
+	rank         proprank.Source
+	rankStatus   func(context.Context) (exploit.Status, error)
+	csrfKey      []byte
+	pages        map[string]*template.Template
+	static       http.Handler
+}
+
+// New builds a Server.
+func New(o Options) (*Server, error) {
+	if o.Store == nil || o.Runner == nil || o.Log == nil || o.AdminGroup == "" || o.ViewerGroup == "" {
+		return nil, errors.New("web: missing option")
+	}
+	s := &Server{
+		store: o.Store, tenants: o.Tenants, runner: o.Runner, log: o.Log,
+		adminGroup: o.AdminGroup, viewerGroup: o.ViewerGroup,
+		cookieSecure: o.CookieSecure, logoutURL: cmp.Or(o.LogoutURL, "/oauth2/sign_out"), vulnDB: o.VulnDB, refreshMax: o.RefreshMaxAge, started: time.Now(), csrfKey: newKey(32),
+		assets: o.Assets, history: o.History, assetsNVD: o.AssetsNVD, assetsCSAF: nameSet(o.AssetsCSAF), approvals: o.Approvals, semaphoreURL: o.SemaphoreURL, playbook: o.Playbook, playbookRepo: o.PlaybookRepo, updateCover: o.UpdateCover, assessExpiry: o.AssessExpiry,
+		repoDetect: o.RepoDetect, updateCheck: o.UpdateCheck, aiSuggest: o.AISuggest, rank: o.Rank, rankStatus: o.RankStatus, pages: map[string]*template.Template{},
+	}
+	if o.ReadStore != nil {
+		s.store = splitStore{webStore: o.Store, r: o.ReadStore}
+	}
+	if o.PublicURL != "" {
+		u, err := url.Parse(o.PublicURL)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return nil, errors.New("web: invalid public_url")
+		}
+		s.publicOrigin = u.Scheme + "://" + u.Host
+	}
+	for _, name := range []string{"hosts", "host", "approvals", "vulns", "cve", "proposals", "proposal", "assess", "assess_bulk", "assets", "asset", "packages", "containers", "host_vulns", "host_software", "host_containers", "host_facts", "history_host", "history_cve", "history_day", "history_changes", "history_trends", "history_overview", "history_package", "error"} {
+		t, err := template.New(name).Funcs(template.FuncMap{"lower": strings.ToLower, "deref": func(b *bool) bool { return *b }, "sub": func(a, b int) int { return a - b }, "add": func(a, b int) int { return a + b }, "mul": func(a, b int) int { return a * b }, "ts": tsLabel, "shortdigest": shortDigest, "wbr": wbr, "refsOf": refsOf, "ctrrow": ctrrow, "mod": func(a, b int) int { return a % b }, "min": func(a, b int) int { return min(a, b) },
+			"pct": func(f float64) string { return strconv.FormatFloat(f*100, 'f', 1, 64) + "%" },
+			// limittext: the fixed sentence for a scan limit code (never text from Trivy)
+			"limittext": store.LimitText,
+			"itemname":  itemName,
+			"thousands": thousands,
+			// impactlabel: the fixed UI text of an impact class
+			"impactlabel": store.ImpactLabel,
+			// tierlabel: the fixed UI text of a priority tier
+			"tierlabel": store.TierLabel,
+			"sevname": func(rank int) string {
+				if rank >= 0 && rank < 4 {
+					return [4]string{"CRITICAL", "HIGH", "MEDIUM", "LOW"}[rank]
+				}
+				return "UNKNOWN"
+			},
+			// vendorlabel: the fixed UI text of a vendor verdict
+			"vendorlabel": store.VerdictLabel,
+			// vexlabel: the fixed UI text of a maintainer VEX status
+			"vexlabel": store.VexStatusLabel,
+			// ghurl: only https://github.com/ links are rendered as links (advisory URLs are untrusted data)
+			"ghurl": func(u string) bool { return strings.HasPrefix(u, "https://github.com/") },
+			// ghrepo: only a valid owner/name is rendered as a GitHub link
+			"ghrepo": advisory.ValidRepo,
+			// appupdate: the update notice of an application (not a finding); suggestsource: fixed label
+			"appupdate": appUpdate, "suggestsource": suggestSource,
+			"targetvalue": targetValue}).ParseFS(templatesFS, "templates/layout.html", "templates/pager.html", "templates/history_common.html", "templates/host_common.html", "templates/"+name+".html")
+		if err != nil {
+			return nil, err
+		}
+		s.pages[name] = t
+	}
+	sub, err := fs.Sub(staticFS, "static")
+	if err != nil {
+		return nil, err
+	}
+	s.static = http.StripPrefix("/static/", http.FileServerFS(sub))
+	return s, nil
+}
+
+// Handler returns the full HTTP handler: security headers around the route table.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	for _, rt := range s.Routes() {
+		mux.Handle(rt.Method+" "+rt.Path, s.guard(rt))
+	}
+	return securityHeaders(mux)
+}
+
+// HTTPServer wraps a handler in an http.Server with conservative timeouts.
+func HTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "+
+				"base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// guard applies, in order: identity (401), role (403), and for non-GET
+// requests the Origin check and CSRF token (403). The handler runs last.
+func (s *Server) guard(rt Route) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := identityFromHeaders(r)
+		if !ok {
+			http.Error(w, "authentication required", http.StatusUnauthorized)
+			return
+		}
+		// The role check uses the highest role the user has anywhere (global or
+		// in any tenant). A handler that touches a host or proposal checks the
+		// role for that object's tenant itself.
+		sc := s.scopeOf(id)
+		if sc.Empty() {
+			s.log.Warn("forbidden: no group grants access", "user", id.Name, "method", r.Method, "path", r.URL.Path, "groups", id.Groups, "needs_one_of", s.viewerGroups())
+			http.Error(w, s.noAccessText(), http.StatusForbidden)
+			return
+		}
+		if sc.Max() < rt.Role || rt.Role == RoleNone {
+			s.log.Warn("forbidden", "user", id.Name, "method", r.Method, "path", r.URL.Path)
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		sess := s.session(w, r, id)
+		w = &pageCtx{ResponseWriter: w, theme: themeValue(r), palette: paletteValue(r)}
+		if rt.Method == http.MethodGet {
+			markPhoneRequest(w, r)
+		}
+		if rt.Method != http.MethodGet {
+			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+			if !s.originOK(r) {
+				s.log.Warn("origin check failed", "user", id.Name, "path", r.URL.Path)
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			if !csrfOK(r.PostFormValue("csrf_token"), sess.CSRF) {
+				s.log.Warn("csrf check failed", "user", id.Name, "path", r.URL.Path)
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+		}
+		s.log.Info("request", "user", id.Name, "method", r.Method, "path", r.URL.Path)
+		rt.Handler(w, r, sess)
+	})
+}
+
+// render executes a page into a buffer first so errors never produce half a page.
+func (s *Server) render(w http.ResponseWriter, status int, page string, data pageData) {
+	data.Nav = navFor(page)
+	if p, ok := w.(*pageCtx); ok {
+		data.Theme = p.theme
+		data.Palette = p.palette
+	}
+	data.KillSwitch = s.approvals && s.runner.KillSwitchActive()
+	data.ApprovalsOn = s.approvals
+	data.AssetsOn = s.assets
+	data.HistoryOn = s.history
+	data.AuditUnkeyed = !s.store.AuditKeyed()
+	data.AuditFailed = !s.store.AuditVerifiedOK()
+	if data.global {
+		if n, since, err := s.store.StaleContainerHosts(context.Background()); err == nil && n > 0 {
+			data.StaleContainerHosts, data.StaleContainersSince = n, tsLabel(since)
+		}
+	}
+	for _, p := range s.store.CheckProblems() {
+		data.CheckProblems = append(data.CheckProblems, checkProblemView(p))
+	}
+	data.RefreshProblem, data.RefreshZeroHosts, data.SkippedHosts, data.SkippedHostIDs, data.UnassignedHosts, data.AmbiguousHosts = s.refreshBanner(data.global)
+	if !s.approvals {
+		data.SemaphoreURL = s.semaphoreURL
+	}
+	var buf bytes.Buffer
+	if err := s.pages[page].ExecuteTemplate(&buf, "layout", data); err != nil {
+		s.log.Error("render", "page", page, "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = buf.WriteTo(w)
+}
+
+func nameSet(l []string) map[string]bool {
+	m := make(map[string]bool, len(l))
+	for _, n := range l {
+		m[n] = true
+	}
+	return m
+}
+
+// navFor maps a page template to the nav entry that is highlighted.
+func navFor(page string) string {
+	switch page {
+	case "hosts", "host", "host_vulns", "host_software", "host_containers", "host_facts", "history_host":
+		return "hosts"
+	case "history_cve", "history_day", "history_changes", "history_trends", "history_overview", "history_package":
+		return "history"
+	case "vulns", "cve", "assess", "assess_bulk":
+		return "vulns"
+	case "proposals", "proposal":
+		return "proposals"
+	case "asset":
+		return "assets"
+	case "packages", "containers", "assets", "approvals":
+		return page
+	}
+	return ""
+}
+
+// tsLabel shows an RFC 3339 timestamp as "2006-01-02 15:04 UTC"; anything that
+// does not parse is returned unchanged. Display only: sort keys stay raw.
+func tsLabel(s string) string {
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC().Format("2006-01-02 15:04") + " UTC"
+		}
+	}
+	return s
+}
+
+var digestRE = regexp.MustCompile(`sha256:[0-9a-fA-F]{16,}`)
+
+// shortDigest shortens every sha256 digest in s to its first 12 hex digits plus
+// an ellipsis; the full value belongs in a title attribute.
+// wbr escapes s and allows a line break after "/", ":" and "@", so long image
+// references wrap instead of widening the page.
+func wbr(s string) template.HTML {
+	var b strings.Builder
+	for _, r := range s {
+		b.WriteString(template.HTMLEscapeString(string(r)))
+		if r == '/' || r == ':' || r == '@' {
+			b.WriteString("<wbr>")
+		}
+	}
+	return template.HTML(b.String())
+}
+
+func shortDigest(s string) string {
+	return digestRE.ReplaceAllStringFunc(s, func(d string) string {
+		if len(d) <= len("sha256:")+12 {
+			return d
+		}
+		return d[:len("sha256:")+12] + "\u2026"
+	})
+}
+
+// ctrRow is one image reference row of the /containers table with its image group.
+type ctrRow struct {
+	Image store.ContainerImage
+	Ref   store.ContainerImageRef
+	First bool
+}
+
+func ctrrow(img store.ContainerImage, i int, r store.ContainerImageRef) ctrRow {
+	return ctrRow{Image: img, Ref: r, First: i == 0}
+}
+
+// refsOf is refs[from:to] (to <= 0 = to the end), clamped.
+func refsOf(refs []store.ContainerImageRef, from, to int) []store.ContainerImageRef {
+	if to <= 0 || to > len(refs) {
+		to = len(refs)
+	}
+	if from > to {
+		from = to
+	}
+	return refs[from:to]
+}

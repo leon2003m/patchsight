@@ -1,0 +1,23 @@
+---
+# Per-stack settings for stack-update.yml. This file is reviewed code in the
+# playbook repository; it is deliberately NOT an extra-var (see README: extra
+# vars outrank everything, so nothing security-relevant may be read from them).
+#
+#   env_var         variable in /opt/docker/<stack>/.env that the compose file uses as image tag
+#                   (the playbook writes "<tag>@sha256:<digest>" there = deploy by digest)
+#   migrates_data   true = an image update can change on-disk data in a way that a rollback of the
+#                   image does not undo. Such stacks are REFUSED unless snapshot_supported is true.
+#   health_timeout  seconds to wait for a container HEALTHCHECK to report "healthy"
+#   soak_seconds    for containers without HEALTHCHECK: seconds they must stay running without a restart
+snapshot_supported: false   # no data snapshot step exists yet (lab); keep false until one is implemented
+stacks:
+  demo:
+    env_var: DEMO_VERSION
+    migrates_data: false
+    health_timeout: 60
+    soak_seconds: 10
+  demo-db:                  # lab-only example of a stack that must be refused (no directory exists)
+    env_var: DEMODB_VERSION
+    migrates_data: true
+    health_timeout: 120
+    soak_seconds: 20

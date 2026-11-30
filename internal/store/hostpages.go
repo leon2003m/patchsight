@@ -1,0 +1,848 @@
+package store
+
+// Queries of the host sub-pages (/hosts/{name}/vulns, /software and the tab
+// counts of the host header). Both lists are one SQL statement over the rows
+// of ONE host (every table is read through its host index), filtered, sorted
+// and cut to the page in SQL: a host with thousands of packages or findings
+// never loads a full list into Go. The tenant check is the caller's host
+// guard plus hostVisible here.
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"patchsight/internal/images"
+	"patchsight/internal/inventory"
+	"slices"
+	"strings"
+
+	"modernc.org/sqlite"
+)
+
+// debver is a SQLite collation that orders version strings like dpkg does
+// (CompareDebVersions: epochs, "~", digit runs as numbers), so the version columns of
+// the host tables sort "1.10" after "1.9". It is registered once for every connection
+// of the driver. Versions of other ecosystems (pip, npm, composer) use the same rule,
+// which orders ordinary dotted numbers correctly.
+func init() {
+	sqlite.MustRegisterCollationUtf8("debver", func(a, b string) int { return CompareDebVersions(a, b) })
+}
+
+// Source kinds of a host finding (HostFinding.Source) and of a software row.
+const (
+	SrcOS        = "os"
+	SrcLang      = "lang"
+	SrcPHP       = "php"
+	SrcContainer = "container"
+)
+
+// Status filter values of HostFindFilter.
+const (
+	HostStatusOpen     = "" // not assessed
+	HostStatusAI       = "ai"
+	HostStatusReboot   = "reboot" // fixed build installed, only the reboot is missing
+	HostStatusParked   = "parked" // no fix for more than the configured days (park.go)
+	HostStatusAssessed = "assessed"
+	HostStatusAll      = "all"
+)
+
+// HostFindFilter filters and orders the findings of one host.
+type HostFindFilter struct {
+	Severity string // "" or CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN
+	// Source: "" (all), SrcOS, SrcLang, SrcPHP, SrcContainer or "container:<name>".
+	Source string
+	Fix    string // "", FixAvailable or FixNone
+	Status string // HostStatus*
+	// Package is an exact package name (the link of a software row); Query a
+	// substring of the CVE id, package or title.
+	Package, Query string
+	// Sort is one of the HostFindSort* keys ("" = priority); Desc reverses it.
+	Sort string
+	Desc bool
+	// AIVulns are the CVE ids with an AI hint on this host; Inactive are the
+	// group keys (see InactiveKernels) of kernel builds that are not booted.
+	AIVulns  []string
+	Inactive map[[2]string]bool
+}
+
+// Sort keys of HostFindFilter.
+const (
+	HostFindSortID       = "id"
+	HostFindSortSeverity = "severity"
+	HostFindSortPriority = "priority"
+	HostFindSortSource   = "source"
+	HostFindSortPackage  = "package"
+	HostFindSortInstall  = "installed"
+	HostFindSortFixed    = "fixed"
+	HostFindSortStatus   = "status"
+	HostFindSortFirst    = "first"
+)
+
+// HostFinding is one row of the findings table of a host: a host package group
+// (one CVE and source build), a language package, a PHP application or one
+// finding of one container.
+type HostFinding struct {
+	Source    string // SrcOS | SrcLang | SrcPHP | SrcContainer
+	Container string // container name, "" for the others
+	Image     string // image repository an assessment of a container finding is keyed by
+	Eco       string // ecosystem of a host finding
+	VulnID    string
+	Pkg       string
+	Installed string
+	Fixed     string // "" = no fix
+	Severity  string
+	Title     string
+	FirstSeen string // "" for a container finding
+	Tier      string // now | soon | plan
+	Assessed  bool   // current not_affected assessment
+	AIHint    bool
+	// KernelInactive: an installed kernel build that is not booted (tier plan).
+	KernelInactive bool
+	Path           string
+	// Vex is the maintainer's VEX statement of a container finding (nil = none).
+	Vex *MaintainerVex
+	// RebootPending: a kernel finding whose fix is installed; only the reboot is missing.
+	RebootPending bool
+	// SeenSinceStart: FirstSeen of a container finding is only the start of recording.
+	SeenSinceStart bool
+}
+
+// HostFindPage is one page of the findings of a host.
+type HostFindPage struct {
+	Rows  []HostFinding
+	Total int
+}
+
+// SourceCount is a source (or one container) with its number of open findings.
+type SourceCount struct {
+	Source    string // SrcOS ... or "container:<name>" for one container
+	Container string
+	Open      int
+}
+
+// HostFindSummary counts the findings of a host (no filter).
+type HostFindSummary struct {
+	Open, Assessed, AIHints int
+	// Parked counts the findings that are parked (no fix for a long time; they
+	// are not in Open, Sev or the tiers, but they are in FixNone).
+	Parked, ParkedCritical int
+	// Reboot counts the open findings that only wait for a reboot (a kernel fix is installed).
+	Reboot int
+	// Sev counts the open findings by severity rank (0 CRITICAL .. 4 UNKNOWN).
+	Sev               [5]int
+	FixAvail, FixNone int
+	// ContainerOpen and ContainerFix count the open findings of the host's container images
+	// (all and with a fixed version): they are part of Open and FixAvail, and no package update
+	// of the host fixes them (the image needs a new version).
+	ContainerOpen, ContainerFix int
+	Sources                     []SourceCount
+	Now, Soon, PlanOnly, Watch  int // open findings by tier
+}
+
+// hostFindCTE is the union of the finding rows of one host. ?1 host, ?2 now,
+// ?3 JSON array of CVE ids with an AI hint, ?4 JSON array of the inactive
+// kernel keys (source name, char 31, source version), ?5 the github-repo
+// ecosystem (PHP application advisories), ?6 the parking cutoff ("" = off), ?7 the JSON array of the reboot-pending groups.
+func (s *Store) hostFindCTE() string {
+	// ct: the scanned containers of the host with the repository of each, computed once per container
+	// (it was computed four times for every finding row: 0.1 s for 40,000 image findings).
+	return `WITH cur AS MATERIALIZED (
+ SELECT a.image AS im, a.vuln_id AS v FROM assessments a WHERE a.host=?1 AND a.state='not_affected' AND a.expires_at>?2
+  AND a.id=(SELECT MAX(x.id) FROM assessments x WHERE x.host=a.host AND x.image=a.image AND x.vuln_id=a.vuln_id)
+), ct AS MATERIALIZED (
+ SELECT c.name AS name, c.image_digest AS dg, ` + containerRepoSQL("c") + ` AS repo FROM containers c
+ JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1 WHERE c.host=?1 AND c.scan_ref<>''
+), f AS (
+ SELECT CASE g.ecosystem WHEN 'deb' THEN 'os' WHEN ?5 THEN 'php' ELSE 'lang' END AS src, '' AS cont, '' AS repo, g.ecosystem AS eco,
+  g.vuln_id AS vuln, g.pkg AS pkg, g.installed AS installed, g.fixed_version AS fixed, g.severity AS severity, g.sevrank AS sevrank,
+  CASE WHEN g.ecosystem='deb' AND g.gs||char(31)||g.gv IN (SELECT value FROM json_each(?4)) THEN 2 ELSE g.tier_rank END AS tier,
+  g.hasfix AS hasfix, g.first_seen AS seen, g.title AS title, g.path AS path, g.binaries AS bins,
+  (g.hasfix=0 AND ?6<>'' AND g.first_seen<>'' AND g.first_seen<?6) AS parked,
+  EXISTS(SELECT 1 FROM cur WHERE im='' AND v=g.vuln_id) AS assessed,
+  g.vuln_id IN (SELECT value FROM json_each(?3)) AS ai,
+  (g.ecosystem='deb' AND g.gs||char(31)||g.gv IN (SELECT value FROM json_each(?4))) AS kin,
+  (g.ecosystem='deb' AND g.vuln_id||char(31)||g.gs||char(31)||g.gv IN (SELECT value FROM json_each(?7))) AS rbt,
+  '' AS vexs, '' AS vext, '' AS vexsrc, '' AS vexu, 0 AS vexlow
+ FROM finding_groups g WHERE g.host=?1
+ UNION ALL
+ SELECT 'container', ct.name, ct.repo, '', i.vuln_id, i.pkg, i.installed, i.fixed_version, i.severity, i.sevrank,
+  CASE WHEN ` + s.vexLoweredSQL("i.") + ` THEN 2 ELSE i.tier_rank END, i.hasfix, '', i.title, '', '', 0,
+  ct.repo<>'' AND EXISTS(SELECT 1 FROM cur WHERE im=ct.repo AND v=i.vuln_id), 0, 0, 0,
+  i.vex_status, i.vex_statement, i.vex_source, i.vex_url, ` + s.vexLoweredSQL("i.") + `
+ FROM ct JOIN image_findings i ON i.digest=ct.dg
+)`
+}
+
+func jsonStrings(v []string) string {
+	if v == nil {
+		v = []string{}
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// hostRebootPending returns the groups of the host that only wait for a reboot: a
+// kernel build that is older than a newer installed build of the same flavour, with a
+// fix that this newer build already carries (the rule of /vulns?kernel=reboot, see
+// RebootPendingBuilds and RebootPending). The keys are vuln, source name and source
+// version joined by char 31. Nil when the host reports no pending reboot.
+func (s *Store) hostRebootPending(ctx context.Context, host string) ([]string, error) {
+	_, pending, _, err := s.kernelStates(ctx, host)
+	if err != nil || len(pending) == 0 {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for k := range pending {
+		names[k[0]] = true
+	}
+	var nl []string
+	for n := range names {
+		nl = append(nl, n)
+	}
+	slices.Sort(nl)
+	type grp struct{ vuln, gs, gv, fixed, bins string }
+	gs, err := queryAll(ctx, s.q(), `SELECT vuln_id, gs, gv, fixed_version, binaries FROM finding_groups WHERE host=?1 AND ecosystem='deb' AND gs IN (SELECT value FROM json_each(?2))`,
+		func(r *sql.Rows, g *grp) error { return r.Scan(&g.vuln, &g.gs, &g.gv, &g.fixed, &g.bins) }, host, jsonStrings(nl))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, g := range gs {
+		newest, ok := pending[[2]string{g.gs, g.gv}]
+		if !ok {
+			continue
+		}
+		bins := strings.Split(g.bins, "\n")
+		if RebootPending(g.fixed, newest) && allBinaries(bins, IsContainerNoEffectPackage) {
+			out = append(out, g.vuln+"\x1f"+g.gs+"\x1f"+g.gv)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func (s *Store) hostFindBase(ctx context.Context, host string, aiVulns []string, inactive map[[2]string]bool) ([]any, error) {
+	rb, err := s.hostRebootPending(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(inactive))
+	for k, ok := range inactive {
+		if ok {
+			keys = append(keys, k[0]+"\x1f"+k[1])
+		}
+	}
+	slices.Sort(keys)
+	return []any{host, s.nowStr(), jsonStrings(aiVulns), jsonStrings(keys), EcoGitHubRepo, s.parkCutoff(), jsonStrings(rb)}, nil
+}
+
+// where builds the filter on f (parameters from ?6 on).
+func (f HostFindFilter) where(args []any) (string, []any) {
+	var c []string
+	add := func(cond string, v ...any) {
+		c = append(c, cond)
+		args = append(args, v...)
+	}
+	n := func() string { return "?" + itoa(len(args)+1) }
+	switch f.Status {
+	case HostStatusAI:
+		c = append(c, `assessed=0 AND ai=1`)
+	case HostStatusReboot:
+		c = append(c, `assessed=0 AND rbt=1`)
+	case HostStatusParked:
+		c = append(c, `assessed=0 AND parked=1`)
+	case HostStatusAssessed:
+		c = append(c, `assessed=1`)
+	case HostStatusAll:
+	default:
+		// like /vulns: the default view leaves the parked findings out, "no fix yet" lists them
+		if f.Fix == FixNone {
+			c = append(c, `assessed=0`)
+		} else {
+			c = append(c, `assessed=0 AND parked=0`)
+		}
+	}
+	if f.Severity != "" {
+		add(`severity=`+n(), f.Severity)
+	}
+	switch {
+	case f.Source == SrcContainer:
+		c = append(c, `src='container'`)
+	case strings.HasPrefix(f.Source, "container:"):
+		add(`src='container' AND cont=`+n(), strings.TrimPrefix(f.Source, "container:"))
+	case f.Source != "":
+		add(`src=`+n(), f.Source)
+	}
+	switch f.Fix {
+	case FixAvailable:
+		c = append(c, `hasfix=1`)
+	case FixNone:
+		c = append(c, `hasfix=0`)
+	}
+	if f.Package != "" {
+		add(`pkg=`+n(), f.Package)
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		if r := []rune(q); len(r) > maxQueryRunes {
+			q = string(r[:maxQueryRunes])
+		}
+		like := "%" + likeEscape(q) + "%"
+		i := n()
+		args = append(args, like)
+		c = append(c, `(vuln LIKE `+i+` ESCAPE '\' COLLATE NOCASE OR pkg LIKE `+i+` ESCAPE '\' COLLATE NOCASE OR title LIKE `+i+` ESCAPE '\' COLLATE NOCASE OR bins LIKE `+i+` ESCAPE '\' COLLATE NOCASE)`)
+	}
+	if len(c) == 0 {
+		return "", args
+	}
+	return " WHERE " + strings.Join(c, " AND "), args
+}
+
+// order is the ORDER BY of the filter: the chosen key, then the urgency order.
+func (f HostFindFilter) order() string {
+	key := map[string]string{
+		HostFindSortID: `vuln`, HostFindSortSeverity: `sevrank`, HostFindSortPriority: `tier`,
+		HostFindSortSource: `src||cont`, HostFindSortPackage: `pkg COLLATE NOCASE`, HostFindSortInstall: `installed COLLATE debver`,
+		HostFindSortFixed: `fixed COLLATE debver`, HostFindSortStatus: `assessed*2+ai`, HostFindSortFirst: `seen`,
+	}[f.Sort]
+	dir := ` ASC`
+	if f.Desc {
+		dir = ` DESC`
+	}
+	if key == "" {
+		key, dir = `tier`, ` ASC`
+	}
+	return ` ORDER BY ` + key + dir + `, tier, sevrank, vuln, pkg, cont, installed`
+}
+
+// HostFindingsPageScoped returns the page of the findings of host that match
+// f, starting at offset, and the number of matching rows.
+func (s *Store) HostFindingsPageScoped(ctx context.Context, sc Scope, host string, f HostFindFilter, offset, limit int) (HostFindPage, error) {
+	if ok, err := s.hostVisible(ctx, sc, host); err != nil || !ok {
+		if err == nil {
+			err = ErrHostNotVisible
+		}
+		return HostFindPage{}, err
+	}
+	var pg HostFindPage
+	args, err := s.hostFindBase(ctx, host, f.AIVulns, f.Inactive)
+	if err != nil {
+		return pg, err
+	}
+	where, args := f.where(args)
+	if err := s.q().QueryRowContext(ctx, s.hostFindCTE()+` SELECT COUNT(*) FROM f`+where, args...).Scan(&pg.Total); err != nil { // #nosec G202 -- constant fragments, every value is bound
+		return pg, err
+	}
+	if pg.Total == 0 || offset >= pg.Total {
+		return pg, nil
+	}
+	rows, err := queryAll(ctx, s.q(), s.hostFindCTE()+` SELECT src, cont, repo, eco, vuln, pkg, installed, fixed, severity, tier, seen, title, path, assessed, ai, kin, rbt, vexs, vext, vexsrc, vexu, vexlow FROM f`+where+f.order()+
+		` LIMIT `+itoa(limit)+` OFFSET `+itoa(offset), // #nosec G202 -- constant fragments, every value is bound
+		func(r *sql.Rows, h *HostFinding) error {
+			var tier int
+			var assessed, ai, kin, rbt, low bool
+			var vs, vt, vsrc, vu string
+			if err := r.Scan(&h.Source, &h.Container, &h.Image, &h.Eco, &h.VulnID, &h.Pkg, &h.Installed, &h.Fixed, &h.Severity, &tier, &h.FirstSeen, &h.Title, &h.Path, &assessed, &ai, &kin, &rbt, &vs, &vt, &vsrc, &vu, &low); err != nil {
+				return err
+			}
+			h.Vex = vexOf(vs, vt, vsrc, vu, low)
+			h.RebootPending = rbt
+			h.Tier = Tiers[min(max(tier, 0), len(Tiers)-1)]
+			h.Assessed, h.AIHint, h.KernelInactive = assessed, ai, kin
+			return nil
+		}, args...)
+	if err != nil {
+		return pg, err
+	}
+	// first seen of the container findings of the page: derived from the history (one query)
+	var keys []ctrSeenKey
+	for _, r := range rows {
+		if r.Source == SrcContainer {
+			keys = append(keys, ctrSeenKey{host, r.Container, r.VulnID, r.Pkg})
+		}
+	}
+	if len(keys) > 0 {
+		seen, err := s.containerFirstSeen(ctx, keys)
+		if err != nil {
+			return pg, err
+		}
+		for i := range rows {
+			if v, ok := seen[ctrSeenKey{host, rows[i].Container, rows[i].VulnID, rows[i].Pkg}]; ok && rows[i].Source == SrcContainer {
+				rows[i].FirstSeen, rows[i].SeenSinceStart = seenString(v.At), v.SinceStart
+			}
+		}
+	}
+	pg.Rows = rows
+	return pg, nil
+}
+
+// HostFindingSummaryScoped counts the findings of host without any filter.
+func (s *Store) HostFindingSummaryScoped(ctx context.Context, sc Scope, host string, aiVulns []string, inactive map[[2]string]bool) (HostFindSummary, error) {
+	var sum HostFindSummary
+	if ok, err := s.hostVisible(ctx, sc, host); err != nil || !ok {
+		if err == nil {
+			err = ErrHostNotVisible
+		}
+		return sum, err
+	}
+	args, err := s.hostFindBase(ctx, host, aiVulns, inactive)
+	if err != nil {
+		return sum, err
+	}
+	// One pass over the finding rows, grouped by source (the counts are summed here): the
+	// numbers and the list of sources came from two passes before.
+	type srcRow struct {
+		src, cont                                                                   string
+		open, assessed, ai, fa, fn, now, soon, plan, watch, parked, parkedCrit, reb int
+		cOpen, cFix                                                                 int
+		sev                                                                         [5]int
+	}
+	rows, err := queryAll(ctx, s.q(), s.hostFindCTE()+` SELECT src, cont, COALESCE(SUM(assessed=0 AND parked=0),0), COALESCE(SUM(assessed=1),0), COALESCE(SUM(assessed=0 AND ai=1),0),
+ COALESCE(SUM(assessed=0 AND parked=0 AND hasfix=1),0), COALESCE(SUM(assessed=0 AND hasfix=0),0),
+ COALESCE(SUM(assessed=0 AND parked=0 AND sevrank=0),0), COALESCE(SUM(assessed=0 AND parked=0 AND sevrank=1),0), COALESCE(SUM(assessed=0 AND parked=0 AND sevrank=2),0),
+ COALESCE(SUM(assessed=0 AND parked=0 AND sevrank=3),0), COALESCE(SUM(assessed=0 AND parked=0 AND sevrank>=4),0),
+ COALESCE(SUM(assessed=0 AND parked=0 AND tier=0),0), COALESCE(SUM(assessed=0 AND parked=0 AND tier=1),0), COALESCE(SUM(assessed=0 AND parked=0 AND tier=2),0), COALESCE(SUM(assessed=0 AND parked=0 AND tier>=3),0),
+ COALESCE(SUM(assessed=0 AND parked=1),0), COALESCE(SUM(assessed=0 AND parked=1 AND sevrank=0),0), COALESCE(SUM(assessed=0 AND rbt=1),0),
+ COALESCE(SUM(assessed=0 AND parked=0 AND src='container'),0), COALESCE(SUM(assessed=0 AND parked=0 AND src='container' AND hasfix=1),0)
+ FROM f GROUP BY src, cont ORDER BY src, cont`,
+		func(r *sql.Rows, v *srcRow) error {
+			return r.Scan(&v.src, &v.cont, &v.open, &v.assessed, &v.ai, &v.fa, &v.fn, &v.sev[0], &v.sev[1], &v.sev[2], &v.sev[3], &v.sev[4],
+				&v.now, &v.soon, &v.plan, &v.watch, &v.parked, &v.parkedCrit, &v.reb, &v.cOpen, &v.cFix)
+		}, args...) // #nosec G202 -- constant fragments
+	if err != nil {
+		return sum, err
+	}
+	for _, v := range rows {
+		sum.Open += v.open
+		sum.Assessed += v.assessed
+		sum.AIHints += v.ai
+		sum.FixAvail += v.fa
+		sum.FixNone += v.fn
+		sum.Now += v.now
+		sum.Soon += v.soon
+		sum.PlanOnly += v.plan
+		sum.Watch += v.watch
+		sum.ContainerOpen += v.cOpen
+		sum.ContainerFix += v.cFix
+		sum.Parked += v.parked
+		sum.ParkedCritical += v.parkedCrit
+		sum.Reboot += v.reb
+		for i := range v.sev {
+			sum.Sev[i] += v.sev[i]
+		}
+		if v.open > 0 { // a source with no open finding is not listed
+			c := SourceCount{Source: v.src, Container: v.cont, Open: v.open}
+			if c.Source == SrcContainer {
+				c.Source = "container:" + c.Container
+			}
+			sum.Sources = append(sum.Sources, c)
+		}
+	}
+	return sum, err
+}
+
+// ---- software inventory ----
+
+// Origin filter values of HostSoftwareFilter.
+const (
+	OriginAll        = ""
+	OriginUpgradable = "upgradable"
+	OriginOutside    = "outside"
+	OriginUnmanaged  = "unmanaged"
+	OriginLanguage   = "language"
+	OriginPHP        = "php"
+)
+
+// Sort keys of HostSoftwareFilter.
+const (
+	SoftSortName    = "name"
+	SoftSortVersion = "version"
+	SoftSortOrigin  = "origin"
+	SoftSortUpdate  = "update"
+	SoftSortCVEs    = "cves"
+	SoftSortPath    = "path"
+)
+
+// HostSoftwareFilter filters and orders the software inventory of one host.
+type HostSoftwareFilter struct {
+	Origin string // Origin*
+	Query  string // substring of name, version or path
+	Sort   string
+	Desc   bool
+	// CoveredApps are the names of the PHP applications whose advisory source
+	// is confirmed (AppView.Covered); every other application is "not scanned".
+	CoveredApps []string
+}
+
+// SoftwareRow is one item of the inventory of a host.
+type SoftwareRow struct {
+	Kind    string // dist | outside | file | proc | pypi | npm | composer | php
+	Name    string
+	Version string
+	Origin  string // label: Distribution, Other repository x, File outside dpkg, ...
+	Update  string // candidate version, or the fix of a language package ("" = none known)
+	Path    string
+	// Scanned: the CVE scan covers the item. When false, Open is meaningless
+	// ("not scanned", never 0).
+	Scanned bool
+	Open    int
+	// Worst is the severity rank (0 CRITICAL .. 4) of the worst open CVE.
+	Worst int
+	Arch  string
+	// Findings: the findings tab filter that lists the CVEs of the item ("os", "lang" or "php").
+	FindSource string
+	// Binaries is the number of binary packages the row stands for: more than 1 for a
+	// kernel build (one row per source build, like the Kernels card of the overview).
+	// Build is its source name and version, separated by the byte 0x1f ("" otherwise).
+	Binaries int
+	Build    string
+}
+
+// BuildLabel is the kernel build of the row as "linux 6.8.0-87.88" ("" for another item).
+func (r SoftwareRow) BuildLabel() string { return strings.Replace(r.Build, "\x1f", " ", 1) }
+
+// HasUpdateColumn reports whether the row is a package that apt can offer an update for.
+func (r SoftwareRow) HasUpdateColumn() bool { return r.Kind == "dist" || r.Kind == "outside" }
+
+// OriginCount is a chip of the software page.
+type OriginCount struct {
+	Origin string
+	N      int
+}
+
+// HostSoftwarePage is one page of the software inventory.
+type HostSoftwarePage struct {
+	Rows  []SoftwareRow
+	Total int
+}
+
+// hostSoftCTE is the union of the inventory of one host. ?1 host, ?2 now,
+// ?3 JSON array of the covered application names, ?4 github-repo ecosystem.
+const hostSoftCTE = `WITH cur AS MATERIALIZED (
+ SELECT a.vuln_id AS v FROM assessments a WHERE a.host=?1 AND a.image='' AND a.state='not_affected' AND a.expires_at>?2
+  AND a.id=(SELECT MAX(x.id) FROM assessments x WHERE x.host=a.host AND x.image=a.image AND x.vuln_id=a.vuln_id)
+), hh AS MATERIALIZED (
+ SELECT origin_state, files_state, procs_state, lang_state, EXISTS(SELECT 1 FROM scan_state WHERE host=?1 AND ok=1) AS scanned FROM hosts WHERE name=?1
+), fc AS MATERIALIZED (
+ SELECT ecosystem AS eco, pkg, COUNT(DISTINCT vuln_id) AS n,
+  MIN(CASE severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END) AS worst,
+  MAX(CASE WHEN fixed_version<>'' THEN fixed_version END) AS fix
+ FROM findings WHERE host=?1 AND vuln_id NOT IN (SELECT v FROM cur) GROUP BY ecosystem, pkg
+), od AS MATERIALIZED (
+ SELECT name, MIN(origin) AS origin FROM out_of_distro WHERE host=?1 GROUP BY name
+), up AS MATERIALIZED (
+ SELECT name, MIN(candidate) AS cand FROM upgradable WHERE host=?1 GROUP BY name
+), fk AS MATERIALIZED (
+ SELECT gs||char(31)||gv AS k, COUNT(DISTINCT vuln_id) AS n,
+  MIN(CASE severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END) AS worst
+ FROM findings WHERE host=?1 AND ecosystem='deb' AND vuln_id NOT IN (SELECT v FROM cur) GROUP BY gs, gv
+), s0 AS (
+ SELECT CASE WHEN od.name IS NOT NULL AND (SELECT origin_state FROM hh)='ok' THEN 'outside' ELSE 'dist' END AS kind, p.name AS name, p.version AS version,
+  CASE WHEN od.name IS NOT NULL AND (SELECT origin_state FROM hh)='ok' THEN 'Other repository ' || od.origin ELSE 'Distribution' END AS origin,
+  COALESCE(up.cand,'') AS upd, '' AS path, p.arch AS arch,
+  CASE WHEN od.name IS NOT NULL AND (SELECT origin_state FROM hh)='ok' THEN COALESCE(fc.n,0)>0 AND (SELECT scanned FROM hh) ELSE (SELECT scanned FROM hh) END AS scanned,
+  CASE WHEN kg.k<>'' THEN COALESCE(fk.n,0) ELSE COALESCE(fc.n,0) END AS n, CASE WHEN kg.k<>'' THEN COALESCE(fk.worst,5) ELSE COALESCE(fc.worst,5) END AS worst, 'os' AS fsrc, kg.k AS kg, p.source_version AS sv
+ FROM packages p LEFT JOIN od ON od.name=p.name LEFT JOIN up ON up.name=p.name LEFT JOIN fc ON fc.eco='deb' AND fc.pkg=p.name
+ JOIN (SELECT p2.rowid AS rid, CASE WHEN p2.name GLOB 'linux-image-[0-9]*' OR p2.name GLOB 'linux-image-unsigned-[0-9]*' OR p2.name GLOB 'linux-headers-[0-9]*' OR p2.name GLOB 'linux-modules-[0-9]*'
+   OR p2.name GLOB 'linux-modules-extra-[0-9]*' OR p2.name GLOB 'linux-modules-iwlwifi-[0-9]*' OR p2.name GLOB 'linux-buildinfo-[0-9]*' OR p2.name GLOB 'linux-source-[0-9]*'
+   OR p2.name GLOB 'linux-tools-[0-9]*' OR p2.name GLOB 'linux-cloud-tools-[0-9]*' OR p2.name GLOB 'proxmox-kernel-[0-9]*' OR p2.name GLOB 'proxmox-headers-[0-9]*'
+   OR p2.name GLOB 'pve-kernel-[0-9]*' OR p2.name GLOB 'pve-headers-[0-9]*'
+   OR p2.name IN ('linux-libc-dev','linux-tools-common','linux-cloud-tools-common')
+   THEN CASE WHEN p2.source_name<>'' THEN p2.source_name ELSE p2.name END || char(31) || CASE WHEN p2.source_name<>'' THEN p2.source_version ELSE p2.version END ELSE '' END AS k
+   FROM packages p2 WHERE p2.host=?1) kg ON kg.rid=p.rowid
+ LEFT JOIN fk ON fk.k=kg.k
+ WHERE p.host=?1
+ UNION ALL
+ SELECT 'outside', o.name, o.version, 'Other repository ' || o.origin, '', '', '', 0, 0, 5, '', '', ''
+ FROM out_of_distro o WHERE o.host=?1 AND (SELECT origin_state FROM hh)='ok' AND NOT EXISTS (SELECT 1 FROM packages p WHERE p.host=?1 AND p.name=o.name)
+ UNION ALL
+ SELECT CASE u.kind WHEN 'file' THEN 'file' ELSE 'proc' END, u.path, '', CASE u.kind WHEN 'file' THEN 'File outside dpkg' ELSE 'Program outside dpkg' END, '', u.path, '', 0, 0, 5, '', '', ''
+ FROM unmanaged u WHERE u.host=?1 AND ((u.kind='file' AND (SELECT files_state FROM hh)='ok') OR (u.kind='process' AND (SELECT procs_state FROM hh)='ok'))
+ UNION ALL
+ SELECT CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN 'php' ELSE l.ecosystem END, l.name, l.version,
+  CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN 'PHP application'
+       ELSE CASE l.ecosystem WHEN 'pypi' THEN 'pip' ELSE l.ecosystem END END,
+  CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN COALESCE(ga.fix,'') ELSE COALESCE(lf.fix,'') END, l.path, '',
+  CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN (SELECT scanned FROM hh) AND l.name IN (SELECT value FROM json_each(?3)) ELSE (SELECT scanned FROM hh) END,
+  CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN COALESCE(ga.n,0) ELSE COALESCE(lf.n,0) END,
+  CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN COALESCE(ga.worst,5) ELSE COALESCE(lf.worst,5) END,
+  CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN 'php' ELSE 'lang' END, '', ''
+ FROM lang_packages l LEFT JOIN fc lf ON lf.eco=l.ecosystem AND lf.pkg=l.name LEFT JOIN fc ga ON ga.eco=?4 AND ga.pkg=l.name
+ WHERE l.host=?1 AND (SELECT lang_state FROM hh)='ok'
+), s1 AS (
+ SELECT s0.*, CASE WHEN kg<>'' THEN ROW_NUMBER() OVER (PARTITION BY kg ORDER BY (name GLOB 'linux-image-[0-9]*' OR name GLOB 'linux-image-unsigned-[0-9]*' OR name GLOB 'proxmox-kernel-[0-9]*' OR name GLOB 'pve-kernel-[0-9]*') DESC, name) ELSE 1 END AS rn,
+  CASE WHEN kg<>'' THEN COUNT(*) OVER (PARTITION BY kg) ELSE 1 END AS nb,
+  CASE WHEN kg<>'' THEN group_concat(name, ' ') OVER (PARTITION BY kg) ELSE name END AS members,
+  CASE WHEN kg<>'' THEN MAX(upd) OVER (PARTITION BY kg) ELSE upd END AS gupd
+ FROM s0
+), s AS (
+ SELECT kind, name, version, origin, gupd AS upd, path, arch, scanned, n, worst, fsrc, nb, members, kg FROM s1 WHERE rn=1
+)`
+
+// where builds the filter (parameters from ?5 on).
+func (f HostSoftwareFilter) where(args []any) (string, []any) {
+	var c []string
+	switch f.Origin {
+	case OriginUpgradable:
+		c = append(c, `kind IN ('dist','outside') AND upd<>''`)
+	case OriginOutside:
+		c = append(c, `kind='outside'`)
+	case OriginUnmanaged:
+		c = append(c, `kind IN ('file','proc')`)
+	case OriginLanguage:
+		c = append(c, `kind IN ('pypi','npm','composer')`)
+	case OriginPHP:
+		c = append(c, `kind='php'`)
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		if r := []rune(q); len(r) > maxQueryRunes {
+			q = string(r[:maxQueryRunes])
+		}
+		args = append(args, "%"+likeEscape(q)+"%")
+		i := "?" + itoa(len(args))
+		c = append(c, `(name LIKE `+i+` ESCAPE '\' COLLATE NOCASE OR members LIKE `+i+` ESCAPE '\' COLLATE NOCASE OR version LIKE `+i+` ESCAPE '\' COLLATE NOCASE OR path LIKE `+i+` ESCAPE '\' COLLATE NOCASE)`)
+	}
+	if len(c) == 0 {
+		return "", args
+	}
+	return " WHERE " + strings.Join(c, " AND "), args
+}
+
+func (f HostSoftwareFilter) order() string {
+	key := map[string]string{
+		SoftSortName: `name COLLATE NOCASE`, SoftSortVersion: `version COLLATE debver`, SoftSortOrigin: `origin`, SoftSortUpdate: `upd COLLATE debver`,
+		SoftSortCVEs: `CASE WHEN scanned THEN n ELSE -1 END`, SoftSortPath: `path`,
+	}[f.Sort]
+	dir := ` ASC`
+	if f.Desc {
+		dir = ` DESC`
+	}
+	if key == "" {
+		key, dir = `CASE WHEN scanned THEN n ELSE -1 END`, ` DESC`
+	}
+	return ` ORDER BY ` + key + dir + `, worst, name COLLATE NOCASE, version, arch, path`
+}
+
+func (s *Store) hostSoftArgs(host string, covered []string) []any {
+	return []any{host, s.nowStr(), jsonStrings(covered), EcoGitHubRepo}
+}
+
+// HostSoftwarePageScoped returns the page of the software inventory of host.
+func (s *Store) HostSoftwarePageScoped(ctx context.Context, sc Scope, host string, f HostSoftwareFilter, offset, limit int) (HostSoftwarePage, error) {
+	var pg HostSoftwarePage
+	if ok, err := s.hostVisible(ctx, sc, host); err != nil || !ok {
+		if err == nil {
+			err = ErrHostNotVisible
+		}
+		return pg, err
+	}
+	where, args := f.where(s.hostSoftArgs(host, f.CoveredApps))
+	if err := s.q().QueryRowContext(ctx, hostSoftCTE+` SELECT COUNT(*) FROM s`+where, args...).Scan(&pg.Total); err != nil { // #nosec G202 -- constant fragments
+		return pg, err
+	}
+	if pg.Total == 0 || offset >= pg.Total {
+		return pg, nil
+	}
+	var err error
+	pg.Rows, err = queryAll(ctx, s.q(), hostSoftCTE+` SELECT kind, name, version, origin, upd, path, arch, scanned, n, worst, fsrc, nb, kg FROM s`+where+f.order()+
+		` LIMIT `+itoa(limit)+` OFFSET `+itoa(offset), // #nosec G202 -- constant fragments, every value is bound
+		func(r *sql.Rows, x *SoftwareRow) error {
+			return r.Scan(&x.Kind, &x.Name, &x.Version, &x.Origin, &x.Update, &x.Path, &x.Arch, &x.Scanned, &x.Open, &x.Worst, &x.FindSource, &x.Binaries, &x.Build)
+		}, args...)
+	return pg, err
+}
+
+// HostSoftwareCountsScoped counts the inventory of host per origin chip (no
+// text filter). The first entry is "all".
+func (s *Store) HostSoftwareCountsScoped(ctx context.Context, sc Scope, host string, covered []string) ([]OriginCount, error) {
+	if ok, err := s.hostVisible(ctx, sc, host); err != nil || !ok {
+		if err == nil {
+			err = ErrHostNotVisible
+		}
+		return nil, err
+	}
+	var all, upg, out, unm, lang, php sql.NullInt64
+	err := s.q().QueryRowContext(ctx, hostSoftCTE+` SELECT COUNT(*), SUM(kind IN ('dist','outside') AND upd<>''), SUM(kind='outside'), SUM(kind IN ('file','proc')),
+ SUM(kind IN ('pypi','npm','composer')), SUM(kind='php') FROM s`, s.hostSoftArgs(host, covered)...).Scan(&all, &upg, &out, &unm, &lang, &php) // #nosec G202 -- constant fragments
+	if err != nil {
+		return nil, err
+	}
+	return []OriginCount{{OriginAll, int(all.Int64)}, {OriginUpgradable, int(upg.Int64)}, {OriginOutside, int(out.Int64)},
+		{OriginUnmanaged, int(unm.Int64)}, {OriginLanguage, int(lang.Int64)}, {OriginPHP, int(php.Int64)}}, nil
+}
+
+// ---- tab counts, assessments, proposals ----
+
+// HostTabs are the counts on the tabs of the host header.
+type HostTabs struct {
+	Findings, Software, Containers, Facts int
+}
+
+// HostTabsScoped returns the badge counts of the host header: open findings,
+// software items, containers, and facts plus assessments. The image findings are counted from
+// image_summary (one row for each digest) minus the ones an assessment takes out, not row by row.
+func (s *Store) HostTabsScoped(ctx context.Context, sc Scope, host string) (HostTabs, error) {
+	var t HostTabs
+	if ok, err := s.hostVisible(ctx, sc, host); err != nil || !ok {
+		if err == nil {
+			err = ErrHostNotVisible
+		}
+		return t, err
+	}
+	err := s.q().QueryRowContext(ctx, `
+WITH cur AS MATERIALIZED (
+ SELECT a.image AS im, a.vuln_id AS v FROM assessments a WHERE a.host=?1 AND a.state='not_affected' AND a.expires_at>?2
+  AND a.id=(SELECT MAX(x.id) FROM assessments x WHERE x.host=a.host AND x.image=a.image AND x.vuln_id=a.vuln_id)
+)
+SELECT
+ (SELECT COUNT(*) FROM finding_groups g WHERE g.host=?1 AND NOT EXISTS(SELECT 1 FROM cur WHERE im='' AND v=g.vuln_id)
+   AND NOT (g.hasfix=0 AND ?3<>'' AND g.first_seen<>'' AND g.first_seen<?3))
+ + (SELECT COALESCE(SUM(d.crit+d.high+d.med+d.low+d.unk),0) FROM containers c JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1
+     JOIN image_summary d ON d.digest=c.image_digest WHERE c.host=?1 AND c.scan_ref<>'')
+ - (SELECT COUNT(*) FROM containers c JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1
+     JOIN cur ON cur.im<>'' AND cur.im=`+containerRepoSQL("c")+` JOIN image_findings i ON i.digest=c.image_digest AND i.vuln_id=cur.v WHERE c.host=?1 AND c.scan_ref<>''),
+ 0,
+ (SELECT COUNT(*) FROM containers WHERE host=?1),
+ (SELECT COUNT(*) FROM host_facts WHERE host=?1) + (SELECT COUNT(*) FROM cur)`, host, s.nowStr(), s.parkCutoff()).
+		Scan(&t.Findings, &t.Software, &t.Containers, &t.Facts)
+	if err != nil {
+		return t, err
+	}
+	// The software count is the number of rows the Software tab lists (the binary
+	// packages of one kernel build are one row), so the badge equals "All N" there.
+	err = s.q().QueryRowContext(ctx, hostSoftCTE+` SELECT COUNT(*) FROM s`, s.hostSoftArgs(host, nil)...).Scan(&t.Software) // #nosec G202 -- constant fragments
+	return t, err
+}
+
+// HostAssessment is a current not_affected assessment of a host's finding, a
+// host package finding (Image "") or a container image finding.
+type HostAssessment struct {
+	VulnID, Image, Severity, Pkg          string
+	Justification, Note, Actor, CreatedAt string
+	ExpiresAt                             string
+}
+
+// HostAssessmentsScoped lists the findings of host that are currently
+// assessed not affected (host findings and image findings).
+func (s *Store) HostAssessmentsScoped(ctx context.Context, sc Scope, host string) ([]HostAssessment, error) {
+	if ok, err := s.hostVisible(ctx, sc, host); err != nil || !ok {
+		if err == nil {
+			err = ErrHostNotVisible
+		}
+		return nil, err
+	}
+	return queryAll(ctx, s.q(), `
+SELECT a.vuln_id, a.image, a.justification, a.note, a.actor, a.created_at, a.expires_at,
+ COALESCE(CASE WHEN a.image='' THEN (SELECT g.severity FROM finding_groups g WHERE g.host=a.host AND g.vuln_id=a.vuln_id ORDER BY g.sevrank LIMIT 1)
+               ELSE (SELECT i.severity FROM containers c JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1 JOIN image_findings i ON i.digest=c.image_digest WHERE c.host=a.host AND c.scan_ref<>'' AND `+containerRepoSQL("c")+`=a.image AND i.vuln_id=a.vuln_id ORDER BY i.sevrank LIMIT 1) END, ''),
+ COALESCE(CASE WHEN a.image='' THEN (SELECT g.pkg FROM finding_groups g WHERE g.host=a.host AND g.vuln_id=a.vuln_id ORDER BY g.sevrank LIMIT 1)
+               ELSE (SELECT i.pkg FROM containers c JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1 JOIN image_findings i ON i.digest=c.image_digest WHERE c.host=a.host AND c.scan_ref<>'' AND `+containerRepoSQL("c")+`=a.image AND i.vuln_id=a.vuln_id ORDER BY i.sevrank LIMIT 1) END, '')
+FROM assessments a WHERE a.host=?1 AND a.state='not_affected' AND a.expires_at>?2
+ AND a.id=(SELECT MAX(x.id) FROM assessments x WHERE x.host=a.host AND x.image=a.image AND x.vuln_id=a.vuln_id)
+ORDER BY a.created_at DESC, a.vuln_id`,
+		func(r *sql.Rows, h *HostAssessment) error {
+			return r.Scan(&h.VulnID, &h.Image, &h.Justification, &h.Note, &h.Actor, &h.CreatedAt, &h.ExpiresAt, &h.Severity, &h.Pkg)
+		}, host, s.nowStr())
+}
+
+// ListOpenProposalsHostScoped returns the open proposals of one host, oldest first.
+func (s *Store) ListOpenProposalsHostScoped(ctx context.Context, sc Scope, host string) ([]Proposal, error) {
+	return queryAll(ctx, s.q(), `SELECT `+proposalCols+` FROM proposals WHERE state=?1 AND host=?2 AND `+hostScopeSQL("host", "?3")+` ORDER BY id`,
+		func(r *sql.Rows, p *Proposal) error { return scanProposal(r, p) }, StateOpen, host, sc.json())
+}
+
+// ---- applications and containers ----
+
+// HostAppsScoped returns the detected PHP applications of host with their
+// advisory coverage (the same views as HostDetail.AppViews).
+func (s *Store) HostAppsScoped(ctx context.Context, sc Scope, host string) ([]AppView, error) {
+	if ok, err := s.hostVisible(ctx, sc, host); err != nil || !ok {
+		if err == nil {
+			err = ErrHostNotVisible
+		}
+		return nil, err
+	}
+	return s.appViews(ctx, host)
+}
+
+// HostContainer is one row of the containers tab: the container, the state of
+// its image scan and its open findings by severity (one set-based query, no
+// per-container lookups).
+type HostContainer struct {
+	inventory.Container
+	Scan, Reason, Source, Proxy string
+	Limits                      []string
+	// Sev counts the open findings by severity rank (0 CRITICAL .. 4 UNKNOWN);
+	// valid only when Scan is ImageScanned or ImageLimited.
+	Sev  [5]int
+	Open int
+}
+
+// HostContainersScoped lists the containers of host, ordered by name.
+func (s *Store) HostContainersScoped(ctx context.Context, sc Scope, host string) ([]HostContainer, error) {
+	if ok, err := s.hostVisible(ctx, sc, host); err != nil || !ok {
+		if err == nil {
+			err = ErrHostNotVisible
+		}
+		return nil, err
+	}
+	type row struct {
+		HostContainer
+		ok     int
+		errmsg string
+		limits string
+		source string
+	}
+	rows, err := queryAll(ctx, s.q(), `
+SELECT c.name,c.image_ref,c.image_digest,c.compose_project,c.state,c.scan_ref,c.skip_reason,
+  COALESCE(s.ok,-1), COALESCE(s.error,''), COALESCE(s.limits,''), COALESCE(s.source,''), c.stale_since
+FROM containers c LEFT JOIN image_scans s ON s.digest=c.image_digest AND c.scan_ref<>''
+WHERE c.host=? ORDER BY c.name`,
+		func(r *sql.Rows, v *row) error {
+			c := &v.Container
+			return r.Scan(&c.Name, &c.ImageRef, &c.ImageDigest, &c.ComposeProject, &c.State, &c.ScanRef, &c.SkipReason, &v.ok, &v.errmsg, &v.limits, &v.source, &c.StaleSince)
+		}, host)
+	if err != nil {
+		return nil, err
+	}
+	type cnt struct {
+		cont string
+		rank int
+		n    int
+	}
+	counts, err := queryAll(ctx, s.q(), `
+WITH cur AS MATERIALIZED (
+ SELECT a.image AS im, a.vuln_id AS v FROM assessments a WHERE a.host=?1 AND a.image<>'' AND a.state='not_affected' AND a.expires_at>?2
+  AND a.id=(SELECT MAX(x.id) FROM assessments x WHERE x.host=a.host AND x.image=a.image AND x.vuln_id=a.vuln_id)
+)
+SELECT c.name, i.sevrank, COUNT(*) FROM containers c JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1 JOIN image_findings i ON i.digest=c.image_digest WHERE c.host=?1 AND c.scan_ref<>''
+ AND NOT (`+containerRepoSQL("c")+`<>'' AND EXISTS(SELECT 1 FROM cur WHERE im=`+containerRepoSQL("c")+` AND v=i.vuln_id)) GROUP BY c.name, i.sevrank`,
+		func(r *sql.Rows, c *cnt) error { return r.Scan(&c.cont, &c.rank, &c.n) }, host, s.nowStr())
+	if err != nil {
+		return nil, err
+	}
+	by := map[string]*[5]int{}
+	for _, c := range counts {
+		if by[c.cont] == nil {
+			by[c.cont] = &[5]int{}
+		}
+		by[c.cont][min(max(c.rank, 0), 4)] += c.n
+	}
+	out := make([]HostContainer, 0, len(rows))
+	for _, r := range rows {
+		v := r.HostContainer
+		v.Container = r.Container
+		v.Source = r.source
+		v.Proxy = images.ProxyPrefix(v.ImageRef, v.ScanRef)
+		v.Scan, v.Reason, v.Limits = imageScanState(v.SkipReason, v.ScanRef, r.ok, r.limits, r.errmsg)
+		if v.Scan == ImageScanned || v.Scan == ImageLimited {
+			if a := by[v.Name]; a != nil {
+				v.Sev = *a
+			}
+			for _, n := range v.Sev {
+				v.Open += n
+			}
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}

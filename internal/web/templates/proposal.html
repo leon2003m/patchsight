@@ -1,0 +1,115 @@
+{{define "playbook"}}{{if .}}<div class="playbook playbook-{{.Kind}}">
+{{if eq .Kind "fits"}}{{range .Entries}}<p>{{if $.Mitigation}}Mitigation via{{else}}Roll out via{{end}} Semaphore template <code>{{.Name}}</code> (#{{.ID}}, playbook <code>{{.Playbook}}</code>), checked {{$.Age}}.{{if .Link}} <a href="{{.Link}}" rel="noreferrer noopener">Open in Semaphore</a>{{end}}</p>
+{{end}}
+{{else if eq .Kind "none"}}{{if .Mitigation}}<p>No mitigation playbook in the Semaphore project. A playbook must be written, reviewed and merged into the playbook repo first.</p>
+{{else}}<p>No fitting playbook: roll out by hand.</p>{{end}}
+{{else if eq .Kind "unchecked"}}<p>Not checked since {{if .Age}}{{.Age}}{{else}}start{{end}}: whether a Semaphore playbook fits is unknown{{if .Err}} ({{.Err}}){{end}}.</p>
+{{else}}<p>No fitting playbook: roll out by hand.</p>
+<ul>{{range .Entries}}<li>Template <code>{{.Name}}</code> (#{{.ID}}): {{if .Actual}}runs <code>{{.Actual}}</code> instead of the configured <code>{{.Playbook}}</code>, not suggested{{else}}configured template is missing in Semaphore{{end}}.</li>{{end}}</ul>
+{{end}}</div>{{end}}{{end}}
+
+{{define "content"}}
+{{with .Proposal}}
+<p>Host <a href="/hosts/{{.Host}}">{{.Host}}</a> &middot;{{if $.ApprovalsOn}} template <code>{{.Template}}</code> &middot;{{end}}
+state <strong class="state-{{.State}}">{{.State}}</strong>{{if .Reason}} ({{.Reason}}){{end}}</p>
+<section class="card psum" aria-label="Summary">
+<div class="psumhead"><strong>{{if $.PropCVEs}}{{$.PropCVEs}} CVE{{if ne $.PropCVEs 1}}s{{end}} fixed{{else}}No CVEs{{end}}</strong>
+<span>on <a href="/hosts/{{.Host}}">{{.Host}}</a></span>
+<span>{{$.PropPkgs}} package{{if ne $.PropPkgs 1}}s{{end}} in the plan</span></div>
+{{if $.RankChips}}<ul class="rchips" aria-label="Why this rank">{{range $.RankChips}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{if not $.ApprovalsOn}}<p><small>This is a recommendation. PatchSight only analyses and does not start anything: an admin rolls the update out in
+{{if $.SemaphoreURL}}<a href="{{$.SemaphoreURL}}" rel="noreferrer noopener">Semaphore</a>{{else}}Semaphore{{end}}.
+The proposal counts as fixed only after a later scan no longer shows the CVEs.</small></p>
+{{else if $.CanApprove}}
+{{if $.NoInstall}}<p class="warn" role="note"><strong>Nothing to install.</strong> Apt offers none of the target versions on this host (candidate: none), so an approval would run the template for nothing. Run <code>apt-get update</code> on the host, or wait until the repository carries the fix. Check the plan below or fix it by hand.</p>
+<div class="approve"><button type="button" disabled aria-disabled="true">Approve: nothing to install</button></div>
+{{else}}<form method="post" action="/proposals/{{.ID}}/approve" class="approve">
+<input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+<button type="submit">Approve: run {{.Template}} on {{.Host}}</button>
+</form>
+<p><small>Starts one Semaphore task on this host. The proposal counts as fixed only after a later
+inventory shows the CVEs gone, not when the task succeeds.</small></p>{{end}}
+{{else if .Approvable}}<p><small>Only admins can approve.</small></p>{{end}}
+</section>
+{{if .AISummary}}<blockquote><small>AI summary (generated, unverified):</small><br>{{.AISummary}}</blockquote>{{end}}
+
+{{with $.Fix}}{{if .Groups}}
+<h2>Proposed fix</h2>
+<p>Upgrade on <strong>{{$.Proposal.Host}}</strong> (target = lowest version that fixes every CVE of this proposal for the package):</p>
+<div class="card tw"><table class="fit">
+<tr><th>Package</th><th>Installed</th><th>Upgrade to</th><th>CVEs fixed</th><th>Worst severity</th></tr>
+{{range .Groups}}{{$src := .Source}}
+{{range .Upgrades}}<tr><td class="wrapc">{{.Pkg}}{{if $src}}<br><small>from source package <code>{{$src}}</code></small>{{end}}</td><td>{{.Installed}}</td><td class="wrapc">{{if eq .Action "kernel"}}new kernel (see below){{else if eq .Action "container_kernel"}}no effect in a container{{else if eq .Action "remove"}}remove (obsolete){{else}}{{.Target}}{{end}}{{if .Note}}<br><small>{{.Note}}</small>{{end}}</td><td>{{.CVEs}}</td><td class="sev-{{.Severity}}">{{.Severity}}</td></tr>
+{{end}}{{end}}
+</table></div>
+{{if .Command}}<p>Command to run on the host:</p>
+<pre class="cmd"><code>{{.Command}}</code></pre>{{end}}
+{{if .Skipped}}<p><small>Not in the command (name or version failed validation): {{range $i, $p := .Skipped}}{{if $i}}, {{end}}{{$p}}{{end}}</small></p>{{end}}
+{{if .Hints}}<p>Afterwards:</p>
+<ul>{{range .Hints}}<li>{{.Text}} <small>({{range $i, $p := .Pkgs}}{{if $i}}, {{end}}{{$p}}{{end}})</small>{{if .Command}}<pre class="cmd"><code>{{.Command}}</code></pre>{{end}}</li>{{end}}</ul>{{end}}
+{{end}}{{end}}
+{{if $.Manual}}
+<h2>Manual fixes (not apt, not part of the command)</h2>
+<ul>{{range $.Manual}}<li>{{.Ecosystem}}: update <code>{{.Pkg}}</code> {{.Installed}}{{if .Path}} at <code>{{.Path}}</code>{{end}} to {{.Fixed}} <small>({{.CVEs}} CVE{{if ne .CVEs 1}}s{{end}})</small></li>{{end}}</ul>
+{{end}}
+
+<details class="fold"{{if le (len .Targets) 5}} open{{end}}><summary>CVEs fixed by this proposal ({{$.TargetCVEs}}{{if ne $.TargetCVEs (len .Targets)}} CVEs, {{len .Targets}} rows: one row per CVE and package{{end}})</summary>
+<div class="card tw"><table class="fit">
+<tr><th>Priority</th><th>Severity</th><th>Attack vector</th><th>Impact</th><th>ID</th><th>Package</th><th>Installed</th><th>Fixed in</th><th>Title</th></tr>
+{{range .Targets}}
+<tr><td>{{template "prio" .}}</td><td class="sev-{{.Severity}}">{{.Severity}}</td>
+<td>{{template "vec" .}}</td><td>{{template "impact" .}}</td>
+<td><a href="/cves/{{.VulnID}}">{{.VulnID}}</a></td>
+<td>{{.Pkg}}</td><td>{{.Installed}}</td><td>{{.FixedVersion}}</td><td class="txt">{{.Title}}</td></tr>
+{{end}}
+</table></div>
+</details>
+{{end}}
+
+{{template "playbook" .Playbook}}
+{{if .RepoPlaybooks}}<h3>Playbooks from the repository</h3>
+{{template "repoplaybooks" .RepoPlaybooks}}{{end}}
+
+{{if .Findings}}
+<details class="fold"><summary>No fix available on this host ({{len .NoFix}})</summary>
+<p>Not part of this proposal: no fixed version exists yet.</p>
+<div class="card tw"><table class="fit">
+<tr><th>Severity</th><th>ID</th><th>Package</th><th>Installed</th><th>Fixed in</th><th>Title</th></tr>
+{{range .NoFix}}
+<tr><td class="sev-{{.Severity}}">{{.Severity}}</td>
+<td><a href="/cves/{{.VulnID}}">{{.VulnID}}</a></td>
+<td>{{.Pkg}}</td><td>{{.Installed}}</td><td><span class="nofix">NO FIX</span>{{template "vendorshort" .}}</td><td class="txt">{{.Title}}{{template "assessbadge" .}} <small><a href="/hosts/{{.Host}}/assess?cve={{.VulnID}}">assess</a></small></td></tr>
+{{end}}
+</table></div>
+{{template "playbook" .PlaybookMitigation}}
+{{if .RepoPlaybooksMitigation}}<h3>Playbooks from the repository</h3>
+{{template "repoplaybooks" .RepoPlaybooksMitigation}}{{end}}
+</details>
+{{end}}
+
+{{if .Assessed}}<details class="fold" id="assessed"><summary>Assessed not affected ({{len .Assessed}})</summary>
+{{template "assessednote"}}
+{{template "assessedtable" .Assessed}}
+</details>{{end}}
+
+{{if .Feedback}}<details class="fold" id="feedback"><summary>Feedback ({{.FeedbackTotal}})</summary>
+<p><small>Notes from the infra agent or a person. They change no ranking, state or assessment. The text is untrusted: shown as plain text.</small></p>
+<div class="card tw"><table class="fit">
+<tr><th>Time</th><th>By</th><th>Verdict</th><th>Reason</th></tr>
+{{range .Feedback}}
+<tr><td>{{.TS}}</td><td>{{.Actor}}</td><td>{{.Verdict}}</td><td class="txt">{{.Reason}}</td></tr>
+{{end}}
+</table></div>
+{{if gt .FeedbackTotal (len .Feedback)}}<p><small>The newest {{len .Feedback}} of {{.FeedbackTotal}} are shown.</small></p>{{end}}
+</details>{{end}}
+
+<details class="fold"><summary>History ({{len .Events}})</summary>
+<div class="card tw"><table class="fit">
+<tr><th>Time</th><th>By</th><th>Change</th><th>Detail</th></tr>
+{{range .Events}}
+<tr><td>{{.TS}}</td><td>{{.Actor}}</td><td>{{if .From}}{{.From}} &rarr; {{end}}{{.To}}</td><td class="txt">{{.Detail}}</td></tr>
+{{end}}
+</table></div>
+</details>
+{{if and .ApprovalsOn .Proposal.ApprovalID}}<p><a href="/approvals">Approval {{.Proposal.ApprovalID}}</a></p>{{end}}
+{{end}}

@@ -1,0 +1,21 @@
+{
+ "SchemaVersion": 2,
+ "Trivy": {
+  "Version": "0.76.2"
+ },
+ "ArtifactName": "c15.json",
+ "ArtifactType": "cyclonedx",
+ "Metadata": {
+  "OS": {
+   "Family": "debian",
+   "Name": "15"
+  }
+ },
+ "Results": [
+  {
+   "Target": "c15.json (debian 15)",
+   "Class": "os-pkgs",
+   "Type": "debian"
+  }
+ ]
+}

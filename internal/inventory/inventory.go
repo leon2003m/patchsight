@@ -1,0 +1,432 @@
+// Package inventory parses the Zabbix item formats defined in
+// docs/ZABBIX-KEYS.md. All input is untrusted: parsers are strict, enforce
+// limits, drop (and count) malformed lines and never execute anything.
+package inventory
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Limits from the data contract.
+const (
+	MaxValueBytes = 4 << 20
+	MaxLines      = 20000
+	MaxFieldBytes = 256
+
+	// TruncatedAtBytes: Zabbix keeps at most 65535 bytes of a text item and
+	// cuts longer values silently. A value of this size or more is treated as
+	// probably cut and is not accepted. The 5 bytes of margin cover a cut on a
+	// UTF-8 boundary; a value just under the limit may be a false alarm. The
+	// limit applies to the value as Zabbix stored it (the wire value); a
+	// compressed value may decode to more (see decode).
+	TruncatedAtBytes = 65530
+)
+
+var (
+	reName    = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]*$`)
+	reVersion = regexp.MustCompile(`^[A-Za-z0-9.+:~_-]+$`)
+	reArch    = regexp.MustCompile(`^[a-z0-9-]+$`)
+	reSuite   = regexp.MustCompile(`^[A-Za-z0-9._/-]*$`)
+	reCName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+	reImage   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]*$`)
+	reDigest  = regexp.MustCompile(`^(sha256:[a-f0-9]{64})?$`)
+	reProject = regexp.MustCompile(`^[A-Za-z0-9_.-]*$`)
+	reState   = regexp.MustCompile(`^[a-z]+$`)
+	reOrigin  = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
+	rePath    = regexp.MustCompile(`^/[A-Za-z0-9._+/@-]{0,254}$`)
+)
+
+// Errors that reject a whole item value.
+var (
+	ErrTooLarge    = errors.New("inventory: value too large")
+	ErrTruncated   = errors.New("inventory: value probably cut off by the Zabbix text limit")
+	ErrTooManyRows = errors.New("inventory: too many lines")
+	ErrBadHeader   = errors.New("inventory: missing or wrong header")
+	// ErrBadEncoding: a "#pw-gz1" value that is not valid base64 or gzip, is
+	// incomplete or corrupt, has data after the stream, is empty or nested.
+	// The collector treats it like a cut value: the item is not covered.
+	ErrBadEncoding = errors.New("inventory: compressed value is damaged")
+)
+
+// Result is the outcome of parsing one item: the valid rows and the number of
+// lines that were rejected.
+type Result[T any] struct {
+	Items    []T
+	Rejected int
+	// Truncated: the agent cut the list at its cap (a "@truncated" line, the
+	// unmanaged-files and unmanaged-procs items).
+	Truncated bool
+}
+
+// Package is one installed dpkg package.
+type Package struct {
+	Name, Version, Arch, SourceName, SourceVersion string
+}
+
+// Upgradable is one package with a pending upgrade.
+type Upgradable struct {
+	Name, Current, Candidate, OriginSuite string
+}
+
+// Container is one running container.
+type Container struct {
+	Name, ImageRef, ImageDigest, ComposeProject, State string
+	// ComposeWorkingDir and ComposeConfigFiles are the Docker labels
+	// com.docker.compose.project.working_dir and .config_files (empty = the
+	// container has none, or an agent that does not send them). Untrusted host
+	// input: ParseDocker keeps only a value that passes CleanComposePath /
+	// CleanComposeFiles, else leaves it empty.
+	ComposeWorkingDir, ComposeConfigFiles string
+	// Filled by the collector (images.Policy), not by the parser: the
+	// reference PatchSight may hand to Trivy, or why there is none.
+	ScanRef, SkipReason string
+	// StaleSince is set by the store, never by the parser: the container is from the last list the host reported, and the host has not
+	// reported a list since this time (RFC 3339). "" = the list is current.
+	StaleSince string
+}
+
+// ParseDpkg parses the patchsight.dpkg item.
+func ParseDpkg(s string) (Result[Package], error) {
+	return parseWire(s, "dpkg", 5, func(f []string) (Package, bool) {
+		ok := match(reName, f[0]) && match(reVersion, f[1]) && match(reArch, f[2]) &&
+			match(reName, f[3]) && match(reVersion, f[4])
+		return Package{f[0], f[1], f[2], f[3], f[4]}, ok
+	})
+}
+
+// ParseUpgradable parses the patchsight.apt.upgradable item.
+func ParseUpgradable(s string) (Result[Upgradable], error) {
+	return parseWire(s, "apt-upgradable", 4, func(f []string) (Upgradable, bool) {
+		// The suite may be empty. Zabbix strips trailing whitespace from the
+		// item value, so the last line can lose its trailing tab: accept 3
+		// fields as an empty suite.
+		if len(f) == 3 {
+			f = append(f, "")
+		}
+		ok := match(reName, f[0]) && match(reVersion, f[1]) && match(reVersion, f[2]) &&
+			match(reSuite, f[3])
+		return Upgradable{f[0], f[1], f[2], f[3]}, ok
+	})
+}
+
+// ParseDocker parses the patchsight.docker.containers item.
+//
+// A line has seven fields: name, image reference, image digest, compose project,
+// state, compose working directory, compose config files. An agent from before
+// the two compose labels sends five; a line with six or with trailing empty
+// fields stripped by Zabbix is read the same way (the missing ones are empty).
+// A label value that is not valid is dropped, the container line stays.
+func ParseDocker(s string) (Result[Container], error) {
+	return parseWire(s, "docker", 7, func(f []string) (Container, bool) {
+		for len(f) < 7 {
+			f = append(f, "")
+		}
+		ok := match(reCName, f[0]) && match(reImage, f[1]) && match(reDigest, f[2]) &&
+			match(reProject, f[3]) && match(reState, f[4])
+		return Container{Name: f[0], ImageRef: f[1], ImageDigest: f[2], ComposeProject: f[3], State: f[4],
+			ComposeWorkingDir: CleanComposePath(f[5]), ComposeConfigFiles: CleanComposeFiles(f[6])}, ok
+	})
+}
+
+// Limits of the compose label values.
+const (
+	MaxComposePathBytes  = 512
+	MaxComposeFilesBytes = 2048
+)
+
+// CleanComposePath returns p if it is an absolute path of at most
+// MaxComposePathBytes without control characters, ".." elements, backslash or
+// invalid UTF-8, else "". An automation may use the value as a directory: it
+// is still host input and never trusted beyond that shape.
+func CleanComposePath(p string) string {
+	if p == "" || len(p) > MaxComposePathBytes || p[0] != '/' || !utf8.ValidString(p) || strings.ContainsFunc(p, func(r rune) bool {
+		return unicode.IsControl(r) || r == '\\' || r == utf8.RuneError
+	}) {
+		return ""
+	}
+	for _, e := range strings.Split(p, "/") {
+		if e == ".." {
+			return ""
+		}
+	}
+	return p
+}
+
+// CleanComposeFiles returns the comma separated list of absolute paths fs
+// (Docker joins the config files of a project with commas), or "" if it is
+// longer than MaxComposeFilesBytes or any element fails CleanComposePath.
+func CleanComposeFiles(fs string) string {
+	if fs == "" || len(fs) > MaxComposeFilesBytes {
+		return ""
+	}
+	for _, p := range strings.Split(fs, ",") {
+		if CleanComposePath(p) == "" {
+			return ""
+		}
+	}
+	return fs
+}
+
+// OutOfDistro is an installed package whose installed version does not come from
+// a Debian/Ubuntu archive (third-party repository, or only in dpkg's status
+// file: Origin "dpkg-status"). Trivy does not cover it.
+type OutOfDistro struct {
+	Name, Version, Origin string
+}
+
+// Origins is the parsed patchsight.dpkg.origin item. Known is false when the
+// host has no Debian/Ubuntu archive configured (or apt's lists are missing):
+// then the origin of the packages cannot be judged and Packages is empty.
+type Origins struct {
+	Known    bool
+	Packages []OutOfDistro
+	Rejected int
+}
+
+// MaxPathRows bounds the unmanaged-files and unmanaged-procs items (the agent
+// scripts emit at most 200).
+const MaxPathRows = 1000
+
+// ParseDpkgOrigin parses the patchsight.dpkg.origin item: the header, a
+// "@distro\tknown|unknown" line, then one row per out-of-distro package.
+func ParseDpkgOrigin(s string) (Origins, error) {
+	var o Origins
+	s, err := decode(s)
+	if err != nil {
+		return o, err
+	}
+	parts := strings.SplitN(strings.TrimSuffix(s, "\n"), "\n", 3)
+	if parts[0] != "#pw-v1 dpkg-origin" || len(parts) < 2 {
+		return o, ErrBadHeader
+	}
+	switch parts[1] {
+	case "@distro\tknown":
+		o.Known = true
+	case "@distro\tunknown":
+	default:
+		return o, ErrBadHeader
+	}
+	body := parts[0]
+	if len(parts) == 3 {
+		body += "\n" + parts[2]
+	}
+	r, err := parse(body, "dpkg-origin", 3, func(f []string) (OutOfDistro, bool) {
+		ok := match(reName, f[0]) && match(reVersion, f[1]) && match(reOrigin, f[2])
+		return OutOfDistro{f[0], f[1], f[2]}, ok
+	})
+	if err != nil {
+		return o, err
+	}
+	o.Rejected = r.Rejected
+	if o.Known {
+		o.Packages = r.Items
+	} else {
+		o.Rejected += len(r.Items) // rows are not allowed without a known distro
+	}
+	return o, nil
+}
+
+// ParseUnmanagedFiles parses the patchsight.unmanaged.files item: one
+// absolute path per line, software outside dpkg under /opt and /usr/local.
+func ParseUnmanagedFiles(s string) (Result[string], error) { return parsePaths(s, "unmanaged-files") }
+
+// ParseUnmanagedProcs parses the patchsight.unmanaged.procs item: one
+// absolute path per line, executables (or interpreter scripts) of running
+// processes that no dpkg package owns.
+func ParseUnmanagedProcs(s string) (Result[string], error) { return parsePaths(s, "unmanaged-procs") }
+
+func parsePaths(s, kind string) (Result[string], error) {
+	cut := false
+	r, err := parseWire(s, kind, 1, func(f []string) (string, bool) {
+		if f[0] == "@truncated" {
+			cut = true
+			return "", false
+		}
+		return f[0], match(rePath, f[0])
+	})
+	if err == nil && len(r.Items)+r.Rejected > MaxPathRows {
+		return Result[string]{}, ErrTooManyRows
+	}
+	if cut {
+		r.Rejected-- // the marker line is no rejected row
+		r.Truncated = true
+	}
+	return r, err
+}
+
+// ParseReboot parses the reboot flag: exactly "0" or "1" (whitespace trimmed).
+func ParseReboot(s string) (bool, error) {
+	s, err := decode(s)
+	if err != nil {
+		return false, err
+	}
+	if len(s) > 16 {
+		return false, fmt.Errorf("inventory: reboot value too long")
+	}
+	switch strings.TrimSpace(s) {
+	case "0":
+		return false, nil
+	case "1":
+		return true, nil
+	}
+	return false, fmt.Errorf("inventory: reboot value must be 0 or 1")
+}
+
+// VirtNone is the container value of a host that is not in a container.
+const VirtNone = "none"
+
+// ContainerTypes are the container types the agent item patchsight.virt.container
+// may report (systemd-detect-virt -c names). Any other value is rejected, so a
+// garbled or hostile value can never mark a host as a container.
+var ContainerTypes = []string{"lxc", "lxc-libvirt", "systemd-nspawn", "docker", "podman", "openvz", "wsl", "rkt", "proot", "pouch", "container-other"}
+
+// ParseVirtContainer parses the container type of the host: one of
+// ContainerTypes, or "none" (not a container). The value is trimmed and must be
+// lower case already; anything else is an error (= unknown, never a container).
+func ParseVirtContainer(s string) (string, error) {
+	s, err := decode(s)
+	if err != nil {
+		return "", err
+	}
+	if len(s) > 64 {
+		return "", fmt.Errorf("inventory: container value too long")
+	}
+	v := strings.TrimSpace(s)
+	if v == VirtNone || slices.Contains(ContainerTypes, v) {
+		return v, nil
+	}
+	return "", fmt.Errorf("inventory: container value is not a known container type")
+}
+
+// MachineTypes are the virtual machine types the agent item patchsight.virt.machine
+// may report (systemd-detect-virt -v names). Any other value is rejected, so a
+// garbled or hostile value can never label a host as a VM.
+var MachineTypes = []string{"kvm", "qemu", "vmware", "microsoft", "oracle", "xen", "bochs", "uml", "parallels", "bhyve", "qnx", "acrn", "powervm", "apple", "sre", "google", "amazon", "zvm", "vm-other"}
+
+// ParseVirtMachine parses the machine type of the host: one of MachineTypes
+// (a virtual machine), or "none" (physical hardware). The value is trimmed and
+// must be lower case already; anything else is an error (= unknown, never a guess).
+func ParseVirtMachine(s string) (string, error) {
+	s, err := decode(s)
+	if err != nil {
+		return "", err
+	}
+	if len(s) > 64 {
+		return "", fmt.Errorf("inventory: machine value too long")
+	}
+	v := strings.TrimSpace(s)
+	if v == VirtNone || slices.Contains(MachineTypes, v) {
+		return v, nil
+	}
+	return "", fmt.Errorf("inventory: machine value is not a known machine type")
+}
+
+func match(re *regexp.Regexp, s string) bool {
+	return len(s) <= MaxFieldBytes && re.MatchString(s)
+}
+
+// parseWire decodes the wire value (decode) and parses it.
+func parseWire[T any](wire, kind string, nfields int, row func([]string) (T, bool)) (Result[T], error) {
+	s, err := decode(wire)
+	if err != nil {
+		return Result[T]{}, err
+	}
+	return parse(s, kind, nfields, row)
+}
+
+// parse checks the header, splits lines and fields, and hands each field
+// slice to row. Lines with the wrong field count or a failing row are counted
+// as rejected.
+//
+// For apt-upgradable a line may have one field less (empty last field); row
+// pads it.
+func parse[T any](s, kind string, nfields int, row func([]string) (T, bool)) (Result[T], error) {
+	var res Result[T]
+	s = strings.TrimSuffix(s, "\n")
+	lines := strings.Split(s, "\n")
+	if lines[0] != "#pw-v1 "+kind {
+		return res, ErrBadHeader
+	}
+	lines = lines[1:]
+	if len(lines) > MaxLines {
+		return res, ErrTooManyRows
+	}
+	for _, line := range lines {
+		f := strings.Split(line, "\t")
+		if len(f) != nfields && !(kind == "apt-upgradable" && len(f) == nfields-1) && !(kind == "docker" && len(f) >= 5 && len(f) < nfields) {
+			res.Rejected++
+			continue
+		}
+		item, ok := row(f)
+		if !ok {
+			res.Rejected++
+			continue
+		}
+		res.Items = append(res.Items, item)
+	}
+	return res, nil
+}
+
+// MaxOSBytes limits the system.sw.os.get value.
+const MaxOSBytes = 64 << 10
+
+var (
+	rePretty = regexp.MustCompile(`^[A-Za-z0-9 ._/()+-]{1,128}$`)
+	reDebian = regexp.MustCompile(`^Debian GNU/Linux ([0-9]{1,2})(?: |$)`)
+	reUbuntu = regexp.MustCompile(`^Ubuntu ([0-9]{2}\.[0-9]{2})(?:\.[0-9]+)?(?: |$)`)
+)
+
+// OS identifies the distribution of a host. ID and Version are what Trivy
+// needs ("debian" + major, "ubuntu" + "YY.MM"); both are empty for a
+// distribution PatchSight cannot match (Pretty is still set).
+type OS struct {
+	ID, Version, Pretty string
+}
+
+// Supported reports whether CVE matching is possible for this OS.
+func (o OS) Supported() bool { return o.ID != "" }
+
+// ParseOS parses the system.sw.os.get item: a JSON object of which only
+// os_type and product_name are used. Unknown fields are ignored (Zabbix adds
+// kernel details), everything used is validated.
+func ParseOS(s string) (OS, error) {
+	var o OS
+	s, err := decode(s)
+	if err != nil {
+		return o, err
+	}
+	if len(s) > MaxOSBytes {
+		return o, ErrTooLarge
+	}
+	var v struct {
+		OSType      string `json:"os_type"`
+		ProductName string `json:"product_name"`
+	}
+	dec := json.NewDecoder(strings.NewReader(s))
+	if err := dec.Decode(&v); err != nil {
+		return o, fmt.Errorf("inventory: os json: %w", err)
+	}
+	if dec.More() {
+		return o, errors.New("inventory: os json: trailing data")
+	}
+	if v.OSType != "linux" {
+		return o, errors.New("inventory: os_type is not linux")
+	}
+	if !rePretty.MatchString(v.ProductName) {
+		return o, errors.New("inventory: os product_name missing or has invalid characters")
+	}
+	o.Pretty = v.ProductName
+	if m := reDebian.FindStringSubmatch(v.ProductName); m != nil {
+		o.ID, o.Version = "debian", m[1]
+	} else if m := reUbuntu.FindStringSubmatch(v.ProductName); m != nil {
+		o.ID, o.Version = "ubuntu", m[1]
+	}
+	return o, nil
+}

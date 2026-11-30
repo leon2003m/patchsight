@@ -1,0 +1,29 @@
+# Default gitleaks ruleset plus path exclusions for gitignored local secrets and vendored code.
+title = "patchsight"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "gitignored local-only paths and vendored code"
+paths = [
+  '''(^|/)vendor/''',
+  '''(^|/)lab/\.secrets/''',
+  '''(^|/)lab/auth/\.secrets/''',
+]
+
+# Reviewed false positives of generic-api-key (the entropy match is an image name or a variable
+# reference, not a credential). Scoped to one rule, three files AND the exact line shape.
+[[allowlists]]
+description = "generic-api-key false positives: oauth2-proxy image name, key[\"id\"] reference"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''(^|/)lab/auth/(README\.md|compose\.yaml)$''',
+  '''(^|/)lab/scripts/probe-integrations\.py$''',
+]
+regexTarget = "line"
+regexes = [
+  '''quay\.io/oauth2-proxy/oauth2-proxy:v[0-9.]+-alpine''',
+  '''"auth_secret_id": key\["id"\]''',
+]

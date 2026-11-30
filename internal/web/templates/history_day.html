@@ -1,0 +1,41 @@
+{{define "content"}}{{with .HistDay}}
+{{template "histnav" "day"}}
+<form method="get" action="/history/day" class="filter">
+<label>Date (UTC) <input type="text" inputmode="numeric" pattern="\d{4}-\d{2}-\d{2}" placeholder="yyyy-mm-dd" maxlength="10" size="10" title="Date as yyyy-mm-dd, for example 2026-11-23" name="date" value="{{.DateStr}}"></label>
+<button type="submit">Show</button>
+</form>
+{{if .Host}}
+<h2>{{.Host}} on {{.DateStr}}</h2>
+<p>{{if .HostUnknown}}{{.LivesTotal}} finding(s) are known to have been open{{else}}{{.LivesTotal}} finding(s) were open{{end}} on {{.Host}} (<a href="{{.HostURL}}">history of the host</a>) at the end of {{.DateStr}} (UTC). Each row is one CVE for one package, with when it was opened and closed and for how long it was open. <a href="/history/day?date={{.DateStr}}">All hosts on that day</a></p>
+{{if .HostUnknown}}<p class="warn"><strong>The state of this host on that day is unknown</strong> ({{.HostUnknown}}). The list can be incomplete. An empty list does not mean that the host was clean.</p>{{end}}
+{{template "daylives" .}}
+{{else}}
+<p>Open findings per host as they stood on a day, from the daily snapshot. The date means the end of that day in UTC. A host that was not covered on that day (not inventoried, scan failing, not scanned yet) is shown as <strong>unknown</strong>, never as clean. For one CVE use the <a href="/history/cve">CVE timeline</a>.</p>
+{{if .DateNote}}<p class="warn">{{.DateNote}}</p>{{end}}
+{{if .BackfilledFixes}}<p><small>{{.BackfilledFixes}} finding(s) were fixed on that day according to <span class="tag" title="Rebuilt later from past PatchSight fixes: the times are approximate. They are not part of the snapshot counts below.">backfilled</span> history (from earlier approved fixes, times approximate). They are not part of the snapshot counts below.</small></p>{{end}}
+{{if .NoHistory}}<div class="note warn"><strong>No history recorded for this date.</strong> Recording began later; nothing can be said about earlier dates, not even "clean".</div>
+{{else if not .HasSnapshot}}<div class="note warn"><strong>No daily snapshot on or before {{.AtLabel}}.</strong> The numbers of that day were not recorded (a missed day stays empty).</div>
+{{else}}
+{{if .Older}}<p class="warn">There is no snapshot of that exact day (a missed day, or an older week that keeps one day); the numbers are those of the latest earlier snapshot, {{.SnapshotLabel}}. Hosts that appeared after it are marked unknown.</p>{{else}}<p><small>Snapshot of {{.SnapshotLabel}}.</small></p>{{end}}
+<p>{{.NHosts}} host(s), {{.NFinding}} open finding(s) on hosts, {{.NUnknown}} host(s) unknown.</p>
+{{if .Rows}}{{template "pagesize" .List}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .List}}</tr>
+{{range .Rows}}<tr><td><a href="{{.DayURL}}" title="Findings of this host on that day">{{.Host}}</a></td><td>{{.State}}{{if .Note}} <small>({{.Note}})</small>{{end}}</td>{{range .Tier}}<td class="num">{{.}}</td>{{end}}{{range .Sev}}<td class="num">{{.}}</td>{{end}}<td class="num">{{.Total}}</td><td class="num">{{.Ctr}}</td></tr>
+{{end}}</table></div>{{template "pager" .List}}
+{{else}}<p>No host was known on that day.</p>{{end}}
+{{end}}
+{{if .CVEsV}}<h2 id="cves">CVEs open on {{.DateStr}} ({{.CVETotal}})</h2>
+<p><small>From the finding lives: open at the end of that day on the hosts you can see. Click a CVE to see on which hosts it was open and for how long.</small></p>
+{{if .CVEs}}{{template "pagesize" .CVEsV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .CVEsV}}</tr>
+{{range .CVEs}}<tr><td><a href="{{.CVEURL}}">{{.CVE}}</a></td><td>{{.Sev}}</td><td class="num">{{.Hosts}}</td><td class="num">{{.Packages}}</td><td>{{.First}}</td></tr>
+{{end}}</table></div>{{template "pager" .CVEsV}}
+{{else}}<p>No CVE was open on that day.</p>{{end}}{{end}}
+{{end}}
+{{end}}{{end}}
+{{define "daylives"}}{{if .Lives}}{{template "pagesize" .LivesV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .LivesV}}</tr>
+{{range .Lives}}<tr><td><a href="{{.CVEURL}}">{{.CVE}}</a></td><td>{{.Sev}}</td><td><a href="{{.PkgURL}}">{{.Pkg}}</a></td><td>{{.Installed}}</td><td>{{.Opened}}</td><td>{{if .Open}}still open{{else}}{{.Closed}}<br><small>{{.Reason}}</small>{{end}}{{if .Backfilled}} <small class="tag" title="Rebuilt later from a past PatchSight fix: the times are approximate.">(backfilled)</small>{{end}}</td><td>{{.Duration}}</td></tr>
+{{end}}</table></div>{{template "pager" .LivesV}}
+{{else if .HostUnknown}}<p>No finding is recorded for this host at the end of that day. This is not a clean state: see the note above.</p>
+{{else}}<p>No finding was open on this host at the end of that day.</p>{{end}}{{end}}

@@ -1,0 +1,31 @@
+{{define "content"}}
+<p>Every container on the hosts you can see, grouped by image. Search by container name, image reference or compose project. An image that was not scanned is <strong>not clean</strong>: its state says why.</p>
+<form method="get" action="/containers" class="filter">
+<label>Search <input name="q" value="{{.PkgQuery}}" maxlength="100" size="30" placeholder="nginx"></label>
+{{range .List.Sticky}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+<button type="submit">Search</button>
+</form>
+{{if .Ctrs.NoDockerHosts}}<div class="note warn"><strong>{{.Ctrs.NoDockerHosts}} host(s) have no current container list and no earlier one, so no containers are shown for them</strong>: their container item is missing, outdated or cut off. Containers missing here may still be running on those hosts.</div>{{end}}
+{{if .Ctrs.StaleHosts}}<div class="note warn"><strong>{{.Ctrs.StaleHosts}} host(s) have not reported a container list recently</strong>: their last known containers are shown below and marked "last known". They may have changed since. A list that is not reported is not "no containers" and not "fixed".</div>{{end}}
+{{if .Ctrs.Truncated}}<div class="note warn">More containers match than PatchSight reads: this result is incomplete. Narrow the search.</div>{{end}}
+<p>{{.Ctrs.Total}} image(s){{if .PkgQuery}} matching the search{{end}} on {{.Ctrs.Hosts}} host(s){{if gt .List.Pages 1}}, page {{.List.Page}} of {{.List.Pages}}{{end}}.</p>
+{{if .Ctrs.Images}}{{template "pagesize" .List}}
+<div class="card tw"><table class="compact ctrtable" data-serversort>
+<tr>{{template "sorthead" .List}}</tr>
+{{range .Ctrs.Images}}{{$img := .}}{{range $i, $r := .Refs}}{{template "ctrref" (ctrrow $img $i $r)}}{{end}}{{end}}
+</table></div>
+{{range .Ctrs.Images}}{{if .MoreRefs}}<p><small>{{shortdigest .Repo}}: and {{.MoreRefs}} more image reference(s) not listed</small></p>{{end}}{{end}}
+{{else}}<p>No containers found.</p>{{end}}
+{{template "pager" .List}}
+{{end}}
+
+{{define "ctrref"}}{{$g := .Image}}{{with .Ref}}<tr{{if .Uses}} class="expandable" data-expand{{end}}>
+<td class="ref"><span title="{{.Ref}}">{{wbr (shortdigest .Ref)}}</span>{{if and $.First (gt $g.Digests 1)}} <span class="warn" title="Running in several builds">{{$g.Digests}} digests</span>{{end}}</td>
+<td>{{if .Digest}}<code title="{{.Digest}}">{{shortdigest .Digest}}</code>{{else}}<span class="unk">unknown</span>{{end}}</td>
+<td class="num">{{if and .Uses (eq .Hosts 1)}}<a href="/hosts/{{(index .Uses 0).Host}}">{{.Hosts}}</a>{{else if .Uses}}<button type="button" class="rowtoggle" data-toggle aria-expanded="false" title="Show where it runs">{{.Hosts}}</button>{{else}}{{.Hosts}}{{end}}</td>
+<td class="num">{{if .Uses}}<button type="button" class="rowtoggle" data-toggle aria-expanded="false" title="Show where it runs">{{.Containers}}</button>{{else}}{{.Containers}}{{end}}{{if .StaleContainers}}<br><small class="warn">{{.StaleContainers}} last known</small>{{end}}</td>
+<td>{{if eq .Scan "scanned"}}scanned{{else if eq .Scan "missing"}}<span class="warn" title="{{.Reason}}"><strong>not in registry</strong></span><br><small>Image no longer in the registry: redeploy the container on a current image</small>{{else}}<span class="warn" title="{{.Reason}}">{{if eq .Scan "limited"}}scanned, not fully covered{{else}}not scanned ({{.Scan}}){{end}}</span>{{end}}</td>
+<td>{{if or (eq .Scan "scanned") (eq .Scan "limited")}}<span class="vc"><span class="vt">{{.Total}}</span> {{template "sevchips" .Severities}}</span>{{if .Assessed}} <small title="assessed not affected on every host running it (not counted)">+{{.Assessed}} assessed</small>{{end}}{{else if eq .Scan "missing"}}<span class="unk">unknown (not in registry)</span>{{else}}<span class="unk">unknown</span>{{end}}</td>
+</tr>
+{{if .Uses}}<tr class="usesrow" hidden><td colspan="6"><ul class="uses">{{range .Uses}}<li>{{.Name}} on <a href="/hosts/{{.Host}}">{{.Host}}</a> <small>{{.State}}{{if .Compose}}, {{.Compose}}{{end}}</small>{{if .StaleSince}} <small class="warn">last known, list not reported since {{ts .StaleSince}}</small>{{end}}</li>{{end}}{{if gt .Containers (len .Uses)}}<li>and {{sub .Containers (len .Uses)}} more</li>{{end}}</ul></td></tr>{{end}}
+{{end}}{{end}}

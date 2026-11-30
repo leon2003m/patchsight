@@ -1,0 +1,6 @@
+# Demo stack for the PatchSight lab. The tag comes from .env (DEMO_VERSION),
+# exactly like the production stacks in /opt/docker/<stack>.
+services:
+  demo:
+    image: registry:5000/demo:${DEMO_VERSION:?set DEMO_VERSION in .env}
+    restart: unless-stopped

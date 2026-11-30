@@ -1,0 +1,83 @@
+# Release: on a tag vX.Y.Z, run `make check`, build the image with SBOM and provenance, push it to ghcr.io
+# as X.Y.Z and latest, and create the GitHub release from the annotated tag message. linux/amd64 only. Only shell steps: no third-party actions, no Node.js.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraHeader=$auth" clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" src
+          git -C src -c "http.extraHeader=$auth" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C src checkout --quiet "$GITHUB_SHA"
+
+      - name: make check
+        run: |
+          set -eu
+          goversion="$(awk '/^go [0-9]/ {print $2; exit}' src/go.mod)"
+          echo "Go version from go.mod: $goversion"
+          docker run --rm -v "$PWD/src:/src" -w /src \
+            -e GOFLAGS=-mod=vendor -e CGO_ENABLED=0 \
+            "golang:${goversion}" \
+            sh -c 'git config --global --add safe.directory /src && make sec-tools && make check'
+
+  image:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraHeader=$auth" clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" src
+          git -C src -c "http.extraHeader=$auth" fetch --quiet --depth=1 origin "+$GITHUB_REF:$GITHUB_REF"
+          git -C src checkout --quiet "$GITHUB_SHA"
+
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push
+        run: |
+          set -eu
+          tag="$GITHUB_REF_NAME"
+          case "$tag" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "tag $tag is not of the form vX.Y.Z" >&2; exit 1 ;;
+          esac
+          owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/$owner/patchsight"
+          # SBOM and provenance attestations need the docker-container driver.
+          docker buildx create --use --driver docker-container --name release >/dev/null
+          docker buildx build --platform linux/amd64 --sbom=true --provenance=mode=max \
+            --build-arg "VERSION=${tag#v}" \
+            -f src/Dockerfile -t "$image:${tag#v}" -t "$image:latest" --push src
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cd src
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --notes-from-tag \
+            --title "PatchSight $GITHUB_REF_NAME"

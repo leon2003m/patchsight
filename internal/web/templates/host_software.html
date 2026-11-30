@@ -1,0 +1,52 @@
+{{define "content"}}
+{{template "hosthead" .}}
+{{template "dbwarn" $}}
+{{template "hostnotes" .}}
+{{$hp := .HostPage}}{{$b := $hp.Base}}
+<details class="card fold" id="not-covered"><summary>What is not covered by the CVE scan</summary>
+<div class="cb"><p>The CVE scan (Trivy) knows Debian and Ubuntu packages, Python, npm and composer packages that are published in a registry, and container images. It does <strong>not check</strong> packages from other repositories that Debian does not track, files outside dpkg, running programs outside dpkg, or PHP applications themselves (an application such as GLPI has no advisories in the database; its bundled libraries are checked). &ldquo;Not scanned&rdquo; means unchecked, never clean. &ldquo;Unknown&rdquo; means the host did not deliver that information, not that nothing was found.
+Language packages are found from package metadata (never executed), also in user and virtualenv directories under /home, /root, /opt, /srv, and PHP (composer) applications with their bundled libraries under /var/www, /srv, /opt, /usr/local, /usr/share, /home. There is no automatic fix for them: findings need a manual update.</p>
+{{if eq .Host.Lang.State "ok"}}<p>Language inventory: ok, generated {{.Host.Lang.At}}{{if .LangAge}} ({{.LangAge}}){{end}}.{{if .Host.Lang.Truncated}} <span class="warn">The host cut its list at the limit: not every package is shown.</span>{{end}}</p>{{end}}</div></details>
+{{if $hp.NotDelivery}}<div class="note warn"><strong>Not delivered by the host (unknown, not &ldquo;none&rdquo;):</strong> {{range $i, $x := $hp.NotDelivery}}{{if $i}}; {{end}}{{$x}}{{end}}. The inventory below leaves these out. {{if ne .Host.Lang.State "ok"}}For the language packages, is <code>pw-lang-scan.timer</code> enabled?{{end}}</div>{{end}}
+{{if not $hp.AptUsable}}<div class="note warn"><strong>Update data not reported by the host.</strong> The <code>patchsight.apt.upgradable</code> item of this host is missing, stale or incomplete, so the column &ldquo;Update available&rdquo; is empty. That does not mean there is nothing to update.</div>{{end}}
+<div class="card"><div class="ch"><h2>Software inventory</h2><span class="cnt">{{.HostTabs.Software}} items on this host</span></div>
+<div class="cb"><ul class="secidx fchips" aria-label="Filter by origin">{{range $hp.Origins}}<li><a href="{{.URL}}"{{if .On}} class="on" aria-current="true"{{end}}>{{.Label}} <b>{{.N}}</b></a></li>{{end}}</ul></div>
+<form method="get" action="{{$b}}/software" class="filter inline vfilter bt"><label class="w2">Search <input type="search" name="q" value="{{$hp.Query}}" placeholder="name, version or path" maxlength="100"></label>
+{{range .List.Hidden}}{{if eq .Name "origin"}}<input type="hidden" name="origin" value="{{.Value}}">{{end}}{{end}}{{range .List.Sticky}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+<div class="factions"><button type="submit">Filter</button></div></form>
+{{if .List.Total}}<div class="pagebar">{{template "pagesize" .List}}{{template "pager" .List}}</div>
+<div class="tw"><table data-serversort class="dense"><tr>{{template "sorthead" .List}}</tr>
+{{range $hp.Software}}<tr><td class="lead full wr mono" data-label="Name"><strong>{{.Name}}</strong>{{if and .Arch (ne .Arch "amd64") (ne .Arch "all")}} <small>{{.Arch}}</small>{{end}}{{if gt .Binaries 1}}<br><small class="mut" title="All binary packages of one kernel build share the same CVEs. They are one row here, like the kernel build on the overview.">kernel build {{.BuildLabel}}, {{.Binaries}} packages</small>{{end}}</td>
+<td class="ver wr" data-label="Version">{{if .Version}}{{.Version}}{{else}}<span class="mut">&mdash;</span>{{end}}</td>
+<td class="wr" data-label="Origin"><span class="src">{{.Origin}}</span></td>
+<td class="ver wr" data-label="Update available">{{if .Update}}{{.Update}}{{else if and .HasUpdateColumn (not $hp.AptUsable)}}<span class="warn" title="The host did not deliver current apt data: an empty cell is not &ldquo;no update&rdquo;">not reported by the host</span>{{else}}<span class="mut">&mdash;</span>{{end}}</td>
+<td data-label="Open CVEs">{{if not .Scanned}}<span class="chip chip-unk" title="The CVE scan does not cover this item: unchecked, not clean">not scanned</span>{{else if and .Open .Build $.HostContainer}}<a class="chip chip-info" href="{{$b}}/vulns#host-kernel" title="This host is a system container: the kernel CVEs are listed apart, in the block In the host kernel on the Vulnerabilities tab. They are not in the numbers of this host."><b>{{.Open}}</b> in the host kernel</a>{{else if .Open}}<a class="chip {{if eq .Worst 0}}chip-crit{{else if eq .Worst 1}}chip-high{{else if eq .Worst 2}}chip-med{{else if eq .Worst 3}}chip-low{{else}}chip-unk{{end}}" href="{{$b}}/vulns?package={{.Name | urlquery}}&amp;source={{.FindSource}}"><b>{{.Open}}</b> open</a>{{else}}0{{end}}</td>
+<td class="wr full mono" data-label="Path / location">{{if .Path}}{{.Path}}{{else}}<span class="mut">&mdash;</span>{{end}}</td></tr>
+{{end}}</table></div>
+<div class="pagebar end">{{template "pagesize" .List}}{{template "pager" .List}}</div>
+{{else}}<p class="cb">{{if or $hp.Query .List.Hidden}}No item matches the filters.{{else}}No software inventory yet.{{end}}</p>{{end}}
+</div>
+
+{{if $hp.Apps}}<details class="card fold" id="apps"{{if $hp.OpenApps}} open{{end}}><summary>PHP applications and their advisory coverage ({{len $hp.Apps}})</summary>
+<div class="cb"><p>An application stops counting as not covered only if its GitHub repository is mapped (in the config, or confirmed by an admin on this page), the version is known,
+that repository's published security advisories were read successfully and recently, and no advisory needs review. Otherwise PatchSight has no confirmed advisory source for it,
+so findings may be incomplete and an empty result does not mean the application is clean. Any findings are listed on the <a href="{{$b}}/vulns?source=php">Vulnerabilities</a> tab.
+{{if $.RepoDetectOn}}<br><strong>A suggested repository counts only after an admin confirmed it.</strong> A suggestion is shown only if the repository exists and its composer.json carries exactly the detected name (that proves only that it claims the name; only a repository named by Packagist is marked verified); until confirmed, the application stays not covered.{{end}}
+{{if $.UpdateCheckOn}}<br><strong>Update notices are not security findings.</strong> They only say that the repository published a newer release; they are kept apart from the findings and from the coverage above.{{end}}</p></div>
+<div class="tw"><table><tr><th>Application</th><th>Version</th><th>Path</th><th>Advisory coverage</th><th>Update</th></tr>
+{{range $hp.Apps}}{{$upd := appupdate .}}<tr><td>{{.Name}}</td><td>{{if eq .Version "unknown"}}unknown <span class="warn">(branch or placeholder version, so no CVEs can be matched)</span>{{else}}{{.Version}}{{end}}</td><td><code>{{.Path}}</code></td>
+<td>{{if .Covered}}covered by the repository's advisories ({{len .Findings}} finding(s))<br><small>Only as good as the repository's own published advisories: a project without any shows "covered, no findings".</small>{{else}}<span class="warn">not covered</span>: {{range $i, $r := .Reasons}}{{if $i}}; {{end}}{{$r}}{{end}}{{end}}
+{{if .MappingSource}}<br><small>Repository: {{if ghrepo .Repo}}<a href="https://github.com/{{.Repo}}" rel="noreferrer noopener">{{.Repo}}</a>{{else}}{{.Repo}}{{end}} ({{if eq .MappingSource "config"}}from the config{{else}}confirmed by an admin{{end}}).</small>
+{{if and $.RepoAdmin (eq .MappingSource "confirmed")}}<form method="post" action="/hosts/{{$.Host.Name}}/apps/repo"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="action" value="unconfirm"><input type="hidden" name="app" value="{{.Name}}"><button type="submit">Remove this mapping</button></form>{{end}}{{end}}
+{{range .Suggestions}}<div class="suggestion"><strong>Suggested repository (not confirmed, does not count yet):</strong> {{if ghrepo .Repo}}<a href="https://github.com/{{.Repo}}" rel="noreferrer noopener">{{.Repo}}</a>{{else}}{{.Repo}}{{end}}<br>
+<small>Found by: {{suggestsource .Source}}. {{if eq .Source "packagist"}}Verified: Packagist names this repository as the source, and its composer.json ({{.Ref}}) is named exactly <code>{{.Name}}</code>.{{else}}<span class="warn">Claims the name, not verified:</span> the repository exists and its own composer.json ({{.Ref}}) says <code>{{.Name}}</code>, but anyone can write that. Check that it is the project's real repository before confirming.{{end}}
+{{if eq .TagState "found"}}A tag for version {{.Version}} exists.{{else if eq .TagState "missing"}}<span class="warn">Version tag not found</span> (installed {{.Version}}).{{else}}The installed version is unknown, so no tag was checked.{{end}}
+{{if .Archived}}<span class="warn">The repository is archived.</span>{{end}}</small>
+{{if $.RepoAdmin}}<form method="post" action="/hosts/{{$.Host.Name}}/apps/repo"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="app" value="{{.Name}}"><input type="hidden" name="repo" value="{{.Repo}}"><button type="submit" name="action" value="confirm">Confirm repo</button> <button type="submit" name="action" value="reject">Reject</button></form>{{end}}</div>{{end}}</td>
+<td>{{if $upd.Show}}{{if $upd.Available}}<strong>Update available: {{if $upd.URL}}<a href="{{$upd.URL}}" rel="noreferrer noopener">{{$upd.Latest}}</a>{{else}}{{$upd.Latest}}{{end}} (installed {{.Version}})</strong>{{else if $upd.VersionUnknown}}latest: {{$upd.Latest}}{{else}}up to date (latest {{$upd.Latest}}){{end}}<br><small>update notice, not a security finding</small>{{end}}</td></tr>
+{{if .Review}}<tr><td colspan="5"><strong>Needs review</strong> (not decided, not counted as findings):<ul>
+{{range .Review}}<li>{{if .GHSA}}{{if ghurl .URL}}<a href="{{.URL}}" rel="noreferrer noopener">{{.GHSA}}</a>{{else}}{{.GHSA}}{{end}}: {{.Title}}{{else}}installed version{{end}} ({{.Reason}})</li>{{end}}
+</ul></td></tr>{{end}}
+{{end}}
+</table></div></details>{{end}}
+{{end}}

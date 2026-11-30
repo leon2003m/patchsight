@@ -1,0 +1,318 @@
+package web
+
+import (
+	"context"
+	"time"
+
+	"patchsight/internal/inventory"
+	"patchsight/internal/store"
+)
+
+// splitStore sends every read to the query_only read pool (several connections,
+// never blocked by the writer) and every write to the embedded writer store.
+// Methods not overridden here are writes and stay on the writer.
+type splitStore struct {
+	webStore // writer
+	r        webStore
+}
+
+func (s splitStore) RefreshState(ctx context.Context) (store.RefreshState, error) {
+	return s.r.RefreshState(ctx)
+}
+
+func (s splitStore) ListHostsScoped(ctx context.Context, sc store.Scope) ([]store.HostSummary, error) {
+	return s.r.ListHostsScoped(ctx, sc)
+}
+
+func (s splitStore) OverviewScoped(ctx context.Context, sc store.Scope) (store.Overview, error) {
+	return s.r.OverviewScoped(ctx, sc)
+}
+
+func (s splitStore) ListHostNamesScoped(ctx context.Context, sc store.Scope) ([]store.HostSummary, error) {
+	return s.r.ListHostNamesScoped(ctx, sc)
+}
+
+func (s splitStore) HostsPageScoped(ctx context.Context, sc store.Scope) (store.HostsPage, error) {
+	return s.r.HostsPageScoped(ctx, sc)
+}
+
+func (s splitStore) ListAssetsScoped(ctx context.Context, sc store.Scope) ([]store.AssetRow, error) {
+	return s.r.ListAssetsScoped(ctx, sc)
+}
+
+func (s splitStore) ListAssetFindingsScoped(ctx context.Context, sc store.Scope) ([]store.AssetFinding, error) {
+	return s.r.ListAssetFindingsScoped(ctx, sc)
+}
+
+func (s splitStore) AssetFeedStates(ctx context.Context, sc store.Scope) (map[string]store.FeedState, error) {
+	return s.r.AssetFeedStates(ctx, sc)
+}
+
+func (s splitStore) GetAssetScoped(ctx context.Context, sc store.Scope, id string) (store.AssetRow, bool, error) {
+	return s.r.GetAssetScoped(ctx, sc, id)
+}
+
+func (s splitStore) LatestAssetReviewsScoped(ctx context.Context, sc store.Scope) ([]store.AssetReview, error) {
+	return s.r.LatestAssetReviewsScoped(ctx, sc)
+}
+
+func (s splitStore) AssetReviewHistoryScoped(ctx context.Context, sc store.Scope, assetID string, limit int) ([]store.AssetReview, error) {
+	return s.r.AssetReviewHistoryScoped(ctx, sc, assetID, limit)
+}
+
+func (s splitStore) GetHostScoped(ctx context.Context, sc store.Scope, name string) (store.HostDetail, bool, error) {
+	return s.r.GetHostScoped(ctx, sc, name)
+}
+
+func (s splitStore) HostExistsScoped(ctx context.Context, sc store.Scope, name string) (bool, error) {
+	return s.r.HostExistsScoped(ctx, sc, name)
+}
+
+func (s splitStore) HostTenantScoped(ctx context.Context, sc store.Scope, host string) (string, bool, error) {
+	return s.r.HostTenantScoped(ctx, sc, host)
+}
+
+func (s splitStore) HostKernelBuildsScoped(ctx context.Context, sc store.Scope, host string) ([]store.KernelBuild, error) {
+	return s.r.HostKernelBuildsScoped(ctx, sc, host)
+}
+
+func (s splitStore) HostPackagesScoped(ctx context.Context, sc store.Scope, host string) ([]inventory.Package, error) {
+	return s.r.HostPackagesScoped(ctx, sc, host)
+}
+
+func (s splitStore) PackageInventoryScoped(ctx context.Context, sc store.Scope, f store.PackageFilter) (store.PackageInventory, error) {
+	return s.r.PackageInventoryScoped(ctx, sc, f)
+}
+
+func (s splitStore) OpenGroupsByPackageScoped(ctx context.Context, sc store.Scope, query string, names []string) (map[string]int, error) {
+	return s.r.OpenGroupsByPackageScoped(ctx, sc, query, names)
+}
+
+func (s splitStore) ContainerInventoryScoped(ctx context.Context, sc store.Scope, f store.ContainerFilter) (store.ContainerInventory, error) {
+	return s.r.ContainerInventoryScoped(ctx, sc, f)
+}
+
+func (s splitStore) HostAptScoped(ctx context.Context, sc store.Scope, host string) (*store.HostApt, error) {
+	return s.r.HostAptScoped(ctx, sc, host)
+}
+
+func (s splitStore) InactiveKernelsScoped(ctx context.Context, sc store.Scope, host string) (map[[2]string]bool, error) {
+	return s.r.InactiveKernelsScoped(ctx, sc, host)
+}
+
+func (s splitStore) HostContainerScoped(ctx context.Context, sc store.Scope, host string) (string, error) {
+	return s.r.HostContainerScoped(ctx, sc, host)
+}
+
+func (s splitStore) ListCombinedScoped(ctx context.Context, sc store.Scope, f store.CombinedFilter, limit int) (store.CombinedList, error) {
+	return s.r.ListCombinedScoped(ctx, sc, f, limit)
+}
+
+func (s splitStore) ListCVEPage(ctx context.Context, sc store.Scope, f store.CombinedFilter, spec store.CVESpec) (store.CVEGroupList, error) {
+	return s.r.ListCVEPage(ctx, sc, f, spec)
+}
+
+func (s splitStore) ListFindingsPage(ctx context.Context, sc store.Scope, f store.CombinedFilter, offset, limit int) (store.CVEGroupList, store.CombinedList, error) {
+	return s.r.ListFindingsPage(ctx, sc, f, offset, limit)
+}
+
+func (s splitStore) ListFindingsScoped(ctx context.Context, sc store.Scope, host, severity string, limit int) ([]store.Finding, int, error) {
+	return s.r.ListFindingsScoped(ctx, sc, host, severity, limit)
+}
+
+func (s splitStore) ListApprovalsScoped(ctx context.Context, sc store.Scope, limit int) ([]store.Approval, error) {
+	return s.r.ListApprovalsScoped(ctx, sc, limit)
+}
+
+func (s splitStore) ListOpenProposalsScoped(ctx context.Context, sc store.Scope, limit int) ([]store.Proposal, error) {
+	return s.r.ListOpenProposalsScoped(ctx, sc, limit)
+}
+
+func (s splitStore) ListNonOpenProposalsPageScoped(ctx context.Context, sc store.Scope, limit, offset int) ([]store.Proposal, int, error) {
+	return s.r.ListNonOpenProposalsPageScoped(ctx, sc, limit, offset)
+}
+
+func (s splitStore) RankState(ctx context.Context) (store.RankState, error) {
+	return s.r.RankState(ctx)
+}
+
+func (s splitStore) OpenProposalHosts(ctx context.Context) ([]string, error) {
+	return s.r.OpenProposalHosts(ctx)
+}
+
+func (s splitStore) ProposalsToRank(ctx context.Context, all bool, afterID int64, limit int) ([]store.RankInput, error) {
+	return s.r.ProposalsToRank(ctx, all, afterID, limit)
+}
+
+func (s splitStore) RankedProposalsPageScoped(ctx context.Context, sc store.Scope, q store.RankQuery) ([]store.RankedProposal, int, error) {
+	return s.r.RankedProposalsPageScoped(ctx, sc, q)
+}
+
+func (s splitStore) RankedProposalScoped(ctx context.Context, sc store.Scope, id int64) (store.RankedProposal, bool, error) {
+	return s.r.RankedProposalScoped(ctx, sc, id)
+}
+
+func (s splitStore) ProposalsByIDScoped(ctx context.Context, sc store.Scope, ids []int64) (map[int64]store.Proposal, error) {
+	return s.r.ProposalsByIDScoped(ctx, sc, ids)
+}
+
+func (s splitStore) GetProposalScoped(ctx context.Context, sc store.Scope, id int64) (store.Proposal, []store.ProposalEvent, bool, error) {
+	return s.r.GetProposalScoped(ctx, sc, id)
+}
+
+func (s splitStore) ListFeedbackScoped(ctx context.Context, sc store.Scope, proposalID int64, limit, offset int) ([]store.Feedback, int, error) {
+	return s.r.ListFeedbackScoped(ctx, sc, proposalID, limit, offset)
+}
+
+func (s splitStore) AssessmentViewImageScoped(ctx context.Context, sc store.Scope, host, image, vuln string) (store.AssessmentView, bool, error) {
+	return s.r.AssessmentViewImageScoped(ctx, sc, host, image, vuln)
+}
+
+func (s splitStore) BulkViewScoped(ctx context.Context, sc store.Scope, vuln string) (store.BulkView, error) {
+	return s.r.BulkViewScoped(ctx, sc, vuln)
+}
+
+func (s splitStore) ListFindingsFilteredScoped(ctx context.Context, sc store.Scope, f store.FindingFilter, limit int) (store.FindingList, error) {
+	return s.r.ListFindingsFilteredScoped(ctx, sc, f, limit)
+}
+
+func (s splitStore) ListAssessedScoped(ctx context.Context, sc store.Scope, host string) ([]store.Finding, error) {
+	return s.r.ListAssessedScoped(ctx, sc, host)
+}
+
+func (s splitStore) HostFactsScoped(ctx context.Context, sc store.Scope, host string) ([]store.Fact, error) {
+	return s.r.HostFactsScoped(ctx, sc, host)
+}
+
+func (s splitStore) SuggestionsScoped(ctx context.Context, sc store.Scope, host string) (map[string]*store.Suggestion, error) {
+	return s.r.SuggestionsScoped(ctx, sc, host)
+}
+
+// HostApts and HostVirtContainers are optional interfaces that proprank
+// discovers by type assertion on the store (AptLister, ContainerLister); they
+// are reads and must be forwarded or the proposal pages lose their fix details.
+func (s splitStore) HostApts(ctx context.Context, hosts []string) (map[string]*store.HostApt, error) {
+	return s.r.(interface {
+		HostApts(context.Context, []string) (map[string]*store.HostApt, error)
+	}).HostApts(ctx, hosts)
+}
+
+func (s splitStore) HostVirtContainers(ctx context.Context, hosts []string) (map[string]string, error) {
+	return s.r.(interface {
+		HostVirtContainers(context.Context, []string) (map[string]string, error)
+	}).HostVirtContainers(ctx, hosts)
+}
+
+func (s splitStore) VerdictsOfScoped(ctx context.Context, sc store.Scope, fs []store.Finding) (map[store.VerdictKey]store.VendorVerdict, error) {
+	return s.r.VerdictsOfScoped(ctx, sc, fs)
+}
+
+func (s splitStore) HistoryAsOf(ctx context.Context, sc store.Scope, q store.HistAsOfQuery) (*store.HistAsOf, error) {
+	return s.r.HistoryAsOf(ctx, sc, q)
+}
+
+func (s splitStore) HistoryCVE(ctx context.Context, sc store.Scope, vuln string, mode store.HistMode) (*store.HistCVE, error) {
+	return s.r.HistoryCVE(ctx, sc, vuln, mode)
+}
+
+func (s splitStore) ProposalsOfCVEScoped(ctx context.Context, sc store.Scope, vuln string) (int, error) {
+	return s.r.ProposalsOfCVEScoped(ctx, sc, vuln)
+}
+
+func (s splitStore) HistoryCVEHostLives(ctx context.Context, sc store.Scope, vuln, sortKey string, desc bool, limit, offset int) ([]store.HistCVEHostRow, int, error) {
+	return s.r.HistoryCVEHostLives(ctx, sc, vuln, sortKey, desc, limit, offset)
+}
+
+func (s splitStore) HistoryCVEContainerLives(ctx context.Context, sc store.Scope, vuln string, mode store.HistMode, sortKey string, desc bool, limit, offset int) ([]store.HistCVEContainerRow, int, error) {
+	return s.r.HistoryCVEContainerLives(ctx, sc, vuln, mode, sortKey, desc, limit, offset)
+}
+
+func (s splitStore) HistoryDay(ctx context.Context, sc store.Scope, at time.Time) (*store.HistDay, error) {
+	return s.r.HistoryDay(ctx, sc, at)
+}
+
+func (s splitStore) HistoryWeek(ctx context.Context, sc store.Scope, weekStart int64) (*store.HistWeek, error) {
+	return s.r.HistoryWeek(ctx, sc, weekStart)
+}
+
+func (s splitStore) HistoryWeekPackages(ctx context.Context, sc store.Scope, weekStart int64, l store.HistList) (store.HistWeekPkgs, error) {
+	return s.r.HistoryWeekPackages(ctx, sc, weekStart, l)
+}
+
+func (s splitStore) HistoryTrends(ctx context.Context, sc store.Scope, from, to int64) (*store.HistTrends, error) {
+	return s.r.HistoryTrends(ctx, sc, from, to)
+}
+
+func (s splitStore) StaleContainerHosts(ctx context.Context) (int, string, error) {
+	return s.r.StaleContainerHosts(ctx)
+}
+
+func (s splitStore) CheckProblems() []store.CheckProblem { return s.r.CheckProblems() }
+
+func (s splitStore) HistoryRuleDays(ctx context.Context) ([]store.RuleDay, error) {
+	return s.r.HistoryRuleDays(ctx)
+}
+
+func (s splitStore) HistorySevSeries(ctx context.Context, sc store.Scope, host string, from, to int64) ([]store.HistSevDay, error) {
+	return s.r.HistorySevSeries(ctx, sc, host, from, to)
+}
+
+func (s splitStore) HistoryOpenCVEsOnDay(ctx context.Context, sc store.Scope, end int64, sortKey string, desc bool, limit, offset int) ([]store.HistOpenCVE, int, error) {
+	return s.r.HistoryOpenCVEsOnDay(ctx, sc, end, sortKey, desc, limit, offset)
+}
+
+func (s splitStore) HistoryHostOpenOnDay(ctx context.Context, sc store.Scope, host string, end, now int64, sortKey string, desc bool, limit, offset int) ([]store.HistLife, int, error) {
+	return s.r.HistoryHostOpenOnDay(ctx, sc, host, end, now, sortKey, desc, limit, offset)
+}
+
+func (s splitStore) HistoryPackageLives(ctx context.Context, sc store.Scope, pkg string, now int64, sortKey string, desc bool, limit, offset int) ([]store.HistLife, int, error) {
+	return s.r.HistoryPackageLives(ctx, sc, pkg, now, sortKey, desc, limit, offset)
+}
+
+func (s splitStore) HistoryHostCoverage(ctx context.Context, sc store.Scope, host string, end int64) (store.HistState, string, error) {
+	return s.r.HistoryHostCoverage(ctx, sc, host, end)
+}
+
+func (s splitStore) CVEDescriptionScoped(ctx context.Context, sc store.Scope, vuln string) (string, error) {
+	return s.r.CVEDescriptionScoped(ctx, sc, vuln)
+}
+
+func (s splitStore) HostHeaderScoped(ctx context.Context, sc store.Scope, name string) (store.HostDetail, bool, error) {
+	return s.r.HostHeaderScoped(ctx, sc, name)
+}
+
+func (s splitStore) HostTabsScoped(ctx context.Context, sc store.Scope, host string) (store.HostTabs, error) {
+	return s.r.HostTabsScoped(ctx, sc, host)
+}
+
+func (s splitStore) HostFindingsPageScoped(ctx context.Context, sc store.Scope, host string, f store.HostFindFilter, offset, limit int) (store.HostFindPage, error) {
+	return s.r.HostFindingsPageScoped(ctx, sc, host, f, offset, limit)
+}
+
+func (s splitStore) HostFindingSummaryScoped(ctx context.Context, sc store.Scope, host string, aiVulns []string, inactive map[[2]string]bool) (store.HostFindSummary, error) {
+	return s.r.HostFindingSummaryScoped(ctx, sc, host, aiVulns, inactive)
+}
+
+func (s splitStore) HostSoftwarePageScoped(ctx context.Context, sc store.Scope, host string, f store.HostSoftwareFilter, offset, limit int) (store.HostSoftwarePage, error) {
+	return s.r.HostSoftwarePageScoped(ctx, sc, host, f, offset, limit)
+}
+
+func (s splitStore) HostSoftwareCountsScoped(ctx context.Context, sc store.Scope, host string, covered []string) ([]store.OriginCount, error) {
+	return s.r.HostSoftwareCountsScoped(ctx, sc, host, covered)
+}
+
+func (s splitStore) HostAssessmentsScoped(ctx context.Context, sc store.Scope, host string) ([]store.HostAssessment, error) {
+	return s.r.HostAssessmentsScoped(ctx, sc, host)
+}
+
+func (s splitStore) ListOpenProposalsHostScoped(ctx context.Context, sc store.Scope, host string) ([]store.Proposal, error) {
+	return s.r.ListOpenProposalsHostScoped(ctx, sc, host)
+}
+
+func (s splitStore) HostAppsScoped(ctx context.Context, sc store.Scope, host string) ([]store.AppView, error) {
+	return s.r.HostAppsScoped(ctx, sc, host)
+}
+
+func (s splitStore) HostContainersScoped(ctx context.Context, sc store.Scope, host string) ([]store.HostContainer, error) {
+	return s.r.HostContainersScoped(ctx, sc, host)
+}

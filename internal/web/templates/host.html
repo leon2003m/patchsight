@@ -1,0 +1,86 @@
+{{define "content"}}
+{{template "hosthead" .}}
+{{template "dbwarn" $}}
+{{template "hostnotes" .}}
+{{with .Host}}{{$hp := $.HostPage}}{{$b := $hp.Base}}
+{{if $.HostContainer}}<details class="note warn syscont"><summary><strong>This host is a container ({{$.HostContainer}}).</strong> Its kernel is the kernel of its host: <strong>patch the host kernel</strong>.{{if $hp.HostKernelTotal}} {{$hp.HostKernelTotal}} kernel finding{{if ne $hp.HostKernelTotal 1}}s{{end}} counted separately.{{end}}</summary>
+<p>It runs the kernel of its host, so its installed kernel packages are never the running kernel: they have <strong>no effect in a container; patch the host kernel</strong>. Their CVEs are not in the numbers below, the tiers, the proposals, the apt command or the reboot hint. They are listed apart, never hidden, in the block <a href="{{$b}}/vulns#host-kernel">In the host kernel</a> on the Vulnerabilities tab{{if $hp.HostKernelTotal}}: {{$hp.HostKernelTotal}} finding{{if ne $hp.HostKernelTotal 1}}s{{end}}, counted separately{{end}}.</p></details>{{end}}
+
+<div class="ovwrap"><div class="kpis">
+<div class="kpi{{if index $hp.Sum.Sev 0}} crit{{end}}"><div class="l">Open CVEs</div>
+{{if .Scanned}}<div class="v"><a href="{{$b}}/vulns">{{$hp.Sum.Open}}</a> <span class="of">{{$hp.Sum.FixAvail}} with a fix</span></div>
+{{if $hp.Sum.ContainerOpen}}<div class="s">{{$hp.Sum.ContainerOpen}} in container images, {{$hp.Sum.ContainerFix}} of them with a fix: <a href="{{$b}}/containers">a new image fixes them</a>, not a package update on the host.</div>{{end}}
+{{if or $hp.SevChips $hp.Sum.Parked}}<div class="chips">{{range $hp.SevChips}}<a class="chip {{.Class}}" href="{{.URL}}"><b>{{.N}}</b> {{.Label}}</a>{{end}}{{if $hp.Sum.Parked}}<a class="chip chip-info" href="{{$b}}/vulns?status=parked" title="No fix for a long time: not counted above, still open"><b>{{$hp.Sum.Parked}}</b> parked{{if $hp.Sum.ParkedCritical}} ({{$hp.Sum.ParkedCritical}} critical){{end}}</a>{{end}}</div>{{else}}<div class="s">No open finding.</div>{{end}}
+{{else}}<div class="v"><span class="unk">not scanned</span></div><div class="s">This host has no scan yet: no findings does not mean clean.</div>{{end}}</div>
+<div class="kpi act"><div class="l">Updates to install now</div>
+{{if $hp.Plan}}{{if $hp.Plan.NoInstall}}<div class="v">0 <span class="of">installable</span></div><div class="s">{{$hp.Plan.Pkgs}} package{{if ne $hp.Plan.Pkgs 1}}s{{end}} in the plan (to remove, or apt offers no version) &middot; <a href="#todo">see plan</a></div>{{else}}<div class="v"><a href="{{$b}}/vulns?fix=available&amp;source=os">{{$hp.Plan.Pkgs}}</a> <span class="of">package{{if ne $hp.Plan.Pkgs 1}}s{{end}}</span></div><div class="s">fix {{$hp.Plan.CVEs}} CVE{{if ne $hp.Plan.CVEs 1}}s{{end}} &middot; <a href="#todo">see plan</a></div>{{end}}
+{{else}}<div class="v">0 <span class="of">packages</span></div><div class="s">No open fix proposal for this host.</div>{{end}}</div>
+<div class="kpi{{if .RebootRequired}}{{if deref .RebootRequired}} warn{{end}}{{end}}"><div class="l">Reboot pending</div>
+<div class="v">{{if .RebootRequired}}{{if deref .RebootRequired}}{{if $hp.Sum.Reboot}}<a href="{{$b}}/vulns?status=reboot">Yes</a>{{else}}Yes{{end}}{{else}}No{{end}}{{else}}Unknown{{end}}</div>
+{{if not .RebootRequired}}<div class="s">The host did not report whether a reboot is pending.</div>{{else if $hp.Sum.Reboot}}<div class="s">{{$hp.Sum.Reboot}} finding{{if ne $hp.Sum.Reboot 1}}s{{end}} fixed by an installed kernel: reboot to apply</div>{{else if $.Kernels}}<div class="s">{{len $.Kernels}} kernel build(s) installed, see below</div>{{end}}</div>
+<div class="kpi"><div class="l">Not covered by the CVE scan</div>
+<div class="v"><a href="{{$b}}/software#not-covered">{{if and (not $hp.NotCovered) .CoverageUnknown}}unknown{{else}}{{$hp.NotCovered}}{{end}}</a>{{if $hp.NotCovered}} <span class="of">items</span>{{end}}</div><div class="s">&ldquo;0 findings&rdquo; says nothing about them</div></div>
+</div>
+
+{{with $hp.Plan}}<section class="card todo" id="todo"><div class="ch"><h2>What to do now</h2><span class="cnt">proposal <a href="{{.ProposalURL}}">{{.Proposal.ID}}</a>{{if $.ApprovalsOn}} &middot; template {{.Proposal.Template}}{{end}}</span></div>
+{{template "rebootstep" $}}
+<div class="cb todo-sum"><div><strong>{{if and .Pkgs (not .NoInstall)}}Install {{.Pkgs}} package update{{if ne .Pkgs 1}}s{{end}}{{else}}Nothing to install{{end}}</strong><br><small>Fixes {{.CVEs}} CVE{{if ne .CVEs 1}}s{{end}}{{if or .Critical .High}}: {{.Critical}} critical, {{.High}} high{{end}}.{{if not $.ApprovalsOn}} PatchSight only analyses and starts nothing: an admin rolls the update out in {{if $.SemaphoreURL}}<a href="{{$.SemaphoreURL}}" rel="noreferrer noopener">Semaphore</a>{{else}}Semaphore{{end}}.{{end}}</small></div>
+{{if .CanApprove}}{{if .NoInstall}}<div class="approve"><button type="button" disabled aria-disabled="true">Approve: nothing to install</button></div>
+{{else}}<form class="approve" method="post" action="/proposals/{{.Proposal.ID}}/approve"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">Approve and start</button></form>{{end}}
+{{else if and $.ApprovalsOn .Approvable}}<small>Only admins can approve.</small>{{end}}</div>
+{{if .NoInstall}}{{if $.ApprovalsOn}}<p class="cb warn" role="note"><strong>Nothing to install.</strong> Apt offers none of the target versions on this host (candidate: none). Run <code>apt-get update</code> on the host, or wait until the repository carries the fix.</p>{{end}}{{end}}
+{{if .Top}}<div class="tw"><table class="dense plain"><tr><th>Package</th><th>CVEs fixed</th><th>Installed to target</th></tr>
+{{template "planrows" .Top}}</table></div>
+{{if .More}}<details class="fold"><summary>{{len .More}} more package{{if ne (len .More) 1}}s{{end}}</summary><div class="tw"><table class="dense plain"><tr><th>Package</th><th>CVEs fixed</th><th>Installed to target</th></tr>
+{{template "planrows" .More}}</table></div></details>{{end}}{{end}}
+{{if .Command}}<div class="cb"><small>Command to run on the host (what the playbook does)</small><pre class="cmd"><code>{{.Command}}</code></pre>
+{{if .Skipped}}<small>Not in the command (name or version failed validation): {{range $i, $p := .Skipped}}{{if $i}}, {{end}}{{$p}}{{end}}</small>{{end}}</div>{{end}}
+{{if .Hints}}<div class="cb"><small>Afterwards:</small><ul>{{range .Hints}}<li>{{.Text}} <small>({{range $i, $p := .Pkgs}}{{if $i}}, {{end}}{{$p}}{{end}})</small>{{if .Command}}<pre class="cmd"><code>{{.Command}}</code></pre>{{end}}</li>{{end}}</ul></div>{{end}}
+<p class="cb"><small>The full list of CVEs, the playbook check and the history of this proposal are on <a href="{{.ProposalURL}}">its page</a>.</small></p>
+</section>
+{{else}}<section class="card todo" id="todo"><div class="ch"><h2>What to do now</h2></div>
+{{template "rebootstep" $}}
+<p class="cb">No open fix proposal for this host. A proposal appears when a scan finds CVEs that an update fixes. The findings of this host are on the <a href="{{$b}}/vulns">Vulnerabilities</a> tab.</p>
+{{if $hp.Sum.ContainerFix}}<p class="cb"><strong>{{$hp.Sum.ContainerFix}} fixable finding{{if ne $hp.Sum.ContainerFix 1}}s{{end}} {{if ne $hp.Sum.ContainerFix 1}}are{{else}}is{{end}} in container images.</strong> A package update on the host does not fix them: update the images by hand. The images are on the <a href="{{$b}}/containers">Containers</a> tab.</p>{{end}}</section>{{end}}
+</div>
+
+{{if and $.ApprovalsOn $.Admin}}<details class="card fold" id="approve"><summary>Approve a template for this host</summary><div class="cb">
+{{if .ZabbixName}}<div class="note warn">Approval is unavailable for this host: its name here was derived from the Zabbix technical name <code>{{.ZabbixName}}</code>, which is not an identity Ansible vouches for. It stays analysis-only; roll the update out in Semaphore.</div>{{end}}
+{{range $.Forms}}
+<form class="approve" method="post" action="/hosts/{{$.Host.Name}}/approve">
+<input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+<input type="hidden" name="template" value="{{.Name}}">
+<strong>{{.Name}}</strong>
+{{if .NeedStack}}<label>Stack <select name="stack">{{range .Stacks}}<option>{{.}}</option>{{end}}</select></label>{{end}}
+{{if .NeedTag}}<label>Image tag <input name="image_tag" maxlength="128" pattern="[A-Za-z0-9._-]{1,128}" required></label>{{end}}
+<button type="submit">Approve and start</button>
+</form>
+{{else}}<p>No templates configured.</p>{{end}}
+</div></details>{{end}}
+
+{{if $.Kernels}}<section class="card" id="kernels"><div class="ch"><h2>Kernels</h2><span class="cnt">{{len $.Kernels}} installed</span></div>
+<div class="tw"><table class="dense plain"><tr><th>Kernel build</th><th>State</th><th class="num">CVEs</th><th class="num">Fixed in a newer build</th></tr>
+{{range $.Kernels}}<tr{{if eq .State "booted"}} class="cur"{{end}}><td class="ver full lead" data-label="Kernel build">{{.Label}}</td><td data-label="State">{{if eq .State "booted"}}<strong>running</strong>{{else if eq .State "not booted"}}<span class="state-open">installed, not booted</span>{{else}}{{.State}}{{end}}</td><td class="num" data-label="CVEs">{{.CVEs}}</td><td class="num" data-label="Fixed in a newer build">{{.Fixed}}</td></tr>{{end}}</table></div>
+<div class="cb"><p><small>One CVE counts once per source build, not once per binary package. {{if $.HostContainer}}On a container every kernel package counts as "container, no effect"; the reboot flag is not used.{{else}}"not booted" is only judged when the host reports that no reboot is pending; with a pending or unknown reboot state any installed kernel might be the running one and nothing is marked.{{end}}</small></p>
+{{if $.InactiveTotal}}<details><summary>{{$.InactiveTotal}} CVE(s) in kernel builds that are installed but {{if $.HostContainer}}without effect (container){{else}}not booted{{end}}{{if gt $.InactiveTotal (len $.InactiveList)}}, showing the first {{len $.InactiveList}}{{end}}</summary>
+<p>{{if $.HostContainer}}No effect in a container: it runs the host's kernel; patch the host kernel.{{else}}Old kernel, not booted: remove it (<code>apt autoremove --purge</code>).{{end}} Priority Plan; the CVEs are also on the <a href="{{$b}}/vulns">Vulnerabilities</a> tab.</p>
+<div class="card tw"><table><tr><th>Priority</th><th>Severity</th><th>Package</th><th>Installed</th><th>Fixed in</th><th>ID</th><th>Title</th></tr>
+{{range $.InactiveList}}<tr><td>{{template "prio" .}}</td><td class="sev-{{.Severity}}">{{.Severity}}</td><td>{{.DisplayPkg}}{{template "binaries" .}}</td><td>{{.Installed}}</td>
+<td>{{if .FixedVersion}}{{.FixedVersion}}{{else}}<span class="nofix">NO FIX</span>{{template "vendorshort" .}}{{end}}</td>
+<td><a href="/cves/{{.VulnID}}">{{.VulnID}}</a></td><td class="txt">{{.Title}}</td></tr>{{end}}
+</table></div></details>{{end}}
+</div></section>
+{{end}}
+
+{{if $.RepoPlaybooks}}<section class="card" id="suggested-playbooks"><div class="ch"><h2>Suggested playbooks</h2></div>
+<p class="cb"><small>Up to three per problem, from the playbook repository (read only; PatchSight starts nothing). "Header" entries say what they are for in a reviewed header comment; an AI suggestion was guessed from the playbook text and has not been reviewed: check it before you use it.</small></p>
+{{template "repoplaybooks" $.RepoPlaybooks}}
+</section>{{end}}
+{{if $.UpdateOn}}<section class="card mini" id="auto-update"><div class="ch"><h2>Automatic update</h2>{{if eq $.UpdateVerdict.State "not-covered"}}<span class="chip chip-info warn">{{$.UpdateVerdict.Label}}</span>{{else}}<span class="chip chip-info">{{$.UpdateVerdict.Label}}</span>{{end}}</div>
+<ul><li><span>{{$.UpdateVerdict.Reason}}</span></li></ul></section>{{end}}
+{{end}}
+{{end}}
+
+{{define "planrows"}}{{range .}}<tr><td class="lead" data-label="Package"><span class="sev-{{.Severity}}"></span><strong>{{.Pkg}}</strong></td><td data-label="CVEs fixed">{{.CVEs}} <small>({{lower .Severity}})</small></td><td class="ver wr full" data-label="Installed to target">{{.Installed}} &rarr; <strong>{{if eq .Action "kernel"}}new kernel{{else if eq .Action "container_kernel"}}no effect in a container{{else if eq .Action "remove"}}remove (obsolete){{else}}{{.Target}}{{end}}</strong>{{if .Note}}<br><small>{{.Note}}</small>{{end}}</td></tr>
+{{end}}{{end}}
+{{define "rebootstep"}}{{with $.HostPage}}{{if .Sum.Reboot}}<p class="cb todo-reboot"><strong>Reboot to activate {{.Sum.Reboot}} fixed CVE{{if ne .Sum.Reboot 1}}s{{end}}.</strong> The fixed kernel is installed but not running. <a href="{{.Base}}/vulns?status=reboot">Show them</a>.</p>{{else if and $.Host.RebootRequired (deref $.Host.RebootRequired)}}<p class="cb todo-reboot"><strong>Reboot the host.</strong> It reports that a reboot is pending.</p>{{end}}{{end}}{{end}}

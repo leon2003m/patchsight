@@ -1,0 +1,453 @@
+# patchsight example configuration. Copy to config.toml and adjust.
+# Secrets are NOT stored here: only paths of files that contain them.
+
+# RECOMMENDED: a unix socket, "unix:/run/patchsight/web.sock" (reachable only by the
+# proxy's user/group). PatchSight trusts the identity headers on this listener, so with
+# a TCP address any local process that can connect can act as any user (admin); a
+# warning is logged at startup. "127.0.0.1:8080" is the lab/dev default. Non-loopback
+# TCP is refused unless allow_nonloopback = true (only behind a firewall that admits
+# nothing but oauth2-proxy). The same applies to status_listen and mcp.listen.
+listen = "127.0.0.1:8080"
+allow_nonloopback = false
+
+# External URL users see (through oauth2-proxy). Used for the Origin check on
+# POST requests. If empty, the request Host header is compared instead.
+public_url = ""
+cookie_secure = true            # default; false only for a plain-http lab
+# logout_url = "/oauth2/sign_out"  # default; add ?rd=<IdP end-session URL> for a full IdP logout (docs/CONFIG.md)
+
+admin_group  = "patchsight-admin"
+viewer_group = "patchsight-viewer"
+
+db_path = "data/patchsight.db"
+
+# If this file exists, no task is started. Create it to stop all rollouts:
+#   touch data/KILL
+kill_switch_path = "data/KILL"
+max_tasks_per_hour = 5
+
+# Optional. Key of the audit log's hash chain: a file with a random secret of at
+# least 32 bytes (mode 0600, readable by the patchsight user only), for example
+#   umask 077; openssl rand -hex 32 > secrets/audit_key
+# With it the chain is HMAC-SHA256: someone who can only write the database
+# cannot rewrite history and still pass the check. Without it the chain is a
+# plain SHA-256 chain that such a writer can recompute; patchsight then logs a
+# warning at every start and shows a banner in the UI.
+# Turning it on keeps the existing rows (the first keyed row covers them). On a
+# database that already has audit rows this is never automatic: start once with
+# -adopt-audit-key (a fresh database needs nothing). Until then the audit check
+# fails, a banner shows and the status API reports audit_ok=false. A
+# keyed chain stays keyed: removing the file, or replacing the key, makes the
+# check fail (and removal stops patchsight from starting), it is never silent.
+# There is no re-keying: keep the key as safe as the database backup.
+# audit_key_file = "secrets/audit_key"
+
+# Optional. TOML file with [[asset]] blocks: external assets (appliances, NAS,
+# vendor VMs, SaaS) that patchsight cannot inventory. See assets.example.toml.
+# Empty = off (no /assets page). Every asset names a tenant; a bad file stops
+# the start. The database mirrors the file on every start.
+# assets_file = "assets.toml"
+
+# NVD CVE data for the external assets (matched by their cpe). Empty url = off: the
+# assets are then matched against the KEV catalogue only, which misses most CVEs.
+# No default URL; point it at the NVD API 2.0 or an internal mirror (egress to that host).
+# [nvd]
+# url = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+# api_key_file = ""                     # optional; raises the NVD rate limit (mode 0600)
+# refresh = "24h"                       # 1h..168h
+# allow_http = false                    # lab only
+
+[zabbix]
+url ="https://zabbix.invalid/api_jsonrpc.php"   # empty = no polling; https required
+allow_http = false              # lab only: permit an http:// url (the token then travels in clear text)
+token_file = "secrets/zabbix_token"
+timeout = "15s"
+poll_interval = "5m"
+host_groups = []                # empty = every host the token can read
+exclude_host_groups = []        # hosts in these groups are skipped completely (e.g. a group of web checks)
+
+# Vendor CSAF 2.0 advisories for the external assets (assets_file, see assets.example.toml).
+# OFF unless a [[csaf_provider]] block is set: then patchsight makes no CSAF request at all.
+# An asset uses a provider by naming it in its csaf list. A provider that no asset names is
+# never contacted. https only; documents are read from the host of the provider-metadata.json
+# that was fetched (a metadata file that names another host is refused), at most 400 new or
+# changed documents per round, 16 MiB each. Egress: the host of each url, or only the mirror.
+# [csaf]
+# refresh = "24h"                       # 1h..168h
+# allow_http = false                    # lab only
+#
+# [[csaf_provider]]
+# name = "fortinet"                     # [a-z0-9-]{1,32}, unique; used in assets' csaf lists
+# url = "https://psirt.example/.well-known/csaf/provider-metadata.json"   # the vendor's provider-metadata.json
+# mirror_url = ""                       # optional: fetched INSTEAD of url; the document URLs in the metadata are
+#                                       # re-based onto the mirror host, so the vendor is never contacted
+# max_age_days = 365                    # only documents changed within this many days (30..1825)
+
+# CVE matching of host OS packages (Debian, Ubuntu). patchsight builds a
+# CycloneDX SBOM per host from the Zabbix inventory and runs `trivy sbom` on it.
+# Scans are offline (--skip-db-update --offline-scan): the vulnerability DB in
+# cache_dir/db is NOT updated by patchsight. Keep it fresh with a systemd timer
+# (see docs/REFERENCE.md, "CVE matching"); the UI warns when it is older than 48h or missing.
+# The patchsight user needs read+write access to cache_dir (trivy keeps a lock
+# and a scan cache there).
+[trivy]
+enabled = false
+binary = "trivy"                # path, or a name found in PATH
+cache_dir = "/data/trivy-cache"
+scan_interval = "6h"            # every host is rescanned at least this often; also
+                                # when its package set or the DB changed (checked every minute)
+timeout = "2m"                  # per host scan
+park_no_fix_days = 30           # a finding with no fix for more than this many days is "parked":
+                                # it leaves the default /vulns list and the open counts of the
+                                # host list, host page and overview, and is listed under
+                                # /vulns?fix=parked with its mitigation hints. It is back in the
+                                # main list as soon as a fix exists. 0 = off (everything stays in the
+                                # main list). The status API totals and chat notices do not change.
+
+# CVE scanning of running container images (visibility only: no fix proposals, no
+# rollouts). Needs [trivy] enabled. Trivy pulls the image BY DIGEST from the registry
+# (no Docker socket) and uses the same offline DB. Only registries listed here are ever
+# contacted; image references from the inventory are validated and never passed to
+# Trivy as-is. Containers that are not scanned (no digest, other registry, failed) are
+# shown as "not scanned" and count as not covered, never as clean.
+# Harbor: if the project policy blocks the pull (PROJECTPOLICYVIOLATION), PatchSight uses
+# Harbor's own vulnerability report of that digest instead (marked "Harbor report"; needs
+# read access to the project's artifacts and scan reports for this account; no policy
+# bypass). A missing, running, stale or empty report stays "not covered". No extra option.
+[images]
+registries = []                 # e.g. ["harbor.example:443"]; empty = container scanning off
+username = ""                   # optional pull-only registry account (e.g. Harbor robot)
+password_file = ""              # file with its password; required with username (never logged)
+credential_registry = ""        # the ONE registry that account belongs to (must be in registries;
+                                # default: the first entry). Other registries are scanned anonymously.
+allow_http = false              # lab only: plain-http registry (also skips TLS verification)
+# Pull-through proxy-cache projects (e.g. Harbor) for registries that are NOT allowed
+# above. An image of such a registry is scanned through the proxy: same repository path
+# and the SAME DIGEST (no digest = not covered; a tag is never scanned through a proxy).
+# The proxy prefix's host must be in registries (credentials above are reused). Docker
+# Hub short names map as docker.io/library/<name>. The UI keeps the original image and
+# notes "scanned via proxy". A failing proxy scan = not covered, never clean.
+# [images.proxies]
+# "ghcr.io" = "harbor.example:443/ghcr-proxy"
+# "docker.io" = "harbor.example:443/dockerhub-proxy"
+
+# Optional local AI (OpenAI-compatible, e.g. llama.cpp server). It only adds
+# display text (a German summary of CVE findings); it can never approve or
+# downgrade anything, and every error means "no summary". Off by default.
+# With enabled = true a bounded background worker also asks it, per CVE, for the
+# preconditions under which the CVE is exploitable (docs/ASSESSMENT.md, part 2);
+# the UI then shows "probably not affected" hints and questions. No extra option:
+# enabled = false switches all of it off.
+[llm]
+enabled = false
+url = "http://127.0.0.1:8086"   # base URL; /v1/chat/completions is appended
+                                # Open WebUI: "http://<owui>/api" with a dedicated
+                                # service account + API key; the model needs NO tools
+                                # (CVE text is untrusted) and the account needs read
+                                # access to the base model, else "Model not found".
+model = "gemma"                 # model name sent in the request
+api_key_file = ""               # optional; file with the API key (never logged)
+timeout = "60s"                 # per request
+# Hard request budget for ALL LLM requests of one process (sliding 1 hour; background
+# and interactive alike). 1..3600, default 30. When it is used up, background work
+# waits (nothing is marked as failed) and the chat bot's article reading is refused.
+max_requests_per_hour = 30
+# No BACKGROUND LLM requests (precondition extraction, proposal summaries, repo and
+# playbook AI fallbacks) in this window, "HH:MM-HH:MM", may wrap midnight. Requests a
+# human asked for (chat bot article reading) still run. Default "" = no quiet hours.
+quiet_hours = ""                # e.g. "20:00-07:00"
+time_zone = "UTC"               # IANA name for quiet_hours, e.g. "Europe/Berlin"
+
+# Notifications: a short summary plus a DIRECT LINK into this web UI
+# (public_url + path). A human opens the link, logs in (oauth2-proxy + MFA)
+# and approves there. Notifications never approve anything, have no buttons
+# and carry no tokens. Needs public_url. Secrets only as file paths.
+[notify]
+enabled = false
+allow_http = false              # lab only: permit http:// for public_url, webhook, homeserver
+timeout = "10s"                 # per request, 1s..1m; one retry on 429/5xx, no redirects
+
+# Rocket.Chat incoming webhook (Administration > Integrations > Incoming).
+# The file holds the whole webhook URL, which contains the token (mode 0600).
+[notify.rocketchat]
+webhook_file = ""               # e.g. "secrets/rocketchat_webhook"; empty = off
+
+# Matrix (Element): bot user + room; the bot must be joined to the room.
+[notify.matrix]
+homeserver = ""                 # e.g. "https://matrix.example"; empty = off
+room_id = ""                    # internal room ID like "!abc:matrix.example", not the alias
+token_file = ""                 # bot access token, e.g. "secrets/matrix_token"
+
+# Matrix chat bot (docs/REFERENCE.md "Chat questions (Matrix)"): answers a message with a CVE id
+# (and, with article_domains, a link to an advisory) in the Matrix rooms of
+# [notify]. It runs as its OWN process (`patchsight chatbot -config ...`), opens the
+# database read-only and reads only the Matrix token (+ the [llm] and [nvd] keys). It
+# reuses [notify.matrix] (homeserver, token_file, allow_http); the global room answers
+# about all hosts, a [[notify.target]] matrix room of a tenant only about that tenant.
+# The rooms must NOT be end-to-end encrypted. Off by default.
+[chatbot]
+enabled = false
+allowed_senders = []            # required when enabled; Matrix user ids, e.g. ["@owner:matrix.example"]
+state_dir = ""                  # required when enabled; absolute path, writable by the bot only (sync position, caches)
+# rooms = ["!g:matrix.example"] # optional: only these of the Matrix notify rooms (default: all of them)
+# Links the bot may read (works without [llm]: CVE ids found in the text are looked up;
+# with [llm] the model also extracts products). A link to any other site is answered
+# with "link not fetched". A host matches an entry when it equals it or is a
+# subdomain of it. An entry may carry a path ("*" = one path segment). Lower-case ASCII
+# (punycode for international names). Empty or missing = no link is ever fetched. Every
+# redirect target must match too; private, loopback and link-local addresses are refused.
+article_domains = [
+  "heise.de", "golem.de", "borncity.com", "netzpolitik.org", "bsi.bund.de", "cert.at",
+  "bleepingcomputer.com", "theregister.com", "securityweek.com", "thehackernews.com",
+  "arstechnica.com", "lwn.net", "therecord.media", "darkreading.com", "krebsonsecurity.com",
+  "nvd.nist.gov", "cve.org", "security-tracker.debian.org", "ubuntu.com", "access.redhat.com",
+  "msrc.microsoft.com",
+  "github.com/advisories", "github.com/*/security/advisories", "github.com/*/*/security/advisories",
+  "gitlab.com/gitlab-org", "about.gitlab.com/releases",
+]
+# Known short-link hosts. Such a link is only followed to its target: every hop must be
+# https and on this list or on article_domains, the final target must be on article_domains,
+# and the redirector's own page is never read. Same entry format; empty = short links are
+# answered as "not on the allowlist".
+redirect_domains = ["share.google", "t.co", "bit.ly", "lnkd.in", "goo.gl", "news.google.com"]
+
+# Per-tenant targets (only with [[tenant]] blocks, see docs/TENANTS.md). The two
+# sections above stay the global (operator) targets and get every message. A
+# tenant's own target gets only the messages about hosts of that tenant. The
+# name must be unique ([a-z0-9:-]{1,64}), is listed in exactly one
+# [[tenant]].notify, and is the key of the delivery state (do not rename it
+# casually: a renamed target starts at the end of the history).
+#
+# [[notify.target]]
+# name = "rocketchat:acme"
+# kind = "rocketchat"                    # rocketchat | matrix
+# webhook_file = "secrets/acme_rocketchat_webhook"
+#
+# [[notify.target]]
+# name = "matrix:acme"
+# kind = "matrix"
+# homeserver = "https://matrix.example"
+# room_id = "!acme:matrix.example"
+# token_file = "secrets/acme_matrix_token"
+
+[semaphore]
+# false (V1, default): analysis only. No approve route or UI, nothing is started, no
+# secret below is read. The admin starts the rollout in Semaphore by hand.
+enabled = false
+# Shown as a plain link on proposal pages when enabled = false (optional). With
+# enabled = true it is the API base URL. https only, no credentials.
+url = "https://semaphore.invalid"
+allow_http = false              # lab only: permit an http:// url
+project_id = 1
+stacks = ["grafana", "paperless"]   # allowed values for the "stack" variable
+
+# Why there is no Task Runner token: a Semaphore API token that may POST
+# /tasks can set ANY extra-var (e.g. ansible_ssh_common_args = ProxyCommand =
+# code execution in Semaphore) and even override the playbook. So patchsight
+# holds no such token (SECURITY.md). Tasks are started
+# through Semaphore Integrations instead: one integration per template (HMAC
+# auth, header X-Hub-Signature-256 = hex HMAC-SHA256 of the raw JSON body),
+# bound to ONE template, whose only declared extract-values become extra-vars.
+# A stolen secret can start that one template with those variables, nothing else.
+#
+# status_token_file: API token of a user with the project role "guest". It can
+# read task status (to show the final result on /approvals) but gets 403 on
+# POST /tasks.
+status_token_file = "secrets/semaphore_status_token"
+
+# Fixed templates. allowed_vars may contain only: target_host, image_tag, stack.
+# Every listed variable is required and validated; nothing else is ever sent.
+# Sent as extra-vars: target_host -> target_hosts, image_tag -> tag, stack -> stack;
+# the integration must declare exactly these extract-values (JSON body keys).
+#   alias            integration alias, the last part of /api/integrations/<alias>
+#                    (^[A-Za-z0-9_-]{8,128}$)
+#   hmac_secret_file file with the integration's HMAC secret (mode 0600)
+# alias, hmac_secret_file and allowed_vars are needed only with enabled = true.
+#
+# Playbook check (docs/PLAYBOOK-CHECK.md), also with enabled = false: set all three of
+#   fixes                 os_update | stack_update | disable_service | ip_limit | reboot | package_remove
+#   semaphore_template_id the template's id in the Semaphore project (> 0)
+#   playbook              the playbook path the template must run (relative path)
+# and PatchSight reads the project's template list (GET /api/project/<project_id>/templates)
+# with status_token_file at start and every 10 minutes, and says on each proposal whether a
+# template fits (with a link), is missing, runs another playbook, or was not checked. Without
+# a token every verdict is "not checked". It never starts anything and never edits a playbook.
+[semaphore.templates.os_update]
+fixes = "os_update"
+semaphore_template_id = 1
+playbook = "system-update.yml"
+alias = "REPLACE-with-integration-alias"
+hmac_secret_file = "secrets/semaphore_hmac_os_update"
+allowed_vars = ["target_host"]
+
+[semaphore.templates.stack_update]
+fixes = "stack_update"
+semaphore_template_id = 2
+playbook = "stack-update.yml"
+alias = "REPLACE-with-integration-alias"
+hmac_secret_file = "secrets/semaphore_hmac_stack_update"
+allowed_vars = ["target_host", "stack", "image_tag"]
+
+# Automatic update coverage (optional, off by default; docs/RUNBOOK.md). Flags hosts that
+# PatchSight scans but the automatic OS update job does not reach, for example because its
+# inventory is out of date or its --limit leaves them out. PatchSight reads the update template
+# (GET /api/project/<project_id>/templates/<template_id>) and its inventory with the read-only
+# [semaphore] status_token_file, parses the Ansible inventory (INI or YAML, ranges, groups,
+# children), applies the template's --limit and matches hosts by name, short name vs FQDN,
+# Zabbix name or IP. What it cannot understand (wildcard or regex limits, @file, -i overrides,
+# unknown inventory types) shows as "unknown", never as covered. Results are refreshed in the
+# background, no network access happens when a page loads. Needs semaphore.url, project_id and
+# status_token_file (also with semaphore.enabled = false).
+[update_coverage]
+enabled = false
+template_id = 1                 # the Semaphore template that runs the OS update
+# Inventories of type "file" live in a repository, not in the Semaphore API: give a URL
+# template to read the raw file ({path} = the inventory path in the repository). https only.
+# file_url = "https://git.example.org/org/inventory/raw/branch/main/{path}"
+# file_token_file = "secrets/inventory_read_token"   # optional read-only token, mode 0600
+# allow_http = false            # lab only
+refresh = "1h"                  # 5m..24h
+# ignore = ["laptop-1"]         # hosts that are patched by other means; shown as "ignored"
+
+# Playbook repository (docs/PLAYBOOK-CHECK.md, "Repo recommendations"). Off by default. PatchSight reads
+# the repository read only (Forgejo/Gitea API) in the background and suggests up to three playbooks, with a
+# description, per kind of problem on the host and proposal pages. A playbook says what it is for in a header
+# comment in its first 30 lines:
+#   # patchsight: fixes=stack_update; apps=nextcloud; description=Pull and restart the nextcloud stack
+# fixes: os_update | stack_update | disable_service | ip_limit | reboot | package_remove. Playbooks without a
+# header are described by the local AI only when [llm] is enabled, always shown as "AI suggestion, not
+# reviewed". Needs no Semaphore settings; with semaphore.url, project_id and status_token_file it also says
+# which Semaphore template runs the playbook. It never starts, writes or edits anything.
+[playbook_repo]
+enabled = false
+api_url = "https://git.example.org"      # Forgejo/Gitea base URL; https (http only with allow_http, lab)
+repo = "org/playbooks"                   # owner/name
+branch = "main"
+dir = "playbooks"                        # only *.yml / *.yaml directly in it
+# token_file = "secrets/playbook_read_token"   # optional read-only token, mode 0600
+# allow_http = false                     # lab only
+refresh = "1h"                           # 5m..24h
+
+# GitHub repository advisories for applications that Trivy cannot know (not published
+# in a registry, e.g. GLPI). The [[advisories.app]] list below IS your confirmation that
+# a repository belongs to an application: patchsight never guesses one. For each mapped
+# repository it reads the published security advisories
+# (GET https://api.github.com/repos/<owner>/<name>/security-advisories) once per interval
+# and matches them against the installed version of the application. An application only
+# stops counting as "not covered" while this works (see docs/REFERENCE.md). Only as good as the
+# repository's own published advisories: a project without any yields "covered, no findings".
+[advisories]
+enabled = false
+interval = "6h"            # 1h..168h; the data counts as stale after twice this long
+token_file = ""            # optional GitHub token (read-only, no scopes), mode 0600; anonymous if empty
+
+# Repository detection and update notices (both off by default; both need enabled = true).
+# detect_repos: for every detected application without a mapping, look for its GitHub repository
+#   (the composer name as owner/name, a GitHub search by the package name, and with packagist = true
+#   the packagist source URL; with [llm] enabled the local AI may propose names as a last resort).
+#   Every candidate is verified (the repository exists and its composer.json name equals the
+#   detected one) and only verified ones are shown as suggestions. A suggestion counts for
+#   NOTHING until a global admin confirms it with "Confirm repo" on the host page; then it
+#   behaves like an [[advisories.app]] entry below (the config wins on a conflict).
+#   With detect_repos = true the [[advisories.app]] list may be empty.
+# packagist: also ask repo.packagist.org for the source URL (the composer names leave the network).
+# update_check: read the latest release of every mapped repository (config or confirmed) and show
+#   "update available X (installed Y)" on the host page; one chat line per application and new
+#   version goes to the [notify] targets (tenant targets hear about their own hosts only).
+#   Update notices are NOT security findings and never change findings or coverage.
+detect_repos = false
+packagist = false
+update_check = false
+repo_interval = "24h"      # 1h..720h: detection per application, release check per repository
+detect_batch = 3           # 1..20 applications examined per minute-round (each costs a few GitHub requests)
+
+[[advisories.app]]
+name = "glpi/glpi"         # composer root package as detected (lower case vendor/name)
+repo = "glpi-project/glpi" # GitHub owner/name
+
+# Diagnostics snapshot: DEVELOPMENT / EVALUATION INSTALLS ONLY. When on, patchsight writes
+# the inventory, coverage, findings and proposals to its log every `interval` (records
+# "diag.summary", "diag.host", "diag.finding", "diag.proposal", attribute diag_kind=...), so
+# developers who can read the logs but have no shell can see what the data looks like. It
+# puts host names, package names, CVE ids and scan error texts into the log system: do not
+# enable it where those must not leave patchsight. It never logs secrets, tokens, cookies
+# or user names, and it writes nothing to the database. Refused at startup when any
+# [[tenant]] block exists (it would log every tenant's hosts and CVE ids to one log). See docs/RUNBOOK.md.
+[diagnostics]
+log_snapshot = false            # default off
+interval = "6h"                 # minimum 10m
+max_findings_per_host = 50      # 1..500, worst first; the number cut is logged
+
+# Exploitability feeds for the proposal ranking (docs/MCP.md "Ranking"). Each one is an
+# outbound HTTPS download (size capped, validated, stored in the database; a failed
+# download keeps the last good data). Empty URL = that feed is off (default). With both off
+# the ranking uses only the data patchsight already has. The URLs below are the official
+# ones as far as known when this was written: confirm them before enabling.
+[exploit]
+kev_url = ""                    # e.g. "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+epss_url = ""                   # e.g. "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
+refresh = "24h"                 # 1h..168h; a feed counts as stale after 3 x this long
+# allow_http = false            # lab only
+
+# Vendor verdicts (docs/VENDOR-VERDICTS.md): what the distribution itself says about a CVE
+# (will not fix, fix deferred, minor issue), shown as "Vendor says" next to findings. Display
+# only: a verdict never hides or re-counts a finding. Each source is an outbound HTTPS
+# download (size capped, validated; a failed one keeps the last good data). Empty URL = that
+# source is off (default). Confirm the URLs before enabling.
+[vendor]
+debian_url = ""                 # e.g. "https://security-tracker.debian.org/tracker/data/json"
+debian_releases = []            # extra release names to keep, e.g. ["bookworm"]; the hosts' releases are always kept
+redhat_url = ""                 # e.g. "https://access.redhat.com/hydra/rest/securitydata/cve/" (one query per CVE with findings on RHEL-family hosts)
+redhat_per_minute = 20          # 1..120 queries per minute
+ubuntu_url = ""                 # e.g. "https://ubuntu.com/security/cves/" (one query per CVE with findings on Ubuntu hosts)
+ubuntu_per_minute = 20          # 1..120 queries per minute
+refresh = "24h"                 # 1h..168h; Debian is downloaded, each Red Hat CVE asked again, this often
+# allow_http = false            # lab only
+
+# Maintainer VEX (docs/MAINTAINER-VEX.md): Trivy applies the VEX statements that the
+# maintainer of an image publishes ("CVE-X: not_affected"). Only not_affected and fixed
+# lower a finding, to the lowest priority tier (Plan); it stays listed with the label
+# "Maintainer says" and a link to the source. A CVE on CISA KEV, with an EPSS score of
+# epss_floor or more, or a finding a human assessed, is never lowered. Image scans only.
+# Needs [trivy] enabled and [images] registries. Off by default.
+[vex]
+enabled = false
+sources = ["oci", "repo"]       # oci: attestations in the image's registry (fetched during the scan)
+                                # repo: VEX repositories, downloaded every "refresh" into the Trivy cache
+repo_urls = ["https://github.com/aquasecurity/vexhub"]   # VEX Hub, Trivy's default
+refresh = "24h"                 # 1h..168h, repository download
+epss_floor = 0.10               # EPSS score (0..1) from which VEX never lowers a finding
+# allow_http = false            # lab only
+
+# Third-party apt repositories (needs the agent's origin report). A deb package that comes
+# from a third-party repository (e.g. Zabbix, Docker) is always labelled and filterable
+# (/vulns?thirdparty=only): the distro tracker describes the Debian/Ubuntu build, not this
+# package, and its "will_not_fix" entries without a fixed version match every version.
+# With third_party_repos = true such a finding without a fix moves to the plan tier and
+# out of the host's "critical, no fix" count (own count "critical, third-party"), unless it
+# is on CISA KEV, has an EPSS score of [vex] epss_floor or more, or a human assessed it.
+# It stays listed. Off by default.
+[inventory]
+third_party_repos = false
+
+# Host exposure for the ranking: a generated file (see docs/MCP.md "exposure.toml"),
+# mounted read-only. Empty = off: every host is "unknown", which ranks like dmz.
+[exposure]
+file = ""                       # e.g. "/etc/patchsight/exposure.toml"
+
+# Contextual assessment (docs/ASSESSMENT.md): an admin records in the UI whether a CVE
+# really affects a host. A "not affected" decision (and the facts recorded with it)
+# expires, and the finding is open again.
+[assessment]
+default_expiry = "2160h"        # 90 days; between 24h and 8760h (365 days)
+
+# MCP agent API (docs/MCP.md): lets an AI agent read proposals (with the order and why), hosts
+# and findings, and leave feedback on a proposal. Read only apart from the feedback note; it
+# executes nothing. Off by default. The listener is separate from the web UI and has NO token
+# check of its own: a bearer-only oauth2-proxy in front of it validates the token and sets the
+# identity headers (same groups and [[tenant]] mapping as the UI). Prefer a unix socket.
+[mcp]
+enabled = false
+listen = "unix:/run/patchsight/mcp.sock"   # must differ from listen and status_listen
+allow_nonloopback = false
+allowed_origins = []            # browser origins allowed to call it; MCP clients send no Origin

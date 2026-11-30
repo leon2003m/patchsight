@@ -1,0 +1,67 @@
+{
+ "resultsPerPage": 2000,
+ "startIndex": 0,
+ "totalResults": 2,
+ "vulnerabilities": [
+  {
+   "cve": {
+    "id": "CVE-2026-90010",
+    "lastModified": "2026-11-01T00:00:00.000",
+    "metrics": {
+     "cvssMetricV31": [
+      {
+       "cvssData": {
+        "baseScore": 7.8
+       }
+      }
+     ]
+    },
+    "configurations": [
+     {
+      "nodes": [
+       {
+        "cpeMatch": [
+         {
+          "vulnerable": true,
+          "criteria": "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
+          "versionEndExcluding": "6.19.0"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "cve": {
+    "id": "CVE-2026-90011",
+    "lastModified": "2026-11-01T00:00:00.000",
+    "metrics": {
+     "cvssMetricV31": [
+      {
+       "cvssData": {
+        "baseScore": 5.5
+       }
+      }
+     ]
+    },
+    "configurations": [
+     {
+      "nodes": [
+       {
+        "cpeMatch": [
+         {
+          "vulnerable": true,
+          "criteria": "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
+          "versionEndExcluding": "6.0.0"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

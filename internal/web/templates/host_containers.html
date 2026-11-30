@@ -1,0 +1,22 @@
+{{define "content"}}
+{{template "hosthead" .}}
+{{template "dbwarn" $}}
+{{template "hostnotes" .}}
+{{$hp := .HostPage}}{{$b := $hp.Base}}
+<div class="card"><div class="ch"><h2>Containers</h2><span class="cnt">{{len $hp.Containers}} on this host</span></div>
+{{if or (eq .Host.DockerState "ok") $hp.Containers}}
+{{if ne .Host.DockerState "ok"}}<p class="cb warn" role="note"><strong>Last known list.</strong> This host has not reported a container list{{with (index $hp.Containers 0).StaleSince}} since {{ts .}}{{end}}. The containers and findings below are from the last list. They may have changed. A list that is not reported is not &ldquo;no containers&rdquo; and not &ldquo;fixed&rdquo;.</p>{{end}}
+{{if $hp.Containers}}
+<p class="cb"><small>Images are scanned from the registry by digest. A container shown as <strong>not scanned</strong> is <strong>not checked</strong>, and one shown as <strong>not covered</strong> was scanned but Trivy could not judge it completely (reason shown; its findings are still listed): neither is the same as clean. PatchSight does not update containers: update the image by hand. A container name opens the CVE list of this host filtered to that container.</small></p>
+<div class="tw"><table data-serversort class="dense"><tr>{{template "sorthead" .List}}</tr>
+{{range $hp.Containers}}{{$n := .Name}}<tr><td class="lead wr full" data-label="Name"><a href="{{$b}}/vulns?source=container:{{.Name | urlquery}}"><strong>{{.Name}}</strong></a></td>
+<td class="wr full mono" data-label="Image">{{.ImageRef}}<br><small>{{if .ImageDigest}}{{shortdigest .ImageDigest}}{{else}}no digest{{end}}</small></td>
+<td data-label="Compose project">{{if .ComposeProject}}{{.ComposeProject}}{{else}}<span class="mut">&mdash;</span>{{end}}</td>
+<td data-label="State">{{.State}}{{if .StaleSince}}<br><small class="warn">last known</small>{{end}}</td>
+<td class="wr full" data-label="Scan">{{if or (eq .Scan "scanned") (eq .Scan "limited")}}{{if eq .Scan "limited"}}<span class="warn">not covered</span>: {{range $i, $l := .Limits}}{{if $i}}; {{end}}<code>{{$l}}</code>{{end}}<br><small>{{.Reason}}</small>{{else}}scanned{{end}}{{if .Source}}<br><small>source: {{.Source}} (not our own Trivy scan)</small>{{end}}{{if .Proxy}}<br><small>scanned via proxy {{.Proxy}}</small>{{end}}{{else if eq .Scan "missing"}}<span class="warn"><strong>not in registry</strong></span>, <strong>not covered</strong>: Image no longer in the registry: redeploy the container on a current image<br><small>{{.Reason}}</small>{{if .Proxy}}<br><small>via proxy {{.Proxy}}</small>{{end}}{{else}}<span class="warn">not scanned</span>: {{if eq .Scan "failed"}}scan failed ({{.Reason}}){{else}}{{.Reason}}{{end}}{{if .Proxy}}<br><small>via proxy {{.Proxy}}</small>{{end}}{{end}}</td>
+<td class="wr full" data-label="Open CVEs">{{if or (eq .Scan "scanned") (eq .Scan "limited")}}{{if .Open}}{{range $i, $c := .Sev}}{{if $c}}<a class="chip {{if eq $i 0}}chip-crit{{else if eq $i 1}}chip-high{{else if eq $i 2}}chip-med{{else if eq $i 3}}chip-low{{else}}chip-unk{{end}}" href="{{$b}}/vulns?source=container:{{$n | urlquery}}&amp;severity={{if eq $i 0}}CRITICAL{{else if eq $i 1}}HIGH{{else if eq $i 2}}MEDIUM{{else if eq $i 3}}LOW{{else}}UNKNOWN{{end}}"><b>{{$c}}</b> {{if eq $i 0}}critical{{else if eq $i 1}}high{{else if eq $i 2}}medium{{else if eq $i 3}}low{{else}}unknown{{end}}</a> {{end}}{{end}}{{else}}0{{end}}{{else if eq .Scan "missing"}}<span class="chip chip-unk">not in registry</span>{{else}}<span class="chip chip-unk">not scanned</span>{{end}}</td></tr>
+{{end}}</table></div>
+{{else}}<p class="cb mut">None.</p>{{end}}
+{{else}}<p class="cb">Unknown: the host did not deliver this information.</p>{{end}}
+</div>
+{{end}}

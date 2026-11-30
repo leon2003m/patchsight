@@ -1,0 +1,46 @@
+{{define "content"}}
+{{template "hosthead" .}}
+{{with .HistHost}}
+<p><small>What changed on this host in a date range, and when each finding was opened or fixed. Every time is a window, never a point: a package change happened between two inventory refreshes, a finding appeared or disappeared between two scans. A gap in the inventory or the scans is shown as a gap and means <strong>unknown</strong>, never clean.{{if .Recording}} History is recorded since {{.Recording}}; rows marked backfilled were rebuilt later and are less precise.{{end}}</small></p>
+{{if .GoneNote}}<div class="note warn">{{.GoneNote}}</div>{{end}}
+<form method="get" action="{{.Base}}/history" class="filter">{{range .Hidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<label>From <input type="text" inputmode="numeric" pattern="\d{4}-\d{2}-\d{2}" placeholder="yyyy-mm-dd" maxlength="10" size="10" title="Date as yyyy-mm-dd, for example 2026-11-23" name="from" value="{{.From}}"></label> <label>To <input type="text" inputmode="numeric" pattern="\d{4}-\d{2}-\d{2}" placeholder="yyyy-mm-dd" maxlength="10" size="10" title="Date as yyyy-mm-dd, for example 2026-11-23" name="to" value="{{.To}}"></label> <button type="submit">Show</button> <small>{{.RangeText}} (UTC, both days included)</small></form>
+
+<h2 id="open-days">Open at the same time, by severity</h2>
+{{if .DayTotal}}<div class="card chartcard"><div class="body">
+{{template "sevblock" .Sev}}
+<details class="how"><summary>How to read this chart</summary><div class="howbody"><p>Each point is one snapshot day in the range: the findings (one CVE and package) that were open together on {{.Host}} at the end of that day. Click a day to see which CVEs were open on that day, with when each was opened and closed and for how long.</p></div></details>
+</div></div>
+{{template "pagesize" .DaysV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .DaysV}}</tr>
+{{range .DayRows}}<tr><td><a href="{{.URL}}">{{.Day}}</a></td>{{range .Sev}}<td class="num">{{.}}</td>{{end}}<td class="num">{{.Total}}</td></tr>
+{{end}}</table></div>{{template "pager" .DaysV}}
+{{else}}<p>No daily snapshot of this host exists in this range.</p>{{end}}
+
+<h2 id="pkg-changes">Package changes ({{.PkgTotal}})</h2>
+{{if .PkgTotal}}{{template "pagesize" .Pkg}}
+<div class="card tw"><table data-serversort>
+<tr>{{template "sorthead" .Pkg}}</tr>
+{{range .PkgRows}}<tr><td>{{.Observed}}</td><td><a href="{{.NameURL}}">{{.Name}}</a>{{if .Arch}} <small>{{.Arch}}</small>{{end}}</td><td>{{.Kind}}</td><td>{{.Change}}{{if .Backfilled}} <small class="tag" title="Rebuilt later from a past PatchSight fix: the times are approximate (from the approval to the re-scan that confirmed it), not from an inventory diff.">(backfilled)</small>{{end}}</td><td><small>{{.Window}}</small></td><td class="num">{{.Fixed}}</td><td>{{.Run}}</td><td class="txt"><small>{{.Notes}}</small></td></tr>
+{{end}}</table></div>
+{{template "pager" .Pkg}}
+{{else}}<p>No package change was recorded in this range.</p>{{end}}
+
+<h2 id="findings">Findings opened and closed ({{.FindTotal}})</h2>
+{{if .FindTotal}}{{template "pagesize" .Find}}
+<div class="card tw"><table data-serversort>
+<tr>{{template "sorthead" .Find}}</tr>
+{{range .FindRows}}<tr><td>{{.When}}<br><small>{{.Window}}</small></td><td>{{.Event}}{{if .Reopened}} <small>(returned)</small>{{end}}{{if .Backfilled}} <small class="tag" title="Rebuilt later from earlier records: the times are approximate.">(backfilled)</small>{{end}}</td><td><a href="{{.CVEURL}}">{{.CVE}}</a> <small><a href="{{$.HistHost.Base}}/assess?cve={{.CVE}}">assess</a></small></td><td><a href="{{.PkgURL}}">{{.Pkg}}</a></td><td>{{.Installed}}</td><td>{{.FixedIn}}</td><td class="txt">{{.Outcome}}</td><td class="txt"><small>{{.By}}</small></td></tr>
+{{end}}</table></div>
+{{template "pager" .Find}}
+{{else}}<p>No finding was opened or closed in this range.</p>{{end}}
+
+<h2 id="events">Containers and host events ({{.EventTotal}})</h2>
+{{if .EventTotal}}{{template "pagesize" .Ev}}
+<div class="card tw"><table data-serversort>
+<tr>{{template "sorthead" .Ev}}</tr>
+{{range .EventRows}}<tr><td>{{.When}}{{if .Window}}<br><small>{{.Window}}</small>{{end}}</td><td>{{.Kind}}</td><td>{{.Subject}}</td><td class="txt"><small>{{.Detail}}</small></td></tr>
+{{end}}</table></div>
+{{template "pager" .Ev}}
+{{else}}<p>No container or host event was recorded in this range.</p>{{end}}
+{{end}}
+{{end}}

@@ -1,0 +1,80 @@
+GO ?= go
+BIN := bin/patchsight
+FUZZTIME ?= 10s
+
+.PHONY: build test vet lint sec sec-tools fuzz-short check public-export
+
+build:
+	CGO_ENABLED=0 $(GO) build -mod=vendor -trimpath -o $(BIN) ./cmd/patchsight
+
+test:
+	$(GO) test -race -timeout 60m ./...
+
+vet:
+	$(GO) vet ./...
+
+lint:
+	@if command -v staticcheck >/dev/null 2>&1; then staticcheck ./...; \
+	else echo "staticcheck not installed: go install honnef.co/go/tools/cmd/staticcheck@latest"; fi
+
+GOBIN_DIR    := $(shell $(GO) env GOPATH)/bin
+GOSEC        := $(GOBIN_DIR)/gosec
+GOVULNCHECK  := $(GOBIN_DIR)/govulncheck
+GOSEC_VER    := v2.30.0
+GOVULN_VER   := v1.9.0
+
+# Blocking: a missing tool fails the target (install with `make sec-tools`).
+sec:
+	@test -x $(GOSEC) || { echo "gosec missing: make sec-tools"; exit 1; }
+	@test -x $(GOVULNCHECK) || { echo "govulncheck missing: make sec-tools"; exit 1; }
+	$(GOSEC) -quiet -exclude-dir=vendor -exclude-dir=lab -exclude-dir=.claude -exclude-dir=.review-ladder ./...
+	$(GOVULNCHECK) ./...
+
+sec-tools:
+	go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VER)
+	go install golang.org/x/vuln/cmd/govulncheck@$(GOVULN_VER)
+
+fuzz-short:
+	@set -e; for pkg in $$($(GO) list ./...); do \
+	  for f in $$($(GO) test -list 'Fuzz.*' $$pkg | grep '^Fuzz' || true); do \
+	    echo "== $$pkg $$f"; $(GO) test $$pkg -run '^$$' -fuzz "^$$f$$" -fuzztime $(FUZZTIME); \
+	  done; \
+	done
+
+check: vet test lint sec
+
+# Blocking CI gate for lab/playbooks (yamllint, ansible-lint production, syntax-check, policy
+# script + self-tests, gitleaks). Image build needs network; the checks run with --network none and
+# the repo mounted read-only. Needs docker (or CONTAINER=podman).
+CONTAINER ?= docker
+PLAYBOOK_CI_IMAGE ?= patchsight-playbook-lint:local
+
+.PHONY: playbook-ci
+playbook-ci:
+	$(CONTAINER) build -q -t $(PLAYBOOK_CI_IMAGE) ci/playbook-lint
+	$(CONTAINER) run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --user $(shell id -u):$(shell id -g) \
+	  --security-opt no-new-privileges -v "$(CURDIR):/repo:ro" $(PLAYBOOK_CI_IMAGE)
+
+# Public source tree without internal notes: make public-export DIR=/path/to/empty/dir
+# (git archive of HEAD, minus .public-exclude, then a leak and dangling-link scan).
+public-export:
+	@test -n "$(DIR)" || { echo "usage: make public-export DIR=/path/to/empty/dir"; exit 2; }
+	sh scripts/public-export.sh "$(DIR)"
+
+# Scale benchmark (not part of check): builds synthetic fleets of 60k/300k/1.5M findings
+# (cached in SCALE_DIR) and times the web pages and write paths. See docs/SCALE.md.
+SCALE      ?= 60k 300k 1500k
+SCALE_DIR  ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/patchsight-scale
+SCALE_RUNS ?= 7
+
+.PHONY: scalebench
+scalebench:
+	@mkdir -p $(SCALE_DIR)
+	$(GO) build -mod=vendor -o $(SCALE_DIR)/pw-scalegen ./cmd/pw-scalegen
+	@set -e; for s in $(SCALE); do \
+	  test -f $(SCALE_DIR)/$$s.db.snap.json || { rm -f $(SCALE_DIR)/$$s.db*; echo "== building $$s"; $(SCALE_DIR)/pw-scalegen -scale $$s -db $(SCALE_DIR)/$$s.db; }; \
+	  echo "== benchmarking $$s"; \
+	  PW_SCALE_DB=$(SCALE_DIR)/$$s.db PW_SCALE_RUNS=$(SCALE_RUNS) PW_SCALE_OUT=$(SCALE_DIR)/result-$$s.md \
+	    $(GO) test -mod=vendor -tags scalebench -count=1 -timeout 60m -run TestScaleBench ./internal/web; \
+	  cat $(SCALE_DIR)/result-$$s.md; \
+	done

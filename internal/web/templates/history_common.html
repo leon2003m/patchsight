@@ -1,0 +1,23 @@
+{{define "fleetchart"}}{{$c := .}}{{if .Empty}}<p>Not enough data to draw this chart yet.</p>{{else}}<svg class="hchart" viewBox="0 0 {{.W}} {{.H}}" role="img" aria-label="{{.Label}}" focusable="false">
+{{range .YTicks}}<line class="hax" x1="{{$c.PlotL}}" x2="{{$c.PlotR}}" y1="{{.Pos}}" y2="{{.Pos}}"/><text class="htx" x="{{$c.PlotL}}" dx="-6" y="{{.Pos}}" dy="4.5" text-anchor="end">{{.Label}}</text>
+{{end}}{{range .TickMarks}}<line class="hax htk" x1="{{.}}" x2="{{.}}" y1="{{$c.PlotB}}" y2="{{$c.TickB}}"/>{{end}}{{range .XTicks}}<text class="htx" x="{{.Pos}}" y="{{$c.PlotB}}" dy="17" text-anchor="{{if .Anchor}}{{.Anchor}}{{else}}middle{{end}}">{{.Label}}{{if .Sub}}<tspan x="{{.Pos}}" dy="15">{{.Sub}}</tspan>{{end}}</text>
+{{end}}{{if .XCaption}}<text class="htx htc" x="{{.W}}" y="{{.H}}" dy="-4" text-anchor="end">{{.XCaption}}</text>
+{{end}}{{range .Rules}}<line class="hrule" x1="{{.}}" x2="{{.}}" y1="{{$c.PlotT}}" y2="{{$c.PlotB}}"><title>Counting rule changed</title></line>
+{{end}}{{range .Lines}}<path class="hf-l {{.Class}}" d="{{.D}}"/>
+{{end}}{{range .Marks}}<path class="hf-m {{.Class}}" d="{{.D}}"/>
+{{end}}{{range .Labels}}<text class="htx {{.Class}}" x="{{.X}}" y="{{.Y}}" dy="4.5" text-anchor="{{.Anchor}}">{{.Text}}</text>
+{{end}}
+{{range .Hits}}<a href="{{.Href}}" tabindex="-1"><rect class="hf-hit" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}"><title>{{.Tip}}</title></rect></a>{{end}}
+</svg>{{end}}{{end}}
+{{define "histnav"}}<div class="kindbar histnav"><span>History</span><div class="seg" role="group" aria-label="History pages"><a href="/history"{{if eq . "overview"}} class="on" aria-current="true"{{end}}>Overview</a><a href="/history/changes"{{if eq . "changes"}} class="on" aria-current="true"{{end}}>Weekly changes</a><a href="/history/trends"{{if eq . "trends"}} class="on" aria-current="true"{{end}}>Trends</a><a href="/history/day"{{if eq . "day"}} class="on" aria-current="true"{{end}}>Open on a day</a><a href="/history/cve"{{if eq . "cve"}} class="on" aria-current="true"{{end}}>CVE timeline</a><a href="/history/package"{{if eq . "package"}} class="on" aria-current="true"{{end}}>Package</a></div></div>{{end}}
+{{define "sevblock"}}{{$b := .}}{{if .NDays}}<div class="hgrid hg{{len .Panels}}">{{range .Panels}}<section class="hpanel" aria-label="{{.Name}}">
+<header><span class="hpn"><svg class="sw ll" viewBox="0 0 28 10" aria-hidden="true" focusable="false"><path class="hf-l {{.Line}}" d="M0,5H28"/><path class="hf-m {{.Mark}}" d="{{.MarkD}}"/></svg>{{.Name}}</span><strong class="hpv">{{.Now}}</strong></header>
+{{if .HasDelta}}<small class="hpd">{{.Delta}}</small>{{end}}
+{{if $b.Draw}}{{template "fleetchart" .Chart}}{{end}}
+</section>{{end}}</div>
+{{if .Draw}}<small>{{.NDays}} snapshot days, {{.Range}} (UTC); every panel has its own scale, starting at 0. The number is the last snapshot day.{{range .RuleNotes}} <span class="rulenote">{{.}}</span>{{end}}</small>
+{{else}}<small>{{.NDays}} snapshot day(s) so far. The lines appear after 4 days with a snapshot; until then the panels show the latest numbers.</small>{{end}}{{end}}{{end}}
+{{define "weekblock"}}{{if .NWeeks}}{{if .Draw}}{{template "fleetchart" .Chart}}
+<ul class="legend inline">{{range .Legend}}<li><svg class="sw ll" viewBox="0 0 28 10" aria-hidden="true" focusable="false"><path class="hf-l {{.Line}}" d="M0,5H28"/><path class="hf-m {{.Mark}}" d="{{.MarkD}}"/></svg><span>{{.Text}}</span></li>{{end}}</ul>{{end}}
+<div class="hkpis">{{range .KPIs}}<div class="hkpi"><h3>{{.Title}} <small>{{.Sub}}</small></h3>{{range .Items}}<p><strong>{{.Value}}</strong> {{.Label}}{{if .Delta}} <small class="hpd">{{.Delta}}</small>{{end}}</p>{{end}}</div>{{end}}</div>
+{{if not .Draw}}<p class="hnote">A chart appears after 4 weeks of data ({{.NWeeks}} so far).</p>{{end}}{{else}}<p>No week with data in this range yet.</p>{{end}}{{end}}

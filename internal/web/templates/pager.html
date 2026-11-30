@@ -1,0 +1,8 @@
+{{/* Generic partials of a server-side sorted and paged table; the data is a *ListView. */}}
+{{define "sorthead"}}{{range .Heads}}{{if not .BarOnly}}<th{{if .NoSort}} class="nosort"{{else if .Num}} class="num"{{end}}{{if .Aria}} aria-sort="{{.Aria}}"{{end}}>{{if .URL}}<a class="sortlink" href="{{.URL}}">{{.Label}}{{if .Arrow}} <span class="arrow" aria-hidden="true">{{.Arrow}}</span>{{end}}</a>{{else}}{{.Label}}{{end}}</th>{{end}}{{end}}{{end}}
+
+{{define "sortbar"}}<div class="kindbar"><span>Sort by</span><span class="seg" role="group" aria-label="Sort">{{range .Heads}}{{if .URL}}<a href="{{.URL}}"{{if .Aria}} class="on" aria-current="true"{{end}}>{{.Label}}{{if .Arrow}} <span class="arrow" aria-hidden="true">{{.Arrow}}</span>{{end}}</a>{{end}}{{end}}</span></div>{{end}}
+
+{{define "pagesize"}}<form method="get" action="{{.Path}}{{if .Anchor}}#{{.Anchor}}{{end}}" class="pagesize">{{range .Hidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<label>Items per page <select name="{{if .PerName}}{{.PerName}}{{else}}per{{end}}" data-autosubmit>{{range .PerOpts}}<option value="{{.N}}"{{if .Sel}} selected{{end}}>{{.N}}</option>{{end}}</select></label> <button type="submit">Apply</button></form>{{end}}
+
+{{define "pager"}}{{if or .PrevURL .NextURL}}<div class="pager" role="navigation" aria-label="Pages">{{if .PrevURL}}<a href="{{.PrevURL}}" rel="prev">&lsaquo; Previous</a>{{else}}<span class="off">&lsaquo; Previous</span>{{end}}<span class="pos">{{if .First}}{{.First}}&ndash;{{.Last}} of {{.Total}} &middot; {{end}}Page {{.Page}} of {{.Pages}}</span>{{if .NextURL}}<a href="{{.NextURL}}" rel="next">Next &rsaquo;</a>{{else}}<span class="off">Next &rsaquo;</span>{{end}}</div>{{end}}{{end}}

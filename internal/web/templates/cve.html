@@ -1,0 +1,37 @@
+{{define "content"}}{{with .CVE}}
+<p class="crumb"><a href="/vulns">Vulnerabilities</a> <span aria-hidden="true">/</span> <span>{{.ID}}</span></p>
+<section class="card" id="cve-head"><div class="ch">{{if .Severity}}<span class="sev-{{.Severity}}">{{.Severity}}</span>{{end}}{{if .Tier}}{{template "tierbadge" .Tier}}{{end}}
+<span class="cnt">{{if .State}}no open finding{{else}}{{.Open}} open finding{{if ne .Open 1}}s{{end}} on {{.Hosts}} host{{if ne .Hosts 1}}s{{end}}{{if ne .Total .Open}}, {{.Total}} with assessed ones{{end}}{{end}}</span></div>
+<div class="cb">
+{{if .Title}}<p><strong>{{.Title}}</strong></p>{{end}}
+{{if .State}}<p>{{.State}}</p>{{else if .Why}}{{template "why" .Why}}{{else}}<p><small>No open finding: every finding of this CVE in your scope is assessed as not affected.</small></p>{{end}}
+{{if .HasSample}}{{with .Sample}}<p><small>Attack path: {{template "vec" .}}. Impact: {{template "impact" .}}.</small></p>{{end}}{{end}}
+{{if .Description}}{{if gt (len .Description) 400}}<details class="fold cvedesc-fold"><summary>Description ({{len .Description}} characters)</summary><p class="cvedesc">{{.Description}}</p></details>{{else}}<p class="cvedesc">{{.Description}}</p>{{end}}{{else}}<p><small>No description is stored for this CVE.</small></p>{{end}}
+<p class="cvelinks">{{if .NVD}}<a href="{{.NVD}}" rel="noreferrer noopener">NVD</a>{{end}}{{if .RefURL}}{{if .NVD}} &middot; {{end}}<a href="{{.RefURL}}" rel="noreferrer noopener">Advisory</a>{{end}}{{if .DebianTracker}} &middot; <a href="{{.DebianTracker}}" rel="noreferrer noopener">Debian security tracker</a>{{end}}{{if .History}}{{if or .NVD .DebianTracker .RefURL}} &middot; {{end}}<a href="/history/cve?id={{.ID}}">History of this CVE</a>{{end}}</p>
+</div></section>
+
+{{if .Rows}}<section class="card" id="affected"><div class="ch"><h2>Affected here</h2><span class="cnt">{{len .Rows}}{{if .Truncated}} of {{.Total}}{{end}} finding{{if ne (len .Rows) 1}}s{{end}}</span></div>
+<div class="tw"><table class="cvetable">
+<tr><th>Host</th><th>Location</th><th>Package</th><th>Installed</th><th>Fixed in</th><th>Status</th><th>First seen</th><th>Action</th></tr>
+{{range .Rows}}<tr>
+<td><a href="/hosts/{{.Host}}">{{.Host}}</a></td>
+<td>{{if .Container}}container {{.Container}}{{if .ImageRef}}<br><small>{{.ImageRef}}</small>{{end}}{{else}}host package{{end}}</td>
+<td class="mono">{{.DisplayPkg}}{{if .Path}}<br><code>{{.Path}}</code>{{end}}</td>
+<td class="mono">{{.Installed}}</td>
+<td class="mono">{{if .FixedVersion}}{{.FixedVersion}}{{else}}<span class="nofix">NO FIX</span>{{end}}</td>
+<td data-sort="{{.StatusRank}}">{{.StatusText}}{{template "assessbadge" .ListedFinding}}</td>
+<td data-sort="{{.FirstSeen}}">{{if .FirstSeen}}{{ts .FirstSeen}}{{if .SeenSinceStart}} <small class="tag" title="The container was already running when recording started. The finding may be older.">(since recording started)</small>{{end}}{{else}}unknown{{end}}</td>
+<td>{{if not .Container}}<a href="/hosts/{{.Host}}/assess?cve={{$.CVE.ID}}">assess</a>{{else if .Image}}<a href="/hosts/{{.Host}}/assess?cve={{$.CVE.ID}}&amp;image={{.Image}}">assess</a>{{end}}</td>
+</tr>
+{{end}}</table></div>
+{{if .Truncated}}<p class="cardnote">The table shows the first {{len .Rows}} of {{.Total}} findings.</p>{{end}}
+</section>{{end}}
+
+{{if .Assessments}}<section class="card" id="assessments"><div class="ch"><h2>Assessments</h2><span class="cnt">{{len .Assessments}}</span></div>
+<div class="tw"><table>
+<tr><th>Host</th><th>State</th><th>Why</th><th>Note</th><th>By</th><th>When</th><th>Expires</th></tr>
+{{range .Assessments}}{{with .Assessment}}<tr><td>{{.Host}}{{if .Image}}<br><small>image {{.Image}}</small>{{end}}</td><td>{{.State}}{{if .Expired}} <small>(expired)</small>{{end}}</td><td class="txt">{{.Justification}}</td><td class="txt">{{.Note}}</td><td>{{.Actor}}</td><td data-sort="{{.CreatedAt}}">{{ts .CreatedAt}}</td><td data-sort="{{.ExpiresAt}}">{{if .ExpiresAt}}{{ts .ExpiresAt}}{{else}}never{{end}}</td></tr>
+{{end}}{{end}}</table></div></section>{{end}}
+
+<p class="cardnote"><small><a href="/vulns?q={{.ID}}">Show these findings in the list</a></small></p>
+{{end}}{{end}}

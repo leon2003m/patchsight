@@ -1,0 +1,248 @@
+# PatchSight production stack: Traefik (TLS from step-ca) -> oauth2-proxy (Keycloak) -> PatchSight (compose service `patchsight`).
+# Derived from lab/auth/compose.yaml without the lab parts (no Keycloak, no published debug ports,
+# no plain http, no host-uid trick). Procedure: docs/RUNBOOK.md. Values: deploy/.env.example.
+#
+#   docker compose -f deploy/compose.yaml --env-file deploy/.env up -d
+#
+# Keycloak and step-ca are NOT part of this stack: they are your existing services.
+name: patchsight
+
+networks:
+  edge:            # traefik <-> oauth2-proxy; the only network with a published port
+    ipam:
+      config:
+        - subnet: ${PW_EDGE_SUBNET:-10.77.44.0/24}      # fixed: the Docker default pool can shadow a real LAN
+  backend:         # PatchSight only: outbound to Zabbix / Rocket.Chat / Matrix. Nothing else is attached.
+    ipam:
+      config:
+        - subnet: ${PW_BACKEND_SUBNET:-10.77.45.0/24}
+
+volumes:
+  pw-data:         # SQLite DB (+ WAL), KILL switch file, Trivy DB cache
+  pw-sock:         # UI unix socket, shared by PatchSight and oauth2-proxy ONLY
+  pw-status:       # status API unix socket, shared by PatchSight and status-bridge ONLY
+  traefik-acme:    # ACME account and issued certificates (acme.json)
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "5"}
+
+services:
+  volume-init:      # one-shot: give the volumes to uid 65532 (the "nonroot" user of the PatchSight image)
+    image: busybox:1.38.0
+    user: "0:0"
+    command: ["chown", "-R", "65532:65532", "/data", "/run/pw", "/run/pwstatus", "/acme"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    network_mode: none
+    volumes: [pw-data:/data, pw-sock:/run/pw, pw-status:/run/pwstatus, traefik-acme:/acme]
+
+  patchsight:
+    <<: *hardened
+    # The default image is built on the host. Release tags also publish ghcr.io/<owner>/patchsight:X.Y.Z (see docs/INSTALL.md, section 3). Build with
+    #   docker compose -f deploy/compose.yaml --env-file deploy/.env build patchsight
+    image: ${PW_IMAGE:-patchsight:local}
+    pull_policy: never
+    build: {context: .., dockerfile: Dockerfile}
+    # No `ports:`, and the app listens on a unix socket only (listen = "unix:/run/pw/web.sock").
+    user: "65532:65532"
+    depends_on:
+      volume-init: {condition: service_completed_successfully}
+    networks: [backend]
+    tmpfs:
+      - /tmp:size=128m,mode=1777    # trivy scans write their SBOM and working files here (root fs is read-only)
+    volumes:
+      - pw-data:/data
+      - pw-sock:/run/pw
+      - pw-status:/run/pwstatus
+      - ${PW_CONFIG_FILE:?set PW_CONFIG_FILE in .env}:/etc/patchsight/config.toml:ro
+    secrets:
+      - zabbix_token
+      - audit_key
+    mem_limit: 1g
+    cpus: 2
+    pids_limit: 256
+
+  oauth2-proxy:
+    <<: *hardened
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6-alpine
+    user: "65532:65532"
+    depends_on:
+      patchsight: {condition: service_started}
+    networks: [edge]
+    # No published port: only traefik reaches it, over the edge network.
+    volumes:
+      - pw-sock:/run/pw
+      - ${PW_CA_ROOT_FILE:?set PW_CA_ROOT_FILE in .env}:/run/ca/root.crt:ro
+    secrets:
+      - oauth2_client_secret
+      - oauth2_cookie_secret
+    command:
+      - --provider=keycloak-oidc
+      - --oidc-issuer-url=${PW_OIDC_ISSUER:?set PW_OIDC_ISSUER in .env}
+      - --provider-ca-file=/run/ca/root.crt
+      # true: also trust the public CAs of the image, for a Keycloak with e.g. a Let's Encrypt certificate
+      - --use-system-trust-store=${PW_OIDC_USE_SYSTEM_TRUST:-false}
+      - --client-id=${PW_OIDC_CLIENT_ID:-patchsight}
+      - --client-secret-file=/run/secrets/oauth2_client_secret
+      - --cookie-secret-file=/run/secrets/oauth2_cookie_secret
+      - --redirect-url=https://${PW_HOST:?set PW_HOST in .env}/oauth2/callback
+      - --code-challenge-method=S256
+      - --scope=openid email profile
+      - --oidc-groups-claim=groups
+      # Only these groups may log in at all (everybody else gets 403 from the proxy).
+      - --allowed-group=patchsight-viewer
+      - --allowed-group=patchsight-admin
+      # legacy name, remove after migration: members of the old Keycloak groups keep access until moved
+      - --allowed-group=patchwarden-viewer
+      - --allowed-group=patchwarden-admin
+      - --email-domain=*              # access is decided by the groups above, not by the mail domain
+      - --http-address=0.0.0.0:4180
+      - --upstream=unix:///run/pw/web.sock
+      - --reverse-proxy=false         # ignore client-supplied X-Forwarded-* / X-Real-IP; redirect-url is explicit
+      - --pass-user-headers=true
+      - --pass-access-token=false
+      - --pass-authorization-header=false
+      - --skip-provider-button=true
+      - --cookie-secure=true
+      - --cookie-samesite=lax
+      - --cookie-name=_pw_proxy
+      - --cookie-expire=8h            # hard limit of a login
+      - --cookie-refresh=15m          # groups are re-checked at Keycloak every 15 minutes
+      - --cookie-csrf-per-request=true # one CSRF cookie per login attempt: parallel tabs no longer end on the 403 page
+      - --cookie-csrf-expire=30m      # a login started and finished later than this starts over
+      - --insecure-oidc-allow-unverified-email=false
+      - --silence-ping-logging=true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4180/ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    mem_limit: 256m
+    cpus: 1
+    pids_limit: 128
+
+  # --- TLS termination, routing, and the Basic-Auth-protected status API for Zabbix ---
+  # Traefik cannot use a unix socket as upstream, so the status-bridge sidecar (below) shares
+  # Traefik's network namespace and forwards 127.0.0.1:8081 to the status socket.
+  traefik:
+    <<: *hardened
+    image: traefik:v3.7.13
+    user: "65532:65532"
+    depends_on:
+      volume-init: {condition: service_completed_successfully}
+    networks: [edge]
+    ports:
+      - "${PW_BIND_IP:-0.0.0.0}:443:443"
+      - "${PW_BIND_IP:-0.0.0.0}:80:80"       # only redirects to https; remove if you do not want port 80
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0   # lets the non-root traefik user bind 80/443 (namespaced, container only)
+    environment:
+      PW_HOST: ${PW_HOST:?set PW_HOST in .env}      # read by the {{ env "PW_HOST" }} templates in traefik-dynamic.yaml
+      # Trust the internal CA when talking to the ACME directory of step-ca.
+      LEGO_CA_CERTIFICATES: /run/ca/root.crt
+    volumes:
+      - ./traefik-dynamic.yaml:/etc/traefik/dynamic.yaml:ro
+      - traefik-acme:/acme
+      - ${PW_CA_ROOT_FILE}:/run/ca/root.crt:ro
+    secrets:
+      - status_htpasswd
+    command:
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entryPoint.to=websecure
+      - --entrypoints.web.http.redirections.entryPoint.scheme=https
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.ping.address=127.0.0.1:8082
+      - --ping=true
+      - --ping.entrypoint=ping
+      - --providers.file.filename=/etc/traefik/dynamic.yaml
+      - --providers.file.watch=false
+      - --certificatesresolvers.stepca.acme.caserver=${PW_ACME_CA_SERVER:?set PW_ACME_CA_SERVER in .env}
+      - --certificatesresolvers.stepca.acme.storage=/acme/acme.json
+      - --certificatesresolvers.stepca.acme.tlschallenge=true
+      # Traefik assumes 90-day certificates unless told otherwise; its renewal timing follows this value.
+      - --certificatesresolvers.stepca.acme.certificatesduration=${PW_ACME_CERT_HOURS:-24}
+      - --global.checknewversion=false
+      - --global.sendanonymoususage=false
+      - --log.level=INFO
+      - --accesslog=true
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping", "--ping.entrypoint=ping", "--entrypoints.ping.address=127.0.0.1:8082"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    mem_limit: 256m
+    cpus: 1
+    pids_limit: 128
+
+  status-bridge:
+    <<: *hardened
+    image: alpine/socat:1.8.0.3
+    user: "65532:65532"
+    network_mode: "service:traefik"
+    depends_on:
+      volume-init: {condition: service_completed_successfully}
+      patchsight: {condition: service_started}
+      traefik: {condition: service_started}
+    volumes:
+      - pw-status:/run/pwstatus
+    command: ["TCP-LISTEN:8081,bind=127.0.0.1,reuseaddr,fork", "UNIX-CONNECT:/run/pwstatus/status.sock"]
+    mem_limit: 32m
+    cpus: 0.5
+    pids_limit: 64
+
+  # Manual job, not started by `up`:  docker compose ... run --rm trivy-db
+  # Refreshes the Trivy vulnerability DB in the PatchSight data volume. PatchSight itself never
+  # downloads it. Needs outbound access to the Trivy DB registries (or a mirror, see the runbook).
+  # `trivy-db-refresh` (a patchsight subcommand) downloads into a temp dir on the volume (so Trivy's
+  # "NextUpdate is in the future, skip" never keeps an old DB), validates it and swaps it in atomically.
+  # Arguments after "--" go to trivy, e.g. "--", "--db-repository", "<mirror>/trivy-db:2".
+  # The same run also refreshes the Java DB (java-db/ in the cache dir), which Trivy needs to scan
+  # jars offline; without it every image containing jars fails with "Unable to initialize the Java DB".
+  # Its repository is taken from "-java-db-repository <mirror>/trivy-java-db:1" (own flag, before "--"),
+  # or derived from "--db-repository <prefix>/trivy-db:N" as <prefix>/trivy-java-db:1. A Java DB
+  # failure keeps the old Java DB, leaves the vulnerability DB result alone and makes the job exit 1.
+  # The Java DB download (about 1 GB) is skipped when the manifest digest in the registry is the one
+  # of the installed Java DB, and refused before it starts when the volume has too little free space
+  # (docs/RUNBOOK.md, section 11.4).
+  # Example:
+  #   command: ["trivy-db-refresh", "-trivy", "/usr/local/bin/trivy", "-cache-dir", "/data/trivy-cache",
+  #             "-java-db-repository", "harbor.example/ghcr/aquasecurity/trivy-java-db:1", "--", "--db-repository", "harbor.example/ghcr/aquasecurity/trivy-db:2"]
+  trivy-db:
+    profiles: ["tools"]
+    image: ${PW_IMAGE:-patchsight:local}
+    pull_policy: never
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/patchsight"]
+    command: ["trivy-db-refresh", "-trivy", "/usr/local/bin/trivy", "-cache-dir", "/data/trivy-cache"]
+    networks: [backend]
+    environment:
+      TMPDIR: /data/trivy-cache      # the DB tarball is too big for a small tmpfs (trivy itself gets TMPDIR inside the refresh temp dir)
+    volumes:
+      - pw-data:/data
+    mem_limit: 1g
+    cpus: 2
+
+# Secret files live on the host (docs/RUNBOOK.md, "Secrets"). They are bind-mounted read-only at
+# /run/secrets/<name>; the containers run as uid/gid 65532, so the files must be readable by it.
+secrets:
+  zabbix_token:
+    file: ${PW_SECRETS_DIR:?set PW_SECRETS_DIR in .env}/zabbix_token
+  audit_key:
+    file: ${PW_SECRETS_DIR}/audit_key
+  oauth2_client_secret:
+    file: ${PW_SECRETS_DIR}/oauth2_client_secret
+  oauth2_cookie_secret:
+    file: ${PW_SECRETS_DIR}/oauth2_cookie_secret
+  status_htpasswd:
+    file: ${PW_SECRETS_DIR}/status_htpasswd

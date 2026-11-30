@@ -1,0 +1,156 @@
+zabbix_export:
+  version: '8.0'
+  template_groups:
+    - uuid: 2a2ce978d1f142458ddd52e17a73fd49
+      name: Templates
+  templates:
+    - uuid: 953d0a104cf34d3cb40b178319c49fb8
+      template: PatchSight
+      name: PatchSight
+      description: 'Inventory items for PatchSight (docs/ZABBIX-KEYS.md v1). Needs the PatchSight UserParameters on the agent (lab/agent/).'
+      groups:
+        - name: Templates
+      items:
+        - uuid: b3815584cfb94f66a0102cd18075bfc5
+          name: 'PatchSight: dpkg inventory'
+          key: patchsight.dpkg
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Installed dpkg packages, ZABBIX-KEYS v1 (#pw-v1 dpkg).'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: dfe9c545c75e44cc96c098301567dbf8
+          name: 'PatchSight: apt upgradable'
+          key: patchsight.apt.upgradable
+          type: ZABBIX_ACTIVE
+          timeout: 120s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Pending upgrades from `apt-get -s dist-upgrade`, ZABBIX-KEYS v1 (#pw-v1 apt-upgradable). Reflects the host''s last apt update.'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: e0ef30ee59be4f0e93d4ebb731578c71
+          name: 'PatchSight: reboot required'
+          key: patchsight.reboot.required
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 10m
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: '0/1: /var/run/reboot-required exists.'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: b1093bc6b69f47e3889c0707d07363d1
+          name: 'PatchSight: container type'
+          key: patchsight.virt.container
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'lxc, docker, ... or none: this host runs the kernel of its host (systemd-detect-virt -c). Its kernel packages then have no effect (docs/KERNEL-NOISE.md). Unsupported = unknown.'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: 6d0f3a52c81e4b7f9a14e2d7b3c58f06
+          name: 'PatchSight: machine type'
+          key: patchsight.virt.machine
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'kvm, vmware, ... = virtual machine (systemd-detect-virt -v), none = physical hardware. Used for the machine type filter on /vulns and the host lists. Unsupported = unknown.'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: b7d51a721b24465489acceecab6bf7cf
+          name: 'PatchSight: OS information'
+          key: system.sw.os.get
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Zabbix agent 2 OS info (JSON).'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: 63d0e17d49dd4185bf62cc14ade89b7c
+          name: 'PatchSight: docker containers'
+          key: patchsight.docker.containers
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 10m
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Containers with running image digest, ZABBIX-KEYS v1 (#pw-v1 docker). Header only on hosts without Docker.'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: 8103910d657f43c39675e2ab95cff496
+          name: 'PatchSight: packages outside the distribution'
+          key: patchsight.dpkg.origin
+          type: ZABBIX_ACTIVE
+          timeout: 120s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'dpkg packages not from a Debian/Ubuntu archive (apt Release origin), ZABBIX-KEYS (#pw-v1 dpkg-origin). Not covered by the CVE scan.'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: 8dd1bff26b614df2a73e950837115a17
+          name: 'PatchSight: unmanaged files'
+          key: patchsight.unmanaged.files
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Software in /opt and /usr/local not owned by dpkg, ZABBIX-KEYS (#pw-v1 unmanaged-files). Not covered by the CVE scan.'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: 1f9eac81d7e64a3da3c1db1b0357eadd
+          name: 'PatchSight: unmanaged running programs'
+          key: patchsight.unmanaged.procs
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Running executables/scripts not owned by dpkg, ZABBIX-KEYS (#pw-v1 unmanaged-procs). Not covered by the CVE scan.'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: c6aad43f09644bb5b5790b06f034e90e
+          name: 'PatchSight: Python, npm and composer packages'
+          key: patchsight.lang
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Python (pip, venv, ~/.local), npm and composer (PHP applications from release tarballs and their libraries) packages from package metadata, written nightly by pw-lang-scan.service (root), ZABBIX-KEYS (#pw-v1 lang). CVE-matched by Trivy via GitHub advisories.'
+          tags:
+            - tag: component
+              value: patchsight

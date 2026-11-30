@@ -1,0 +1,61 @@
+---
+# Wait until every container of the compose stack in {{ stack_dir }} is healthy.
+# Inputs: hw_timeout, hw_soak (seconds), hw_expect_digest (sha256:... the main image must be).
+# Containers with a HEALTHCHECK must reach "healthy" within hw_timeout; containers without one must
+# be running, not restarting, and have a RestartCount of 0 after a hw_soak second soak window.
+- name: List all containers of the stack
+  ansible.builtin.command:
+    argv: [docker, compose, ps, -a, -q]
+    chdir: "{{ stack_dir }}"
+  register: hw_ids
+  changed_when: false
+  failed_when: hw_ids.rc != 0 or hw_ids.stdout_lines | length == 0
+
+- name: Wait for healthy (stops early on unhealthy or a restart)
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'inspect', '--format', fmt_health] + hw_ids.stdout_lines }}"
+  register: hw_st
+  changed_when: false
+  retries: "{{ ((hw_timeout | int) / 3) | int }}"
+  delay: 3
+  until: >-
+    hw_st.stdout_lines | select('search', '[|]unhealthy[|]') | list | length > 0
+    or hw_st.stdout_lines | select('search', '[|][1-9][0-9]*$') | list | length > 0
+    or hw_st.stdout_lines | reject('match', '^running[|](healthy|none)[|]') | list | length == 0
+
+- name: Soak window for containers without a HEALTHCHECK
+  ansible.builtin.wait_for:
+    timeout: "{{ hw_soak | int }}"
+  when: hw_st.stdout_lines | select('search', '[|]none[|]') | list | length > 0
+
+- name: Final state of all containers
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'inspect', '--format', fmt_health] + hw_ids.stdout_lines }}"
+  register: hw_fin
+  changed_when: false
+
+- name: Every container must be healthy (or soaked) and never have restarted
+  ansible.builtin.assert:
+    that:
+      - hw_fin.stdout_lines | reject('match', '^running[|](healthy|none)[|]0$') | list | length == 0
+    fail_msg: "unhealthy: {{ hw_fin.stdout_lines | join(' ; ') }} (state|health|restarts)"
+    quiet: true
+
+- name: Image digests behind the running containers
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'inspect', '--format', fmt_imgid] + hw_ids.stdout_lines }}"
+  register: hw_imgids
+  changed_when: false
+
+- name: Repo digests of those images
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'image', 'inspect', '--format', fmt_digests] + (hw_imgids.stdout_lines | unique) }}"
+  register: hw_digs
+  changed_when: false
+
+- name: The expected digest must be what runs
+  ansible.builtin.assert:
+    that:
+      - hw_digs.stdout is search(hw_expect_digest | regex_escape)
+    fail_msg: "running image digest is not {{ hw_expect_digest }}"
+    quiet: true

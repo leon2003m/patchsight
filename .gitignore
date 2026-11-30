@@ -1,0 +1,21 @@
+# binaries
+/bin/
+/patchsight
+*.test
+*.out
+
+# runtime data and secrets
+/data/
+/secrets/
+*.db
+*.db-wal
+*.db-shm
+*.sock
+/config.toml
+*.key
+*.pem
+.env
+
+# lab/auth runtime secrets
+lab/auth/.secrets/
+__pycache__/
