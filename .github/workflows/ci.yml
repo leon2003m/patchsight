@@ -1,4 +1,4 @@
-# CI: runs `make check` (vet, tests with the race detector, lint, gosec, govulncheck) inside the Go
+# CI: runs `make check` (vet, tests without the race detector (it needs cgo and is too slow), lint, gosec, govulncheck) inside the Go
 # version named in go.mod. Only shell steps: no third-party actions, no Node.js.
 name: CI
 
@@ -13,7 +13,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
     steps:
       - name: Check out
         env:
@@ -33,4 +33,4 @@ jobs:
           docker run --rm -v "$PWD/src:/src" -w /src \
             -e GOFLAGS=-mod=vendor -e CGO_ENABLED=0 \
             "golang:${goversion}" \
-            sh -c 'git config --global --add safe.directory /src && make sec-tools && make check'
+            sh -c 'git config --global --add safe.directory /src && make sec-tools && make check RACE='

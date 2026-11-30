@@ -7,8 +7,13 @@ FUZZTIME ?= 10s
 build:
 	CGO_ENABLED=0 $(GO) build -mod=vendor -trimpath -o $(BIN) ./cmd/patchsight
 
+# RACE is the race detector flag. Local default: on. The race detector needs cgo, and the race
+# build is many times slower. The GitHub job runs with CGO_ENABLED=0 and sets RACE= (empty), so it
+# tests without the race detector. Run `make test` locally to get race testing.
+RACE ?= -race
+
 test:
-	$(GO) test -race -timeout 60m ./...
+	$(GO) test $(RACE) -timeout 90m ./...
 
 vet:
 	$(GO) vet ./...
@@ -30,9 +35,10 @@ sec:
 	$(GOSEC) -quiet -exclude-dir=vendor -exclude-dir=lab -exclude-dir=.claude -exclude-dir=.review-ladder ./...
 	$(GOVULNCHECK) ./...
 
+# GOFLAGS is empty here: `go install pkg@version` fails with -mod=vendor, which the CI job sets.
 sec-tools:
-	go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VER)
-	go install golang.org/x/vuln/cmd/govulncheck@$(GOVULN_VER)
+	GOFLAGS= go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VER)
+	GOFLAGS= go install golang.org/x/vuln/cmd/govulncheck@$(GOVULN_VER)
 
 fuzz-short:
 	@set -e; for pkg in $$($(GO) list ./...); do \

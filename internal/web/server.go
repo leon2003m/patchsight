@@ -500,7 +500,7 @@ func wbr(s string) template.HTML {
 			b.WriteString("<wbr>")
 		}
 	}
-	return template.HTML(b.String())
+	return template.HTML(b.String()) // #nosec G203 -- every rune is escaped above; only <wbr> is added
 }
 
 func shortDigest(s string) string {

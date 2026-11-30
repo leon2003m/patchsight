@@ -960,7 +960,7 @@ func (c *rowCols) hashes(seed maphash.Seed) (g, im colsHash) {
 	num := func(h *maphash.Hash, n int64) {
 		var b [8]byte
 		for i := range b {
-			b[i] = byte(n >> (8 * i))
+			b[i] = byte(n >> (8 * i)) // #nosec G115 -- keeps the low byte on purpose
 		}
 		_, _ = h.Write(b[:])
 	}

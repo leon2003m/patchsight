@@ -97,7 +97,7 @@ func (s *Store) rebuildFunnelImages(ctx context.Context, tx *sql.Tx, floor float
 	if _, err := tx.ExecContext(ctx, `DELETE FROM funnel_images`); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO funnel_images(digest,ncve,nfind,nkev,worst) `+funnelImageUnitsSQL("1=1", floor))
+	_, err := tx.ExecContext(ctx, `INSERT INTO funnel_images(digest,ncve,nfind,nkev,worst) `+funnelImageUnitsSQL("1=1", floor)) // #nosec G202 -- constant SQL fragments, floor is a float, values bound
 	return err
 }
 
@@ -131,13 +131,13 @@ func (s *Store) refreshFunnelImage(ctx context.Context, tx *sql.Tx, digest strin
 	if _, err := tx.ExecContext(ctx, `DELETE FROM funnel_images WHERE digest=?1`, digest); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO funnel_images(digest,ncve,nfind,nkev,worst) `+funnelImageDigestSQL(s.thirdEPSSFloor()), digest)
+	_, err := tx.ExecContext(ctx, `INSERT INTO funnel_images(digest,ncve,nfind,nkev,worst) `+funnelImageDigestSQL(s.thirdEPSSFloor()), digest) // #nosec G202 -- constant SQL fragments, floor is a float, values bound
 	return err
 }
 
 // verifyFunnelImages recomputes funnel_images from the findings and compares.
 func (s *Store) verifyFunnelImages(ctx context.Context, tx *sql.Tx, cmp func(name, cols, a, b string) error) error {
-	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE chk_funnel_images AS SELECT * FROM (SELECT digest,ncve,nfind,nkev,worst FROM funnel_images WHERE 0) UNION ALL SELECT * FROM (`+funnelImageUnitsSQL("1=1", s.thirdEPSSFloor())+`)`); err != nil {
+	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE chk_funnel_images AS SELECT * FROM (SELECT digest,ncve,nfind,nkev,worst FROM funnel_images WHERE 0) UNION ALL SELECT * FROM (`+funnelImageUnitsSQL("1=1", s.thirdEPSSFloor())+`)`); err != nil { // #nosec G202 -- constant SQL fragments, floor is a float, values bound
 		return err
 	}
 	if err := cmp("funnel_images", "digest,ncve,nfind,nkev,worst", "funnel_images", "chk_funnel_images"); err != nil {

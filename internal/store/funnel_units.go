@@ -45,7 +45,7 @@ func (s *Store) refreshFunnelUnits(ctx context.Context, tx *sql.Tx, where string
 	if _, err := tx.ExecContext(ctx, `DELETE FROM funnel_units WHERE `+where, args...); err != nil { // #nosec G202 -- constant fragment
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO funnel_units(`+funnelUnitCols+`) `+funnelUnitRowsSQL(where, s.thirdEPSSFloor()), args...)
+	_, err := tx.ExecContext(ctx, `INSERT INTO funnel_units(`+funnelUnitCols+`) `+funnelUnitRowsSQL(where, s.thirdEPSSFloor()), args...) // #nosec G202 -- constant SQL fragments, floor is a float, values bound
 	return err
 }
 
@@ -63,13 +63,13 @@ func (s *Store) rebuildFunnelUnitsAt(ctx context.Context, tx *sql.Tx, floor floa
 	if _, err := tx.ExecContext(ctx, `DELETE FROM funnel_units`); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO funnel_units(`+funnelUnitCols+`) `+funnelUnitRowsSQL("1=1", floor)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO funnel_units(`+funnelUnitCols+`) `+funnelUnitRowsSQL("1=1", floor)); err != nil { // #nosec G202 -- constant SQL fragments, floor is a float, values bound
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM funnel_act`); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO funnel_act(cve) `+actSetSQL(floor)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO funnel_act(cve) `+actSetSQL(floor)); err != nil { // #nosec G202 -- constant SQL fragments, floor is a float, values bound
 		return err
 	}
 	if err := s.rebuildFunnelImages(ctx, tx, floor); err != nil {
@@ -95,7 +95,7 @@ func (s *Store) refreshFunnelAct(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM act_now`); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO act_now(cve) `+actSetSQL(floor)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO act_now(cve) `+actSetSQL(floor)); err != nil { // #nosec G202 -- constant SQL fragments, floor is a float, values bound
 		return err
 	}
 	diff, err := queryAllTx(ctx, tx, `SELECT cve FROM act_now WHERE cve NOT IN (SELECT cve FROM funnel_act) UNION ALL SELECT cve FROM funnel_act WHERE cve NOT IN (SELECT cve FROM act_now)`,
@@ -187,7 +187,7 @@ func (s *Store) ensureFunnelUnitsNow(ctx context.Context) error {
 
 // verifyFunnelUnits recomputes funnel_units from the groups and compares.
 func (s *Store) verifyFunnelUnits(ctx context.Context, tx *sql.Tx, cmp func(name, cols, a, b string) error) error {
-	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE chk_funnel AS SELECT * FROM (SELECT host,ecosystem,pkg,ver,kernel,ncve,worst,members FROM funnel_units WHERE 0) UNION ALL `+funnelUnitRowsSQL("1=1", s.thirdEPSSFloor())); err != nil {
+	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE chk_funnel AS SELECT * FROM (SELECT host,ecosystem,pkg,ver,kernel,ncve,worst,members FROM funnel_units WHERE 0) UNION ALL `+funnelUnitRowsSQL("1=1", s.thirdEPSSFloor())); err != nil { // #nosec G202 -- constant SQL fragments, floor is a float, values bound
 		return err
 	}
 	if err := cmp("funnel_units", funnelUnitCols, "funnel_units", "chk_funnel"); err != nil {
