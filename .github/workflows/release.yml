@@ -79,5 +79,9 @@ jobs:
         run: |
           set -eu
           cd src
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --notes-from-tag \
-            --title "PatchSight $GITHUB_REF_NAME"
+          # gh does not accept --notes-from-tag together with --repo. Read the annotated tag message here.
+          test "$(git cat-file -t "$GITHUB_REF")" = tag || { echo "$GITHUB_REF_NAME is not an annotated tag" >&2; exit 1; }
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+          test -s "$RUNNER_TEMP/notes.md" || { echo "tag message of $GITHUB_REF_NAME is empty" >&2; exit 1; }
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --notes-file "$RUNNER_TEMP/notes.md" --title "PatchSight $GITHUB_REF_NAME"
