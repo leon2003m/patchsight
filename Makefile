@@ -68,9 +68,9 @@ check: vet test lint sec deadcode dupl export-check config-keys
 config-keys:
 	python3 -I deploy/check-config-keys.py
 
-# Proof checks for the export and the default binary (see scripts/export-check.sh).
+# Proof checks for the export and the default binary. The check script is internal: the public tree skips it.
 export-check:
-	sh scripts/export-check.sh
+	@if [ -f scripts/export-check.sh ]; then sh scripts/export-check.sh; else echo "export-check: skipped (internal check)"; fi
 
 # Blocking CI gate for lab/playbooks (yamllint, ansible-lint production, syntax-check, policy
 # script + self-tests, gitleaks). Image build needs network; the checks run with --network none and
