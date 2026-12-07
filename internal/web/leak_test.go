@@ -69,6 +69,7 @@ func newLeakEnv(t *testing.T) *leakEnv {
 			// apt offers the fixed versions, so the fixes count as clear
 			Upgradable: leakUpgradable(h.tenant),
 			Containers: leakContainers(h.name, h.tenant), ContainersKnown: true,
+			Origin: leakOrigins(h.tenant),
 		})
 	}
 	if err := st.ReplaceSnapshot(ctx, snaps); err != nil {
@@ -205,6 +206,19 @@ func (e *leakEnv) concretePaths(t *testing.T, pattern string) []string {
 			out = append(out, strings.ReplaceAll(pattern, "{id}", strconv.FormatInt(id, 10)))
 		}
 		return append(out, strings.ReplaceAll(pattern, "{id}", "9999"))
+	case strings.Contains(pattern, "{digest}"):
+		// the digest both sides run, the one only the other side runs, and one nobody runs
+		var out []string
+		for _, c := range []string{"c", "b", "a"} {
+			out = append(out, strings.ReplaceAll(pattern, "{digest}", leakDigest(c)))
+		}
+		return append(out, strings.ReplaceAll(pattern, "{digest}", "not-a-digest"))
+	case strings.Contains(pattern, "{origin}"):
+		var out []string
+		for _, o := range []string{"SharedRepo", "zz-origin-b", "no-such-origin"} {
+			out = append(out, strings.ReplaceAll(pattern, "{origin}", o))
+		}
+		return out
 	case strings.Contains(pattern, "{"):
 		t.Fatalf("route %q has a placeholder the leak test does not know", pattern)
 	}
@@ -265,7 +279,7 @@ func (e *leakEnv) walk(t *testing.T) []leakReq {
 // otherSide are strings a tenant A user must never get back: B's and the
 // unassigned/ambiguous hosts' names, IPs, container names, their own findings.
 func (e *leakEnv) otherSide() []string {
-	bad := []string{"bravo", "orphan-x", "ambig-x", "10.2.", "10.9.", "CVE-2026-2000", "CVE-2026-2001", "otherpkg", "ops-b", "CVE-2026-7002", "bravo-secret-reason", "zz-onlypkg-b", "zz-lang-b", "zz-img-b", "zz-ctr-b", "ctr-bravo", "CVE-2026-3001", "libz-CVE-2026-3001"}
+	bad := []string{"bravo", "orphan-x", "ambig-x", "10.2.", "10.9.", "CVE-2026-2000", "CVE-2026-2001", "otherpkg", "ops-b", "CVE-2026-7002", "bravo-secret-reason", "zz-onlypkg-b", "zz-lang-b", "zz-img-b", "zz-ctr-b", "ctr-bravo", "CVE-2026-3001", "libz-CVE-2026-3001", "zz-origin-b", "zz-tool-b", leakDigest("b")}
 	for h, id := range e.proposal {
 		if !strings.HasPrefix(h, "alpha") {
 			bad = append(bad, store.ProposalPath(id)+`"`, store.ProposalPath(id)+"/")
@@ -291,6 +305,8 @@ func stripEcho(body, path string) string {
 			if len(v) >= 3 {
 				body = strings.ReplaceAll(body, `value="`+v+`"`, `value=""`)
 				body = strings.ReplaceAll(body, `value="`+strings.ReplaceAll(v, "/", "&#47;")+`"`, `value=""`)
+				body = strings.ReplaceAll(body, ">"+v+"</option>", "></option>")
+				body = strings.ReplaceAll(body, ">"+strings.ReplaceAll(v, "/", "&#47;")+"</option>", "></option>")
 				// The fix summary links carry the active filters, encoded.
 				body = strings.ReplaceAll(body, url.QueryEscape(v), "")
 			}
@@ -602,6 +618,15 @@ const (
 	leakSharedRepo = "registry.example/shared-app"
 	leakOtherRepo  = "registry.example/zz-img-b"
 )
+
+// leakOrigins: every host has a package of the shared source; only the other side has zz-origin-b.
+func leakOrigins(tenant string) *inventory.Origins {
+	o := &inventory.Origins{Known: true, Packages: []inventory.OutOfDistro{{Name: "shared-tool", Version: "1.0", Origin: "SharedRepo"}}}
+	if tenant != "a" {
+		o.Packages = append(o.Packages, inventory.OutOfDistro{Name: "zz-tool-b", Version: "1.0", Origin: "zz-origin-b"})
+	}
+	return o
+}
 
 func leakDigest(c string) string { return "sha256:" + strings.Repeat(c, 64) }
 

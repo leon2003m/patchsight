@@ -99,6 +99,7 @@ func (s *Store) HostsPageScoped(ctx context.Context, sc Scope) (HostsPage, error
 	}
 	var st []HostStatus
 	if st, p.OverviewErr = s.hostStatus(ctx, sc, rolls); p.OverviewErr == nil {
+		setActNow(p.Hosts, st)
 		p.Overview = s.overview(st, rolls)
 	}
 	return p, nil

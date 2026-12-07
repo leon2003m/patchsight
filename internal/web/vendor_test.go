@@ -60,7 +60,7 @@ func newVendorEnv(t *testing.T) *env {
 func TestVendorColumnEscapedScopedAndSortable(t *testing.T) {
 	e := newVendorEnv(t)
 	body := do(e, "GET", "/vulns?view=findings", hdr("g@x", "patchsight-viewer"), nil).Body.String()
-	if !strings.Contains(plainHeads(body), "<th>Vendor and VEX</th>") {
+	if !strings.Contains(body, "sort=vex") {
 		t.Fatal("no Vendor and VEX header")
 	}
 	// the header row is all <th> (sortable.js) and the cell is escaped

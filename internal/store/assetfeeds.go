@@ -171,12 +171,7 @@ ON CONFLICT(name) DO UPDATE SET last_try=excluded.last_try, last_ok=excluded.las
 // SaveAssetFeedFailure records a failed attempt of an asset feed. The cached
 // data and the time of the last success stay.
 func (s *Store) SaveAssetFeedFailure(ctx context.Context, name, msg string) error {
-	if len(msg) > 300 {
-		msg = strings.ToValidUTF8(msg[:300], "?")
-	}
-	if msg == "" {
-		msg = "failed"
-	}
+	msg = failureText(msg)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO feed_state(name,last_try,ok,error) VALUES(?1,?2,0,?3)
 ON CONFLICT(name) DO UPDATE SET last_try=excluded.last_try, ok=0, error=excluded.error`, name, s.ts(), msg)
 	return err

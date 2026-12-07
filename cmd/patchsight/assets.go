@@ -121,7 +121,7 @@ func assetRows(cfg *config.Config) []store.AssetRow {
 			CPEVendor: a.CPEVendor, CPEProduct: a.CPEProduct,
 			Version: a.Version, VersionSource: src, Owner: a.Owner, ReviewDays: a.ReviewDays,
 			CPEPart: a.CPEPart, KEVVendor: a.KEVVendor, KEVProduct: a.KEVProduct,
-			CSAF: a.CSAF, CSAFProducts: a.CSAFProducts,
+			CSAF: a.CSAF, CSAFProducts: a.CSAFProducts, HWVendor: a.HWVendor, HWProduct: a.HWProduct,
 		})
 	}
 	return rows

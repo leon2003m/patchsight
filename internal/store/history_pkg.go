@@ -517,8 +517,7 @@ func (h *histPkgHook) stream(w *histHostWork, stream string, good bool, mk func(
 		} else if err := h.baseline(w, stream, len(cur)); err != nil {
 			return err
 		}
-		k1, k2 := kindPair(stream)
-		if _, err := h.tx.ExecContext(h.ctx, `DELETE FROM pkg_last_good WHERE host_id=? AND kind IN (?,?)`, w.id, k1, k2); err != nil {
+		if _, err := h.tx.ExecContext(h.ctx, `DELETE FROM pkg_last_good WHERE host_id=? AND (kind = 'deb') = ?`, w.id, stream == histStreamDeb); err != nil {
 			return err
 		}
 		if _, err := h.tx.ExecContext(h.ctx, `UPDATE host_events SET until_at=? WHERE id=?`, h.at, gp.id); err != nil {
@@ -554,13 +553,8 @@ func (h *histPkgHook) stream(w *histHostWork, stream string, good bool, mk func(
 	return nil
 }
 
-// kindPair is the pkg_last_good kinds of a stream.
-func kindPair(stream string) (string, string) {
-	if stream == histStreamDeb {
-		return "deb", "deb"
-	}
-	return "pypi", "npm"
-}
+// The pkg_last_good rows of the lang stream are every kind that is not deb
+// (pypi, npm, composer): the queries above test (kind = 'deb') against the stream.
 
 func (h *histPkgHook) baseline(w *histHostWork, stream string, count int) error {
 	_, err := h.event(w.id, "baseline", stream, strconv.Itoa(count))
@@ -597,9 +591,8 @@ func (h *histPkgHook) readOld(name, stream string) (histPkgSet, error) {
 }
 
 func (h *histPkgHook) readLastGood(id int64, stream string) (histPkgSet, error) {
-	k1, k2 := kindPair(stream)
 	rows, err := h.tx.QueryContext(h.ctx,
-		`SELECT kind, name, arch, version, source_name FROM pkg_last_good WHERE host_id=? AND kind IN (?,?)`, id, k1, k2)
+		`SELECT kind, name, arch, version, source_name FROM pkg_last_good WHERE host_id=? AND (kind = 'deb') = ?`, id, stream == histStreamDeb)
 	if err != nil {
 		return nil, err
 	}

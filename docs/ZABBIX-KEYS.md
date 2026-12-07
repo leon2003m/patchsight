@@ -95,6 +95,40 @@ systemctl restart zabbix-agent2
 The timer runs the job every night at 03:00 with a random delay of up to one hour. Zabbix reads the result file every
 hour. Both facts are normal: the file is new once per night, and Zabbix reads it once per hour.
 
+### Step 3b. Turn on the daily crypto scan (optional)
+
+Why: the crypto inventory (see [CRYPTO-EXPOSURE.md](CRYPTO-EXPOSURE.md)) needs the data from the host itself. The job
+reads the SSH server settings and tests the TLS ports of the host with the openssl of the host. It needs root for
+`sshd -T`, the SSH host keys and `/etc/letsencrypt`. The item `patchsight.crypto.host` only reads the result file.
+
+```sh
+install -m 0644 lab/agent/pw-crypto-scan.service lab/agent/pw-crypto-scan.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now pw-crypto-scan.timer
+systemctl restart zabbix-agent2
+```
+
+Or run `install.sh --crypto-scan` (Ansible: `pw_crypto_scan=true`). The timer runs the job every day at 02:00 with a random
+delay of up to two hours. The host needs `openssl`. For SSH it also needs `sshd` and `ssh-keygen`. Without them,
+that part is reported as not covered, never as clean.
+
+### Step 3c. Turn on the daily firmware scan (optional)
+
+Why: the firmware inventory (see [FIRMWARE.md](FIRMWARE.md)) needs the firmware versions from the host itself. The job
+reads the BIOS/UEFI version, the BMC version, NIC and disk firmware and the devices of fwupd. It needs root for
+`ipmitool`, `smartctl -i` and `dmidecode`. The item `patchsight.firmware` only reads the result file.
+
+```sh
+install -m 0644 lab/agent/pw-firmware-scan.service lab/agent/pw-firmware-scan.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now pw-firmware-scan.timer
+systemctl restart zabbix-agent2
+```
+
+Or run `install.sh --firmware-scan` (Ansible: `pw_firmware_scan=true`). The timer runs the job every day at 03:00 with a
+random delay of up to two hours. A virtual machine reports only its type. A tool that is not installed (`ipmitool`,
+`ethtool`, `smartctl`, `fwupdmgr`, `jq` for fwupd) is listed in `errors`, and that part is then not covered.
+
 ### Step 4. Import the Zabbix templates and link them
 
 1. In Zabbix, import `lab/zabbix/patchsight-template.yaml` (template `PatchSight`).
@@ -198,6 +232,8 @@ The old template `patchwarden status` keeps working until you link the new templ
 | `patchsight.unmanaged.files` | UserParameter, `dpkg-query -S` (additive) | 1h |
 | `patchsight.unmanaged.procs` | UserParameter, `/proc` + `dpkg-query -S` (additive) | 1h |
 | `patchsight.lang` | UserParameter (`cat` of a file that a root systemd service writes nightly), Python, npm and composer packages | 1h |
+| `patchsight.crypto.host` | UserParameter (`cat` of a file that a root systemd service writes daily), crypto inventory of the host, JSON | 12h |
+| `patchsight.firmware` | UserParameter (`cat` of a file that a root systemd service writes daily), firmware inventory of the host, JSON | 12h |
 
 "Additive" means that the item adds information. PatchSight works without it, but it then reports "unknown" for that
 part.
@@ -551,7 +587,7 @@ distribution security advisories. An admin must know this.
 ```
 #pw-v1 dpkg-origin
 @distro\tknown|unknown
-<name>\t<version>\t<origin>
+<name>\t<version>\t<origin>\t<label>\t<repo>
 ```
 
 This item lists packages whose **installed version** comes from no Debian or Ubuntu archive.
@@ -565,6 +601,18 @@ This item lists packages whose **installed version** comes from no Debian or Ubu
 - The line `@distro unknown` means: no Debian or Ubuntu archive is configured, or the apt lists are missing. No package
   lines follow, because PatchSight cannot judge the origin.
 - The field `origin` must match `^[A-Za-z0-9._+-]{1,64}$`.
+- The fields `label` and `repo` are new. Repositories made with aptly, reprepro or freight often have a placeholder
+  `o=` such as `. noble`, `Freight` or `debs`. These values do not say which repository it is.
+  - `label` is the `l=` value of the Release file. It can be empty. It must match the same pattern as `origin`.
+  - `repo` is `host/path suite` of the apt source. The agent takes it from the `apt-cache policy` line of the package
+    file: the host (with port) and the path of the URL, then the suite (`n=`, else `a=`). It has no scheme, no query and
+    **no user name or password**: the agent removes `user:password@`. It is empty for `file:` and `cdrom:` sources and for
+    `dpkg-status`. It must match `^[A-Za-z0-9._+/:~ -]{1,200}$`.
+  - A row with 3 fields (old agent) is valid. PatchSight shows the `origin` for it. A row with 4 fields is rejected.
+- The page `/sources` shows the `origin` when it is a real name (for example `Docker`). When the `origin` is empty,
+  `unlabeled`, starts with `.`, or is a tool default (`Freight`, `debs`, `aptly`, `reprepro`, `Artifactory`, `Nexus`),
+  it shows the `label` if there is one, else the `repo`. The raw `origin` stays visible as small text.
+  `dpkg-status` is shown as "Local .deb / no archive".
 
 ### `patchsight.unmanaged.files`
 
@@ -729,6 +777,133 @@ is not on Packagist (the main composer registry), so it has no advisories there.
 others) are matched. The application itself is not, and the UI says so. Language findings **never** create an
 apt or Semaphore fix proposal. The proposal text is "manual fix needed". (Semaphore is the tool that runs the fix
 playbooks.)
+
+## Crypto inventory (`patchsight.crypto.host`)
+
+Why: PatchSight shows which crypto algorithms each host offers (SSH, TLS, certificates, OpenSSL settings) and flags
+the weak ones. PatchSight does not connect to the hosts. Each host tests itself, and this item carries the result.
+The item is read only when `[crypto] enabled = true` (see [CRYPTO-EXPOSURE.md](CRYPTO-EXPOSURE.md)).
+
+The key `patchsight.crypto.host` is not the same as the status keys `patchsight.crypto[...]` of the `PatchSight status`
+template. Those are on the PatchSight host.
+
+How it works: the root job `pw-crypto-scan.sh` (timer `pw-crypto-scan.timer`, daily) writes
+`/var/lib/patchsight/crypto.json` in one step. The script `pw-crypto.sh` (UserParameter) only prints that file, and
+`pw-compress.sh` wraps it as `#pw-gz1`. A missing file, an unreadable file or a file older than 3 days makes the script exit
+with an error, and PatchSight shows the host as not covered.
+
+Format:
+
+```
+#pw-v1 crypto
+<one line of JSON>
+```
+
+The JSON has the field `"format":1`. A newer format makes PatchSight reject the whole value (the host is not covered)
+until PatchSight is updated. This is the JSON (text values are ASCII only):
+
+```
+{"format":1,"generated":"<UTC, RFC 3339>",
+ "openssl":{"present":true,"version":"OpenSSL 3.0.11 ...","config_found":true,"seclevel":2,
+   "settings":[{"k":"MinProtocol","v":"TLSv1.2"},{"k":"CipherString","v":"DEFAULT:@SECLEVEL=2"}],"crypto_policy":""},
+ "ssh":{"present":true,"ports":[22],"kex":[...],"ciphers":[...],"macs":[...],"hostkeyalgorithms":[...],
+   "pubkeyacceptedalgorithms":[...],"hostkeys":[{"type":"rsa","bits":3072,"fp":"<sha256 hex>"}]},
+ "tls":{"ports_total":3,"ports_tested":2,"handshakes":97,"untested_versions":["ssl3.0"],"plain_ports":[3306],
+   "endpoints":[{"port":443,"addr":"*","starttls":"","status":"ok","reason":"",
+     "versions":["tls1.3","tls1.2"],
+     "suites":[{"v":"tls1.2","s":"TLS_DHE_RSA_WITH_AES_256_GCM_SHA384","t":"DH, 2048 bits"}],
+     "groups":["X25519","P-256","ffdhe2048"],
+     "chain":[{"alg":"rsa","bits":2048,"curve":"","sigalg":"sha256WithRSAEncryption","fp":"<sha256 hex>",
+       "subject":"CN=...","issuer":"CN=...","sans":["DNS:..."],"not_after":"..."}],"notes":[]}]},
+ "certfiles":[{"path":"/etc/letsencrypt/live/x/cert.pem","cert":{...}}],
+ "errors":["tls: ss not found or failed: listening ports unknown"]}
+```
+
+Rules:
+
+- `ssh.present = false` means that the host has no `sshd`. This is not an error. `sshd` found but `sshd -T` failed is an
+  entry in `errors`.
+- `tls.endpoints[].status` is `ok`, or `error` (the port answers but no handshake gave data; `reason` says why).
+  A port that does not speak TLS is only in `plain_ports`.
+- A suite name is the IANA name when the host openssl knows it (`openssl ciphers -stdname`). `t` is the temporary key
+  that the server used (`DH, 2048 bits`, `ECDH, prime256v1, 256 bits`, `X25519, 253 bits`). It is how DHE and the
+  group size are measured. A suite of TLS 1.3 has no meaningful `t`.
+- `groups` are the groups that the server accepted, with the names of openssl. PatchSight turns them into the same
+  observations as for a network probe (`ecdhe-x25519`, `dh-2048`, `x25519-mlkem768-hybrid`, and so on).
+- `errors` lists every part that could not be read. PatchSight makes an endpoint of the type `agent-scan` with the status
+  `error` from it. The host is then at least UNKNOWN.
+- Limits of the script: at most 40 ports, 800 handshakes in all and 200 for one port, 80 suites for each version, 30
+  certificate files and 5 seconds for each handshake. Limits of the parser: at most 200 ports, 100 certificate files, 8
+  certificates for each chain, 300 entries in a list and 512 bytes for a text. A value beyond them is rejected.
+- Rules that PatchSight applies: a scan older than `[crypto] agent_max_age` (default 72 hours) or dated more than 1 hour
+  in the future makes the host not covered. An item with state 1 (unsupported) is not used, because Zabbix keeps its old
+  value. A scan that PatchSight stored already is not stored again.
+- The status of the item does not go to `stale_items`. The crypto pages show the reason (status `no-agent-data`).
+
+The script `pw-crypto-scan.sh` has these environment variables for tests in the lab: `PW_CRYPTO_OPENSSL`,
+`PW_CRYPTO_SSHD`, `PW_CRYPTO_SSHKEYGEN`, `PW_CRYPTO_OPENSSL_CNF`, `PW_CRYPTO_PORTS`, `PW_CRYPTO_NO_CERTFILES`,
+`PW_CRYPTO_MAX_PORTS`, `PW_CRYPTO_MAX_HS`, `PW_CRYPTO_HS_PORT` and `PW_CRYPTO_TIMEOUT`. Do not set them in production.
+
+## Firmware inventory (`patchsight.firmware`)
+
+Why: PatchSight shows which firmware versions the physical hosts run (BIOS/UEFI, BMC, NICs, disks, fwupd devices), so
+that you can search by vendor, model and version before a CVE exists. PatchSight does not connect to the hosts and
+does not use IPMI or Redfish. Each host reads its own firmware, and this item carries the result.
+The item is read only when `[firmware] enabled = true` (see [FIRMWARE.md](FIRMWARE.md)).
+
+How it works: the root job `pw-firmware-scan.sh` (timer `pw-firmware-scan.timer`, daily) writes
+`/var/lib/patchsight/firmware.json` in one step. The script `pw-firmware.sh` (UserParameter) only prints that file, and
+`pw-compress.sh` wraps it as `#pw-gz1`. A missing file, an unreadable file or a file older than 3 days makes the script exit
+with an error, and PatchSight shows the host as not covered.
+
+Format:
+
+```
+#pw-v1 firmware
+<one line of JSON>
+```
+
+The JSON has the field `"format":1`. A newer format makes PatchSight reject the whole value (the host is not covered)
+until PatchSight is updated. This is the JSON (text values are ASCII only, at most 128 characters):
+
+```
+{"format":1,"generated":"<UTC, RFC 3339>","virtual":"",
+ "system":{"vendor":"Dell Inc.","product":"PowerEdge R740","board_vendor":"Dell Inc.","board_name":"0JM6W7"},
+ "items":[{"kind":"bios","id":"bios","name":"System BIOS/UEFI","vendor":"Dell Inc.","model":"PowerEdge R740",
+   "version":"2.18.1","date":"2023-04-12","source":"dmi","guids":[]}],
+ "errors":["disk: smartctl not installed, SATA/SAS disk firmware not read"]}
+```
+
+Rules:
+
+- `virtual` is empty for a physical host, or the type that `systemd-detect-virt --vm` gives (`kvm`, `vmware`, ...). A
+  virtual host has no `items`. PatchSight shows it as "virtual, no firmware", not as a gap. If `systemd-detect-virt` is
+  missing, `virtual` is empty and `errors` says so.
+- `items[].kind` is `bios`, `bmc`, `nic`, `disk` or `fwupd`. `id` is unique for a host and kind (`bios`, `bmc`, the
+  interface name, `nvme0`, `sda`, the fwupd device id) and is the key of the history. `version` is required: a component
+  without a version is not listed. Any other kind, a bad `id`, a duplicate or a missing version makes PatchSight reject
+  the whole value.
+- Sources: `bios` from `/sys/class/dmi/id` (`dmidecode -s` if the files are empty), `bmc` from `ipmitool mc info` (only
+  if `/dev/ipmi0` exists), `nic` from `ethtool -i` for physical interfaces (a NIC with no firmware version is not listed),
+  `disk` from `/sys/class/nvme` and `smartctl -i` for SATA and SAS disks (not removable), `fwupd` from
+  `fwupdmgr get-devices --json` (needs `jq`; no refresh, no network).
+- `vendor`, `model` and `version` are kept as the host reports them. For `nic` and NVMe, `vendor` can be `pci:<id>`
+  (the PCI vendor id), and `model` for a NIC is the driver. `guids` are the first fwupd GUIDs of a device.
+- Serial numbers, MAC addresses and UUIDs are never read.
+- `errors` lists every part that could not be read, with the kind as prefix (`bmc:`, `nic:`, `disk:`, `fwupd:`, `bios:`,
+  `virt:`, `items:`). PatchSight keeps the stored components of a kind that has an error: a tool that failed is not a
+  removal.
+- Limits of the script: 200 items, 100 fwupd devices, 64 interfaces, 64 NVMe controllers, 64 SATA/SAS disks and 10
+  seconds for each command. Limits of the parser: at most 500 items, 8 GUIDs for each item. A value beyond them is rejected.
+- Rules that PatchSight applies: a scan older than `[firmware] agent_max_age` (default 72 hours) or dated more than 1 hour
+  in the future makes the host not covered. An item with state 1 (unsupported) is not used, because Zabbix keeps its old
+  value. A scan that PatchSight stored already is not stored again. A new component, a changed version and a removed
+  component each make one history entry, dated with the time of the scan.
+- The status of the item does not go to `stale_items`. The firmware page shows the reason.
+
+The script `pw-firmware-scan.sh` has these environment variables for tests in the lab: `PW_FW_DETECT_VIRT`,
+`PW_FW_DMI_DIR`, `PW_FW_DMIDECODE`, `PW_FW_IPMITOOL`, `PW_FW_IPMI_DEV`, `PW_FW_FWUPDMGR`, `PW_FW_ETHTOOL`, `PW_FW_NET_DIR`,
+`PW_FW_NVME_DIR`, `PW_FW_BLOCK_DIR`, `PW_FW_SMARTCTL`, `PW_FW_MAX_ITEMS` and `PW_FW_TIMEOUT`. Do not set them in production.
 
 ## GitHub repository advisories (applications)
 
@@ -1046,6 +1221,32 @@ In production, do these steps (the copy-paste version is in "Set it up", Step 6)
 - Route each tenant path in Traefik with its own router and its own basic-auth users file. The handler has no password
   check.
 
+**Fleet numbers.** Why: the per-host values tell you where to act. The `fleet` object tells you how much there is to do in the whole install. Both endpoints carry it. On the tenant endpoint, it counts only the hosts of that tenant. It holds numbers only, never CVE IDs or names:
+
+```json
+"fleet":{"act_now_cves":12,"images_act_now":2,"images_unscanned":1,"unscanned_hosts":3,"hosts_updates_pending":40,"packages_to_update":513,"updates_unknown_hosts":4}
+```
+
+| Field | Meaning |
+|---|---|
+| `act_now_cves` | The distinct CVEs with an act-now finding, on a host OS or a container image. Each CVE counts once for the whole scope, not once per host or package. It uses the same rule as `findings.act_now`. A valid `not_affected` assessment takes a finding out. A planned update does not. |
+| `images_act_now` | The distinct scanned container images with an act-now finding. An image counts once, however many containers run it. |
+| `images_unscanned` | The containers whose image has no successful scan. Their findings are unknown. |
+| `unscanned_hosts` | The hosts without a successful newest scan. Their findings are unknown. |
+| `hosts_updates_pending` | The hosts that have at least one package update waiting. |
+| `packages_to_update` | The number of packages with a pending update, added up over all hosts. |
+| `updates_unknown_hosts` | The hosts whose package data is missing, old or cut off. |
+
+`act_now_cves` and `images_act_now` are `null` until one host scan succeeded. `hosts_updates_pending` and `packages_to_update` are `null` while no host has current package data. `null` means unknown, never 0. While one of the three "unknown" counts is above 0, the other numbers are lower bounds. The template discards `null`, so the item has no value. The item does not go unsupported.
+
+The template has one item for each field (`patchsight.fleet[...]`) and one trigger. It uses `min()` over a time window, so one scan cannot make it flap:
+
+| Trigger | Priority | Rule |
+|---|---|---|
+| Container images have findings to patch now | Average | `images_act_now` stays above 0 for 1 hour. A planned update does not clear it. A `not_affected` assessment does. |
+
+There is no trigger for the other numbers. The per-host High trigger already asks for action on act-now CVEs. Some host always has updates pending, so a trigger on them would never clear. Hosts that are not agent hosts always count as unknown, so a trigger on the unknown counts would never clear.
+
 **External assets (optional).** Why: an external asset is a device that has no agent, such as a router. You list it by
 hand, and PatchSight tracks its CVEs (see [EXTERNAL-ASSETS.md](EXTERNAL-ASSETS.md)). With `assets_file` set, both endpoints
 also carry two more objects. Without `assets_file`, the objects are absent, and the answer stays unchanged. On the tenant
@@ -1064,6 +1265,29 @@ endpoint, they count only the assets of that tenant. They hold numbers only, nev
 
 The Zabbix template has one item for each counter, and triggers for them. A stale feed has the priority HIGH.
 
+**Crypto inventory (optional).** With `[crypto] enabled = true`, both endpoints carry a `crypto` object
+(see [CRYPTO-EXPOSURE.md](CRYPTO-EXPOSURE.md)). Without it, the object is absent. On the tenant endpoint it counts only
+the hosts of that tenant. It holds numbers only:
+
+```json
+"crypto":{"high_hosts":2,"medium_hosts":30,"low_hosts":1,"unknown_hosts":7,"quantum_no_pq_endpoints":55,"last_run_at":"2026-11-08T08:00:00Z","age_seconds":7200,"run_failed":false,"rsa_endpoints":9}
+```
+
+| Field | Meaning |
+|---|---|
+| `crypto.high_hosts`, `medium_hosts`, `low_hosts` | Hosts, assets and targets by their worst crypto finding. Each is counted once. |
+| `crypto.unknown_hosts` | Hosts that are not covered: no current scan from the host (`no-agent-data`), no port answered, no address, public and not opted in, excluded, or not probed yet. They are not clean. |
+| `crypto.quantum_no_pq_endpoints` | Endpoints with a quantum-vulnerable key, signature or key exchange and no post-quantum hybrid key exchange. |
+| `crypto.last_run_at`, `age_seconds` | End of the last finished run. `null` = no run yet. |
+| `crypto.run_failed` | The last run could not store all results. |
+| `crypto.rsa_endpoints` | Endpoints that still offer an RSA key. |
+
+The Zabbix template has the items `patchsight.crypto[high_hosts]`, `[medium_hosts]`, `[low_hosts]`, `[unknown_hosts]`,
+`[quantum_no_pq_endpoints]`, `[age_seconds]`, `[run_failed]` and `[rsa_endpoints]`. The trigger `patchsight.crypto[high_hosts]>0`
+(priority HIGH) fires on the count, not per scan. There is no trigger on MEDIUM, because nearly every host is MEDIUM by design.
+Two triggers with priority AVERAGE watch the scanner: `[age_seconds]` above the macro `{$PW.CRYPTO.MAXAGE}` (default 259200 s =
+72 h), and `[run_failed]=1`.
+
 `null` means unknown. PatchSight never reports it as 0. This is an example answer:
 
 ```json
@@ -1073,7 +1297,7 @@ The Zabbix template has one item for each counter, and triggers for them. A stal
    "failed":false,"reason":"","stale":false},"host_count":2},
  "hosts":[
  {"name":"web1","scan_state":"ok","last_scan_ok":"2026-11-08T09:00:00Z",
-  "findings":{"critical":2,"high":1,"medium":0,"low":0,"unknown":0},
+  "findings":{"critical":2,"high":1,"medium":0,"low":0,"unknown":0,"act_now":2},
   "not_affected":0,"open_proposals":1,"awaiting_approval":1,"verified_fixed_7d":3,"rollout_failed":false,
   "reboot_required":true,"coverage_state":"ok","not_covered":4,"zabbix_name":null},
  {"name":"new","scan_state":"never","last_scan_ok":null,"findings":null,
@@ -1082,6 +1306,12 @@ The Zabbix template has one item for each counter, and triggers for them. A stal
 ```
 
 ### Fields of each host
+
+- `findings.act_now`: the open findings that ask for an update now. A finding counts when a fix is available and at least
+  one of these is true: the CVE is on the CISA KEV list, its EPSS score is at or above the floor of the act-now tier of
+  `/vulns`, or its severity is critical. A finding with a valid not-affected assessment does not count. A planned update
+  that nobody installed still counts. The unit is the same as for the other counts. The whole `findings` object is `null` before the first
+  successful scan, so `act_now` is unknown then, not 0. The `parked` object has no `act_now`.
 
 - `zabbix_name`: the Zabbix technical name, when `name` was derived from it. Example: `"Zabbix server"` for the host
   `Zabbix-server`. Otherwise it is `null`. It is free text. Do not trust it as HTML. Escape it where you show it.

@@ -8,10 +8,12 @@ import (
 
 const themeCookie = "pw_theme"
 
-// themeValue returns the stored theme, strictly "light", "dark" or "auto".
+// themeValue returns the stored theme, strictly "light", "grey", "dark" or
+// "auto". The shown names are White (light), Grey and Blue (dark); the cookie
+// values of the old Light and Dark choices keep their meaning.
 // Anything else (missing, tampered) is "auto".
 func themeValue(r *http.Request) string {
-	if c, err := r.Cookie(themeCookie); err == nil && (c.Value == "light" || c.Value == "dark") {
+	if c, err := r.Cookie(themeCookie); err == nil && (c.Value == "light" || c.Value == "grey" || c.Value == "dark") {
 		return c.Value
 	}
 	return "auto"
@@ -28,12 +30,24 @@ func paletteValue(r *http.Request) string {
 	return "default"
 }
 
+const skinCookie = "pw_skin"
+
+// skinValue returns the stored look: "panel" or "default" (the console look).
+// Anything else is "default".
+func skinValue(r *http.Request) string {
+	if c, err := r.Cookie(skinCookie); err == nil && c.Value == "panel" {
+		return "panel"
+	}
+	return "default"
+}
+
 // pageCtx carries what render needs from the request (render gets no request):
-// the theme and the colour palette.
+// the theme, the colour palette and the look.
 type pageCtx struct {
 	http.ResponseWriter
 	theme   string
 	palette string
+	skin    string
 }
 
 func (p *pageCtx) Unwrap() http.ResponseWriter { return p.ResponseWriter }
@@ -60,7 +74,7 @@ func safeNext(v string) string {
 // the caller's own browser, so a forged request is harmless.
 func (s *Server) handleTheme(w http.ResponseWriter, r *http.Request, _ Session) {
 	switch set := r.URL.Query().Get("set"); set {
-	case "auto", "light", "dark":
+	case "auto", "light", "grey", "dark":
 		c := &http.Cookie{Name: themeCookie, Value: set, Path: "/", HttpOnly: true,
 			Secure: s.cookieSecure, SameSite: http.SameSiteLaxMode, MaxAge: 365 * 24 * 3600}
 		if set == "auto" {
@@ -75,12 +89,23 @@ func (s *Server) handleTheme(w http.ResponseWriter, r *http.Request, _ Session) 
 // handlePalette stores the colour palette choice like handleTheme does: a
 // cookie, a GET, only a display preference of the caller's own browser.
 func (s *Server) handlePalette(w http.ResponseWriter, r *http.Request, _ Session) {
+	s.setChoice(w, r, paletteCookie, "classic")
+}
+
+// handleSkin stores the look choice like handlePalette does.
+func (s *Server) handleSkin(w http.ResponseWriter, r *http.Request, _ Session) {
+	s.setChoice(w, r, skinCookie, "panel")
+}
+
+// setChoice sets cookie name to the query value "set" if it is "default" (which
+// deletes the cookie: no cookie is the default state) or alt, then goes back.
+func (s *Server) setChoice(w http.ResponseWriter, r *http.Request, name, alt string) {
 	switch set := r.URL.Query().Get("set"); set {
-	case "default", "classic":
-		c := &http.Cookie{Name: paletteCookie, Value: set, Path: "/", HttpOnly: true,
+	case "default", alt:
+		c := &http.Cookie{Name: name, Value: set, Path: "/", HttpOnly: true,
 			Secure: s.cookieSecure, SameSite: http.SameSiteLaxMode, MaxAge: 365 * 24 * 3600}
 		if set == "default" {
-			c.MaxAge = -1 // no cookie is the default state
+			c.MaxAge = -1
 			c.Value = ""
 		}
 		http.SetCookie(w, c) // #nosec G124 -- Secure is config-driven, default true

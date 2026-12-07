@@ -20,6 +20,8 @@ const feedMemoMax = 400_000
 type feedMemo struct {
 	kev, epss int64
 	vals      map[string]feedVal
+	act       map[string]bool // the act-now CVEs (actCVEs) at actFloor; callers must not change it
+	actFloor  float64
 }
 
 // feedVersions reads the numbers of the feed tables (0 when a table was never written).

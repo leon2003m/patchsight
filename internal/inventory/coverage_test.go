@@ -16,7 +16,7 @@ func TestParseDpkgOrigin(t *testing.T) {
 	if err != nil || !o.Known || len(o.Packages) != 2 || o.Rejected != 3 {
 		t.Fatalf("%+v %v", o, err)
 	}
-	if o.Packages[1] != (OutOfDistro{"glpi-agent", "1.21-1", "dpkg-status"}) {
+	if o.Packages[1] != (OutOfDistro{Name: "glpi-agent", Version: "1.21-1", Origin: "dpkg-status"}) {
 		t.Errorf("got %+v", o.Packages[1])
 	}
 	// known distro, nothing out of distro: known and empty (not unknown)

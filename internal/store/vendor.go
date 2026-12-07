@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"strings"
-	"time"
 )
 
 // Vendor verdict sources.
@@ -113,12 +112,7 @@ func (s *Store) ReplaceVendorSource(ctx context.Context, source string, rows []V
 
 // SaveVendorFailure records a failed attempt; data and last success stay.
 func (s *Store) SaveVendorFailure(ctx context.Context, source, msg string) error {
-	if len(msg) > 300 {
-		msg = strings.ToValidUTF8(msg[:300], "?")
-	}
-	if msg == "" {
-		msg = "failed"
-	}
+	msg = failureText(msg)
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO vendor_feeds(source,last_try,error) VALUES (?,?,?)
 		 ON CONFLICT(source) DO UPDATE SET last_try=excluded.last_try,error=excluded.error`,
@@ -153,11 +147,7 @@ func (s *Store) VendorStates(ctx context.Context) (map[string]VendorState, error
 		func(r *sql.Rows, v *VendorState) error {
 			return r.Scan(&v.Source, &v.LastTry, &v.LastOK, &v.Rows, &v.DataDate, &v.Error)
 		})
-	out := make(map[string]VendorState, len(rows))
-	for _, v := range rows {
-		out[v.Source] = v
-	}
-	return out, err
+	return indexBy(rows, func(v VendorState) string { return v.Source }), err
 }
 
 // vendorOf maps a host's OS to the verdict source and release ("", "" = none).
@@ -432,7 +422,3 @@ func (s *Store) VerdictsOfScoped(ctx context.Context, sc Scope, fs []Finding) (m
 	}
 	return s.VerdictsOf(ctx, keep)
 }
-
-// VendorStaleAfter is how old a successful refresh may be before the data
-// counts as stale (3 x the refresh interval, like the exploit feeds).
-func VendorStaleAfter(refresh time.Duration) time.Duration { return 3 * refresh }

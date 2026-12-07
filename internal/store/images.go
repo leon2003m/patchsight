@@ -31,6 +31,10 @@ const (
 	// LimitNoOS: Trivy found no OS and no packages of any kind in the image
 	// (typically a busybox or scratch image): nothing was judged.
 	LimitNoOS = "no-os-no-packages"
+	// LimitHarborStalePrefix starts the limit of an image whose findings come
+	// from a Harbor report older than seven days; the report date (YYYY-MM-DD)
+	// follows. Harbor blocked the pull, so Trivy could not scan the image.
+	LimitHarborStalePrefix = "harbor-stale:"
 )
 
 // LimitText is the fixed sentence the UI shows for a limit code.
@@ -48,6 +52,9 @@ func LimitText(code string) string {
 		return "no operating system and no packages could be detected in the image: nothing was checked"
 	case LimitLangTruncated:
 		return "the host cut its Python/npm list at the limit: not every package was checked"
+	}
+	if d, ok := strings.CutPrefix(code, LimitHarborStalePrefix); ok {
+		return "Harbor report from " + d + ", older than 7 days: findings may be out of date"
 	}
 	return code
 }
@@ -571,6 +578,12 @@ func (s *Store) PruneImages(ctx context.Context) error {
 		return err
 	}
 	if _, err = s.db.ExecContext(ctx, `DELETE FROM funnel_images WHERE digest NOT IN (SELECT digest FROM image_scans)`); err != nil {
+		return err
+	}
+	if _, err = s.db.ExecContext(ctx, `DELETE FROM digest_act WHERE digest NOT IN (SELECT digest FROM image_scans)`); err != nil {
+		return err
+	}
+	if _, err = s.db.ExecContext(ctx, `DELETE FROM digest_act_cve WHERE digest NOT IN (SELECT digest FROM image_scans)`); err != nil {
 		return err
 	}
 	if _, err = s.db.ExecContext(ctx, `DELETE FROM digest_counts WHERE digest NOT IN (SELECT digest FROM image_scans)`); err != nil {

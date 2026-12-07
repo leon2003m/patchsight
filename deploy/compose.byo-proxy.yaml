@@ -1,0 +1,26 @@
+# "Bring your own proxy": override file. It stops the bundled Traefik and publishes oauth2-proxy (UI) and the
+# status bridge (Zabbix status API) on a bind address, for your own reverse proxy (nginx, Caddy, HAProxy, Traefik).
+# Use it as a second -f file. The base file stays unchanged:
+#
+#   docker compose -f deploy/compose.yaml -f deploy/compose.byo-proxy.yaml --env-file deploy/.env up -d
+#
+# Your proxy must send the UI to PW_BYO_BIND_IP:PW_BYO_UI_PORT (oauth2-proxy). It must NEVER reach the app any other way.
+# The status port has no login. Your proxy must put Basic Auth in front of it. docs/INSTALL.md, section 6.5.
+# Needs Docker Compose 2.24 or newer (the !reset and !override tags).
+services:
+  traefik:
+    profiles: ["bundled-traefik"]       # never started, because nobody selects this profile
+
+  oauth2-proxy:
+    ports:
+      - "${PW_BYO_BIND_IP:-127.0.0.1}:${PW_BYO_UI_PORT:-4180}:4180"
+
+  status-bridge:
+    network_mode: !reset null
+    networks: [edge]
+    depends_on: !override
+      volume-init: {condition: service_completed_successfully}
+      patchsight: {condition: service_started}
+    ports:
+      - "${PW_BYO_BIND_IP:-127.0.0.1}:${PW_BYO_STATUS_PORT:-8081}:8081"
+    command: ["TCP-LISTEN:8081,reuseaddr,fork", "UNIX-CONNECT:/run/pwstatus/status.sock"]

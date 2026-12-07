@@ -1,0 +1,36 @@
+[Unit]
+Description=PatchSight: crypto inventory of this host (local TLS tests, sshd settings, openssl settings; read-only)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/patchsight/pw-crypto-scan.sh /var/lib/patchsight/crypto.json
+StateDirectory=patchsight
+StateDirectoryMode=0755
+RuntimeMaxSec=900
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+# Root only to read the SSH host keys, sshd -T and /etc/letsencrypt: DAC_READ_SEARCH, nothing else.
+# The scan connects to ports of THIS host only, so the network namespace stays shared (no PrivateNetwork).
+User=root
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/patchsight
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# AF_NETLINK is for ss (list of listening ports).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UMask=0022

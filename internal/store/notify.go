@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -51,22 +52,43 @@ type ProposalNotifyEvent struct {
 	Proposal Proposal
 }
 
-// NotifyCursor returns the last event id handed to target. A target seen for
-// the first time starts at the current maximum event id, so existing history
-// is not announced.
+// NotifyCursor returns the last proposal event id handed to target. A target seen for the first
+// time starts at the current maximum, so existing history is not announced.
 func (s *Store) NotifyCursor(ctx context.Context, target string) (int64, error) {
+	return s.eventCursor(ctx, notifyCursorSQL, target)
+}
+
+// AdvanceNotifyCursor moves the cursor of target forward to eventID. It never
+// moves backwards.
+func (s *Store) AdvanceNotifyCursor(ctx context.Context, target string, eventID int64) error {
+	return s.advanceCursor(ctx, notifyCursorSQL, target, eventID)
+}
+
+// cursorSQL is the fixed statements of one event cursor table (notify, assessment, asset).
+type cursorSQL struct{ get, max, insert, advance string }
+
+var notifyCursorSQL = cursorSQL{
+	get:     `SELECT event_id FROM notify_cursor WHERE target=?`,
+	max:     `SELECT COALESCE(MAX(id),0) FROM proposal_events`,
+	insert:  `INSERT INTO notify_cursor(target,event_id,updated_at) VALUES (?,?,?)`,
+	advance: `INSERT INTO notify_cursor(target,event_id,updated_at) VALUES (?1,?2,?3) ON CONFLICT(target) DO UPDATE SET event_id=excluded.event_id, updated_at=excluded.updated_at WHERE excluded.event_id > notify_cursor.event_id`,
+}
+
+// eventCursor returns the cursor of target; a target seen for the first time starts at the current
+// maximum event id, so existing history is not announced.
+func (s *Store) eventCursor(ctx context.Context, q cursorSQL, target string) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var id int64
-	err = tx.QueryRowContext(ctx, `SELECT event_id FROM notify_cursor WHERE target=?`, target).Scan(&id)
-	if err == sql.ErrNoRows {
-		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id),0) FROM proposal_events`).Scan(&id); err != nil {
+	err = tx.QueryRowContext(ctx, q.get, target).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		if err = tx.QueryRowContext(ctx, q.max).Scan(&id); err != nil {
 			return 0, err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO notify_cursor(target,event_id,updated_at) VALUES (?,?,?)`, target, id, s.ts())
+		_, err = tx.ExecContext(ctx, q.insert, target, id, s.ts())
 	}
 	if err != nil {
 		return 0, err
@@ -74,13 +96,9 @@ func (s *Store) NotifyCursor(ctx context.Context, target string) (int64, error) 
 	return id, tx.Commit()
 }
 
-// AdvanceNotifyCursor moves the cursor of target forward to eventID. It never
-// moves backwards.
-func (s *Store) AdvanceNotifyCursor(ctx context.Context, target string, eventID int64) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO notify_cursor(target,event_id,updated_at) VALUES (?1,?2,?3)
-		 ON CONFLICT(target) DO UPDATE SET event_id=excluded.event_id, updated_at=excluded.updated_at
-		 WHERE excluded.event_id > notify_cursor.event_id`, target, eventID, s.ts())
+// advanceCursor moves the cursor of target forward; never backwards.
+func (s *Store) advanceCursor(ctx context.Context, q cursorSQL, target string, eventID int64) error {
+	_, err := s.db.ExecContext(ctx, q.advance, target, eventID, s.ts())
 	return err
 }
 

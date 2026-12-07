@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"patchsight/internal/cryptolibs"
 	"patchsight/internal/inventory"
 	"patchsight/internal/store"
 )
@@ -34,6 +35,34 @@ func (s splitStore) ListHostNamesScoped(ctx context.Context, sc store.Scope) ([]
 
 func (s splitStore) HostsPageScoped(ctx context.Context, sc store.Scope) (store.HostsPage, error) {
 	return s.r.HostsPageScoped(ctx, sc)
+}
+
+func (s splitStore) StartPageScoped(ctx context.Context, sc store.Scope) (store.StartPage, error) {
+	return s.r.StartPageScoped(ctx, sc)
+}
+
+func (s splitStore) OverdueScoped(ctx context.Context, sc store.Scope, days [store.SLATiers]int, limit int) (store.Overdue, error) {
+	return s.r.OverdueScoped(ctx, sc, days, limit)
+}
+
+func (s splitStore) OverdueImagesScoped(ctx context.Context, sc store.Scope, days [store.SLATiers]int) (store.Overdue, error) {
+	return s.r.OverdueImagesScoped(ctx, sc, days)
+}
+
+func (s splitStore) OverdueListScoped(ctx context.Context, sc store.Scope, days [store.SLATiers]int, f store.OverdueFilter) ([]store.OverdueRow, error) {
+	return s.r.OverdueListScoped(ctx, sc, days, f)
+}
+
+func (s splitStore) HostOverdue(ctx context.Context, sc store.Scope, host string, days [store.SLATiers]int) (store.Overdue, error) {
+	return s.r.HostOverdue(ctx, sc, host, days)
+}
+
+func (s splitStore) HostOverdueImages(ctx context.Context, sc store.Scope, host string, days [store.SLATiers]int) (store.Overdue, error) {
+	return s.r.HostOverdueImages(ctx, sc, host, days)
+}
+
+func (s splitStore) ImageOverdue(ctx context.Context, sc store.Scope, digest string, days [store.SLATiers]int) (store.Overdue, error) {
+	return s.r.ImageOverdue(ctx, sc, digest, days)
 }
 
 func (s splitStore) ListAssetsScoped(ctx context.Context, sc store.Scope) ([]store.AssetRow, error) {
@@ -84,12 +113,44 @@ func (s splitStore) PackageInventoryScoped(ctx context.Context, sc store.Scope, 
 	return s.r.PackageInventoryScoped(ctx, sc, f)
 }
 
+func (s splitStore) HostActNowVulnsScoped(ctx context.Context, sc store.Scope, host string) (map[string]bool, error) {
+	return s.r.HostActNowVulnsScoped(ctx, sc, host)
+}
+
+func (s splitStore) CryptoLibrariesScoped(ctx context.Context, sc store.Scope, set *cryptolibs.Set, f store.CryptoLibFilter) (store.CryptoLibPage, error) {
+	return s.r.CryptoLibrariesScoped(ctx, sc, set, f)
+}
+
+func (s splitStore) CryptoLibraryUsersScoped(ctx context.Context, sc store.Scope, set *cryptolibs.Set, lib store.CryptoLibKey, f store.CryptoUsersFilter) (store.CryptoUsersPage, error) {
+	return s.r.CryptoLibraryUsersScoped(ctx, sc, set, lib, f)
+}
+
+func (s splitStore) PackageHostsScoped(ctx context.Context, sc store.Scope, kind, name, sortKey string, desc bool, limit, offset int) (store.PackageHostsPage, error) {
+	return s.r.PackageHostsScoped(ctx, sc, kind, name, sortKey, desc, limit, offset)
+}
+
 func (s splitStore) OpenGroupsByPackageScoped(ctx context.Context, sc store.Scope, query string, names []string) (map[string]int, error) {
 	return s.r.OpenGroupsByPackageScoped(ctx, sc, query, names)
 }
 
 func (s splitStore) ContainerInventoryScoped(ctx context.Context, sc store.Scope, f store.ContainerFilter) (store.ContainerInventory, error) {
 	return s.r.ContainerInventoryScoped(ctx, sc, f)
+}
+
+func (s splitStore) ContainerListScoped(ctx context.Context, sc store.Scope, f store.ContainerListFilter) (store.ContainerList, error) {
+	return s.r.ContainerListScoped(ctx, sc, f)
+}
+
+func (s splitStore) ImageDetailScoped(ctx context.Context, sc store.Scope, digest, sort string, desc bool, offset, limit int) (store.ImageDetail, error) {
+	return s.r.ImageDetailScoped(ctx, sc, digest, sort, desc, offset, limit)
+}
+
+func (s splitStore) SourcesScoped(ctx context.Context, sc store.Scope, f store.SourceFilter) (store.SourceList, error) {
+	return s.r.SourcesScoped(ctx, sc, f)
+}
+
+func (s splitStore) SourceDetailScoped(ctx context.Context, sc store.Scope, origin, tab, sort string, desc bool, offset, limit int) (store.SourceDetail, error) {
+	return s.r.SourceDetailScoped(ctx, sc, origin, tab, sort, desc, offset, limit)
 }
 
 func (s splitStore) HostAptScoped(ctx context.Context, sc store.Scope, host string) (*store.HostApt, error) {
@@ -315,4 +376,60 @@ func (s splitStore) HostAppsScoped(ctx context.Context, sc store.Scope, host str
 
 func (s splitStore) HostContainersScoped(ctx context.Context, sc store.Scope, host string) ([]store.HostContainer, error) {
 	return s.r.HostContainersScoped(ctx, sc, host)
+}
+
+func (s splitStore) CryptoFleetCounts(ctx context.Context, sc store.Scope) (store.CryptoFleet, error) {
+	return s.r.CryptoFleetCounts(ctx, sc)
+}
+
+func (s splitStore) ListCryptoEndpointsKex(ctx context.Context, sc store.Scope, f store.CryptoFilter, so store.CryptoSort, pg store.CryptoPage) (store.CryptoEndpointKexPage, error) {
+	return s.r.ListCryptoEndpointsKex(ctx, sc, f, so, pg)
+}
+
+func (s splitStore) CryptoAlgorithmCounts(ctx context.Context, sc store.Scope, f store.CryptoAlgFilter, so store.CryptoSort, pg store.CryptoPage) (store.CryptoAlgPage, error) {
+	return s.r.CryptoAlgorithmCounts(ctx, sc, f, so, pg)
+}
+
+func (s splitStore) ListCryptoHosts(ctx context.Context, sc store.Scope, f store.CryptoHostFilter, so store.CryptoSort, pg store.CryptoPage) (store.CryptoHostPage, error) {
+	return s.r.ListCryptoHosts(ctx, sc, f, so, pg)
+}
+
+func (s splitStore) CryptoHostDetail(ctx context.Context, sc store.Scope, ownerKind, owner string) (store.CryptoHost, []store.CryptoEndpoint, bool, error) {
+	return s.r.CryptoHostDetail(ctx, sc, ownerKind, owner)
+}
+
+func (s splitStore) CryptoEndpointByID(ctx context.Context, sc store.Scope, id int64) (store.CryptoEndpoint, bool, error) {
+	return s.r.CryptoEndpointByID(ctx, sc, id)
+}
+
+func (s splitStore) CryptoEndpointObservations(ctx context.Context, sc store.Scope, endpointID int64, includeGone bool) ([]store.CryptoObservation, error) {
+	return s.r.CryptoEndpointObservations(ctx, sc, endpointID, includeGone)
+}
+
+func (s splitStore) CryptoPlaintextEndpoints(ctx context.Context, sc store.Scope, ownerKind, owner string) (map[int64]bool, error) {
+	return s.r.CryptoPlaintextEndpoints(ctx, sc, ownerKind, owner)
+}
+
+func (s splitStore) ListFirmware(ctx context.Context, sc store.Scope, f store.FirmwareFilter, so store.FirmwareSort, pg store.CryptoPage) (store.CryptoRowsPage[store.FirmwareRow], error) {
+	return s.r.ListFirmware(ctx, sc, f, so, pg)
+}
+
+func (s splitStore) FirmwareCoverage(ctx context.Context, sc store.Scope) (store.FirmwareCover, error) {
+	return s.r.FirmwareCoverage(ctx, sc)
+}
+
+func (s splitStore) FirmwareNotCovered(ctx context.Context, sc store.Scope, limit int) ([]store.FirmwareGapRow, error) {
+	return s.r.FirmwareNotCovered(ctx, sc, limit)
+}
+
+func (s splitStore) FirmwareChanges(ctx context.Context, sc store.Scope, host string, limit int) ([]store.FirmwareChange, error) {
+	return s.r.FirmwareChanges(ctx, sc, host, limit)
+}
+
+func (s splitStore) FirmwareHostDetail(ctx context.Context, sc store.Scope, host string) (store.FirmwareHost, []store.FirmwareRow, bool, error) {
+	return s.r.FirmwareHostDetail(ctx, sc, host)
+}
+
+func (s splitStore) FirmwareInUse(ctx context.Context, sc store.Scope) (bool, error) {
+	return s.r.FirmwareInUse(ctx, sc)
 }

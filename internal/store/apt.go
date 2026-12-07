@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 )
 
 // keyUpgradable is the Zabbix item key of apt upgradable (collector.KeyUpgradable).
@@ -47,8 +48,8 @@ func (s *Store) HostApts(ctx context.Context, hosts []string) (map[string]*HostA
 			return nil, err
 		}
 		st := ageStale(splitItems(stale), pkgsAt, updated, clocks, s.now())
-		out[name].Usable = !hasItem(splitItems(trunc), keyUpgradable) &&
-			!hasItem(st, keyUpgradable) && !hasItem(st, keyPackages)
+		out[name].Usable = !slices.Contains(splitItems(trunc), keyUpgradable) &&
+			!slices.Contains(st, keyUpgradable) && !slices.Contains(st, keyPackages)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()

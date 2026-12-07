@@ -590,7 +590,7 @@ func TestSevChartLineContrast(t *testing.T) {
 func TestSevChartOnPage(t *testing.T) {
 	e := newHistEnv(t)
 	b := e.get(t, histA, "/history", 200)
-	if strings.Count(b, `<section class="hpanel"`) != 5 {
+	if strings.Count(b, `class="hpanel"`) != 5 {
 		t.Fatalf("want 5 panels: %s", b)
 	}
 	svgs := histSVGs(b)

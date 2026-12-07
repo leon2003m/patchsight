@@ -10,6 +10,8 @@ var itemNames = map[string]string{
 	"patchsight.docker.containers": "container list",
 	"patchsight.dpkg.origin":       "package origins",
 	"patchsight.lang":              "language packages",
+	"patchsight.crypto.host":       "crypto scan of the host",
+	"patchsight.firmware":          "firmware scan of the host",
 	"patchsight.reboot.required":   "reboot flag",
 	"patchsight.unmanaged.files":   "files outside dpkg",
 	"patchsight.unmanaged.procs":   "programs outside dpkg",

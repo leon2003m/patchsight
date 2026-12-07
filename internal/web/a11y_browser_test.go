@@ -84,6 +84,17 @@ func TestPagesAccessibilityInBrowser(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if strings.HasPrefix(name, "overdue") && !strings.HasSuffix(name, "-dark") && !strings.Contains(name, "classic") {
+			// the overdue table is sorted by the server over all rows: every header is a sort link, sortable.js leaves it alone
+			for _, want := range []string{"data-serversort", `class="sortlink"`, "Items per page", `data-label="CVE"`} {
+				if !strings.Contains(string(html), want) && name != "overdue-host" {
+					t.Errorf("%s: the page lacks %q", name, want)
+				}
+			}
+		}
+		if name == "start" && !strings.Contains(string(html), `aria-label="Overdue"`) {
+			t.Error("start page: no overdue card with [sla] on")
+		}
 		page := strings.Replace(string(html), "</body>", `<script src="_a11y.js"></script></body>`, 1)
 		pf := filepath.Join(dir, "_"+name+".html")
 		if err := os.WriteFile(pf, []byte(page), 0o644); err != nil {
@@ -91,7 +102,7 @@ func TestPagesAccessibilityInBrowser(t *testing.T) {
 		}
 		for _, width := range []string{"1280", "375", "320"} {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			out, err := exec.CommandContext(ctx, browser, "--headless", "--no-sandbox", "--disable-gpu",
+			out, err := exec.CommandContext(ctx, browser, "--headless", "--no-sandbox", "--disable-gpu", "--password-store=basic",
 				"--allow-file-access-from-files", "--user-data-dir="+filepath.Join(dir, "profile"),
 				"--window-size="+width+",900", "--virtual-time-budget=3000", "--dump-dom", "file://"+pf).Output()
 			cancel()

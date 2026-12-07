@@ -38,7 +38,7 @@ const (
 )
 
 func histSpec(path string, cols ...listCol) listSpec {
-	return listSpec{Path: path, Cols: cols, DefSort: store.HistSortWhen, DefDesc: true, DefPer: 50}
+	return listSpec{Path: path, Cols: cols, DefSort: store.HistSortWhen, DefDesc: true, DefPer: 25}
 }
 
 func histPkgSpec(path string) listSpec {

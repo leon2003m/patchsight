@@ -1,14 +1,10 @@
 package web
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"testing"
-	"time"
 )
 
 // Old links into the host page (#containers, #lang, ...) move to the right tab: the
@@ -28,20 +24,13 @@ func TestHostOldAnchorsInBrowser(t *testing.T) {
 	defer srv.Close()
 	tabRE := regexp.MustCompile(`class="on" aria-current="page">([A-Za-z&; ]+?)(?: <span|</a>)`)
 	chipRE := regexp.MustCompile(`<a href="[^"]*" class="on" aria-current="true">([A-Za-z ]+?) <b>`)
-	dir := t.TempDir()
 	for _, c := range []struct{ hash, tab, chip string }{
 		{"containers", "Containers", ""}, {"facts", "Facts &amp; assessments", ""}, {"assessed", "Facts &amp; assessments", ""},
 		{"packages", "Software", "All"}, {"lang", "Software", "Language"}, {"upgradable", "Software", "Upgradable"}, {"out-of-distro", "Software", "Outside distribution"},
 		{"files", "Software", "Unmanaged"}, {"not-covered", "Software", "All"}, {"ai-hints", "Vulnerabilities", ""},
 		{"kernels", "Overview", ""}, {"approve", "Overview", ""}, {"no-such-anchor", "Overview", ""},
 	} {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		out, err := exec.CommandContext(ctx, browser, "--headless", "--no-sandbox", "--disable-gpu", "--user-data-dir="+filepath.Join(dir, "profile"),
-			"--virtual-time-budget=4000", "--dump-dom", srv.URL+"/hosts/big#"+c.hash).Output()
-		cancel()
-		if err != nil {
-			t.Fatalf("#%s: browser: %v", c.hash, err)
-		}
+		out := dumpDOM(t, browser, srv.URL+"/hosts/big#"+c.hash, "--virtual-time-budget=4000")
 		m := tabRE.FindStringSubmatch(string(out))
 		if m == nil || m[1] != c.tab {
 			t.Errorf("#%s: tab %v, want %q", c.hash, m, c.tab)

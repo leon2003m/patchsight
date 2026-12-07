@@ -1,0 +1,16 @@
+{{define "content"}}
+{{with .Source}}
+<p><a href="/sources">&lsaquo; All package sources</a></p>
+<div class="card"><div class="ch"><h2>{{.Title}}</h2><span class="cnt">{{.Hosts}} host(s), {{.Packages}} package(s)</span></div>
+{{if eq .Origin "dpkg-status"}}<p class="cb"><small>These packages are known to dpkg only. No configured Debian or Ubuntu archive carries them: they were installed from a file, or come from an older release.</small></p>{{else}}<p class="cb"><small>{{if .Repo}}Repository <code>{{.Repo}}</code>. {{end}}{{if .RawOrigin}}Origin <code>{{.RawOrigin}}</code>. {{end}}Packages of this apt repository. The distro security tracker describes the distro build, not these packages: check the vendor's advisories.</small></p>{{end}}
+<div class="kindbar"><span>Show</span><div class="seg" role="group" aria-label="Table"><a href="/sources/{{.Origin | pathesc}}"{{if eq $.SourceTab "hosts"}} class="on" aria-current="true"{{end}}>Hosts</a><a href="/sources/{{.Origin | pathesc}}?tab=packages"{{if eq $.SourceTab "packages"}} class="on" aria-current="true"{{end}}>Packages</a></div></div>
+{{template "pagesize" $.List}}
+<div class="tw"><table class="compact" data-serversort>
+<tr>{{template "sorthead" $.List}}</tr>
+{{range .HostRows}}<tr><td class="lead wr full" data-label="Host"><a href="/hosts/{{.Host}}">{{.Host}}</a></td><td class="num" data-label="Packages">{{.Packages}}</td></tr>{{end}}
+{{range .PackageRows}}<tr><td class="lead wr full" data-label="Package">{{.Name}}{{if eq .Versions 1}} <small><code>{{.Version}}</code></small>{{end}}</td><td class="num" data-label="Hosts">{{.Hosts}}</td><td class="num" data-label="Versions">{{.Versions}}</td></tr>{{end}}
+</table></div>
+</div>
+{{template "pager" $.List}}
+{{end}}
+{{end}}

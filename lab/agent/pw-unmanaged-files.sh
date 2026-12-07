@@ -71,7 +71,6 @@ n=0
 for p in "${cand[@]}"; do
   [ -z "${owned[$p]:-}" ] || continue
   case "$p" in /usr/local/lib/patchsight|/usr/local/lib/patchsight/*) continue ;; esac
-  case "$p" in /usr/local/lib/patchwarden|/usr/local/lib/patchwarden/*) continue ;; esac # legacy name, remove after migration
   n=$((n + 1))
   if [ "$n" -gt "$MAX" ]; then printf '@truncated\n'; break; fi
   # newline/tab/odd bytes in a file name must not break the line format

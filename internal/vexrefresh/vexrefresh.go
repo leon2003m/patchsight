@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"patchsight/internal/runutil"
 	"patchsight/internal/vuln"
 )
 
@@ -69,7 +70,7 @@ func Run(ctx context.Context, o Options) error {
 	cmd := exec.CommandContext(cctx, o.Binary, "vex", "repo", "download", "--quiet", "--cache-dir", cache) // #nosec G204 -- operator-configured binary, fixed args
 	cmd.Env = append(cleanEnv(os.Environ()), "HOME="+home, "TMPDIR="+tmp)
 	cmd.Dir = tmp
-	out := &tail{max: 4 << 10}
+	out := &runutil.Tail{Max: 4 << 10}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("trivy vex repo download failed: %w: %s", err, out.String())
@@ -139,17 +140,3 @@ func cleanStale(cache string) {
 		_ = os.RemoveAll(e)
 	}
 }
-
-type tail struct {
-	max int
-	b   []byte
-}
-
-func (t *tail) Write(p []byte) (int, error) {
-	t.b = append(t.b, p...)
-	if len(t.b) > t.max {
-		t.b = t.b[len(t.b)-t.max:]
-	}
-	return len(p), nil
-}
-func (t *tail) String() string { return string(t.b) }

@@ -135,7 +135,7 @@ func (a Allowlist) Allows(u *url.URL) bool {
 	return false
 }
 
-var urlRe = regexp.MustCompile(`https?://[^\s<>"'` + "`" + `\]\[(){}|\\^]+`)
+var urlRe = regexp.MustCompile(`(?i)https?://[^\s<>"'` + "`" + `\]\[(){}|\\^]+`)
 
 // ExtractURLs returns at most max distinct http(s) URLs of a message, with
 // trailing punctuation removed. Only the syntax is checked here.
@@ -212,6 +212,9 @@ type Fetcher struct {
 	// Resolver and AllowIP are for tests; nil = the system resolver and BlockedIP.
 	Resolver func(ctx context.Context, host string) ([]net.IP, error)
 	AllowIP  func(net.IP) bool
+	// AnyPort is for tests (lab servers on random ports). Without it only the
+	// default port of the scheme may be fetched.
+	AnyPort bool
 }
 
 func (f *Fetcher) allowIP(ip net.IP) bool {
@@ -273,6 +276,9 @@ func (f *Fetcher) check(u *url.URL) error {
 	}
 	if u.Scheme != "https" && !(u.Scheme == "http" && f.AllowHTTP) {
 		return &NotAllowedError{Domain: u.Hostname(), Reason: "scheme"}
+	}
+	if p := u.Port(); p != "" && !f.AnyPort && !(u.Scheme == "https" && p == "443") && !(u.Scheme == "http" && p == "80") {
+		return &NotAllowedError{Domain: u.Hostname(), Reason: "port"}
 	}
 	if !f.Domains.Allows(u) {
 		return &NotAllowedError{Domain: u.Hostname(), Reason: "domain"}

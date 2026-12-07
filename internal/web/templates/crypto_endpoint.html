@@ -1,0 +1,56 @@
+{{define "obsrows"}}{{range .}}<tr><td data-label="Verdict"><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span></td>
+<td data-label="Category">{{.Category}}</td>
+<td class="lead wr" data-label="Algorithm"><strong>{{.Algorithm}}</strong>{{if .Fingerprint}}<br><small>fingerprint <code>{{.Fingerprint}}</code></small>{{end}}</td>
+<td class="wr" data-label="Parameter">{{if .Param}}{{.Param}}{{else if .Bits}}{{.Bits}}{{else}}&ndash;{{end}}</td>
+<td class="wr full" data-label="Reason">{{if .Reason}}{{.Reason}}{{else}}<span class="unk">no rule matched</span>{{end}}{{if .Rule}}<br><small>rule <code>{{.Rule}}</code></small>{{end}}{{range .Tags}} <span class="chip chip-info">{{.}}</span>{{end}}</td>
+<td data-label="First seen">{{ts .FirstSeen}}</td>
+<td data-label="{{if .Gone}}No longer offered{{else}}Last seen{{end}}">{{if .Gone}}{{ts .Gone}}{{else}}{{ts .LastSeen}}{{end}}</td></tr>
+{{end}}{{end}}
+
+{{define "content"}}
+{{with .CryptoEP}}
+{{template "cryptonav" "endpoints"}}
+<p><a href="/crypto#endpoints">&lsaquo; All crypto endpoints</a></p>
+<section class="card" aria-label="Endpoint">
+<div class="ch"><h2>{{.Host}}:{{.Port}} {{.Protocol}}</h2><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span>{{if and .QV (not .PQ)}}<span class="chip chip-info">quantum-vulnerable</span>{{end}}{{if .PQ}}<span class="chip chip-info">post-quantum hybrid</span>{{end}}<span class="sp"></span>{{if .HostURL}}<a href="{{.HostURL}}">Open the {{.Kind}}</a>{{end}}</div>
+<ul class="keyfacts cryptofacts" aria-label="Key facts">
+<li><span class="k">{{if eq .Kind "host"}}Host{{else if eq .Kind "target"}}Target{{else}}{{.Kind}}{{end}}</span>{{.Host}}</li>
+{{if .IP}}<li><span class="k">Address</span><span class="mono">{{.IP}}</span></li>{{end}}
+<li><span class="k">Port</span>{{.Port}}</li>
+<li><span class="k">Protocol</span>{{.Protocol}}</li>
+{{if .SNI}}<li><span class="k">Name</span><span class="mono">{{.SNI}}</span></li>{{end}}
+{{if .Source}}<li><span class="k">Source</span>{{.Source}}</li>{{end}}
+<li><span class="k">Status</span>{{if eq .Status "ok"}}read{{else if eq .Status "error"}}not readable{{else}}{{.Status}}{{end}}</li>
+<li><span class="k">First seen</span>{{ts .FirstSeen}}</li>
+<li><span class="k">Last scan</span>{{ts .LastProbe}}</li>
+{{if .LastOK}}<li><span class="k">Last read</span>{{ts .LastOK}}</li>{{end}}
+{{if .FlagSince}}<li><span class="k">Verdict since</span>{{ts .FlagSince}}</li>{{end}}
+{{if .RSASince}}<li><span class="k">RSA key since</span>{{ts .RSASince}}</li>{{end}}
+</ul>
+{{if .Plain}}<p class="cb warn" role="note"><strong>This service does not offer TLS.</strong> Traffic to it is not encrypted: anyone on the network path can read it. The verdict is HIGH.</p>{{end}}
+{{if eq .Status "error"}}<p class="cb warn" role="note"><strong>The last scan could not read this endpoint.</strong> UNKNOWN is not clean: the observations below are from earlier scans.{{if .Error}} Reason: <code>{{.Error}}</code>{{end}}</p>{{end}}
+{{if .Notes}}<p class="cb"><small>The probe could not test: {{.Notes}}</small></p>{{end}}
+</section>
+
+<section class="card" aria-label="Observations">
+<div class="ch"><h2>Observations</h2><span class="cnt">{{len .Active}} current{{if .Gone}}, {{len .Gone}} no longer offered{{end}}</span></div>
+{{if .Active}}
+{{$vis := .Visible}}
+<div class="tw"><table class="compact">
+<tr><th>Verdict</th><th>Category</th><th>Algorithm</th><th>Parameter</th><th>Reason and tags</th><th>First seen</th><th>Last seen</th></tr>
+{{template "obsrows" slice .Active 0 (min $vis (len .Active))}}
+</table></div>
+{{if gt (len .Active) $vis}}<details class="fold"><summary>{{sub (len .Active) $vis}} more observation{{if ne (sub (len .Active) $vis) 1}}s{{end}}</summary>
+<div class="tw"><table class="compact">
+<tr><th>Verdict</th><th>Category</th><th>Algorithm</th><th>Parameter</th><th>Reason and tags</th><th>First seen</th><th>Last seen</th></tr>
+{{template "obsrows" slice .Active $vis}}
+</table></div></details>{{end}}
+{{else}}<p class="cb">No observation is offered now. Nothing is known about the algorithms of this endpoint: this is unknown, not clean.</p>{{end}}
+{{if .Gone}}<details class="fold"><summary>{{len .Gone}} observation{{if ne (len .Gone) 1}}s{{end}} no longer offered</summary>
+<div class="tw"><table class="compact">
+<tr><th>Verdict</th><th>Category</th><th>Algorithm</th><th>Parameter</th><th>Reason and tags</th><th>First seen</th><th>No longer offered</th></tr>
+{{template "obsrows" .Gone}}
+</table></div></details>{{end}}
+</section>
+{{end}}
+{{end}}

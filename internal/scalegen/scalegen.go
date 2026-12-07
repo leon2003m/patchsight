@@ -336,14 +336,18 @@ func Build(ctx context.Context, st *store.Store, sp Spec, logf func(string, ...a
 	used := map[int]bool{}
 	for i, hp := range plans {
 		var ps []inventory.Package
+		var ood []inventory.OutOfDistro // a few packages per host come from third-party sources (the /sources page)
 		for _, p := range hp.pkgs {
 			v := ver(p, hp.vers[p])
+			if p >= 2000 && p%7 == 0 && len(ood) < 12 { // a dozen rare packages per host, as a vendor repository adds them
+				ood = append(ood, inventory.OutOfDistro{Name: pkgName(p), Version: v, Origin: thirdPartyOrigin(p)})
+			}
 			ps = append(ps, inventory.Package{Name: pkgName(p), Version: v, Arch: "amd64", SourceName: srcName(p), SourceVersion: v})
 		}
 		m.Packages += len(ps)
 		sn := store.HostSnapshot{Name: hp.name, ZabbixID: fmt.Sprint(1000 + i), IPs: []string{fmt.Sprintf("10.%d.%d.%d", i%4, i/250, i%250+1)},
 			OS: inventory.OS{ID: "debian", Version: "12", Pretty: "Debian GNU/Linux 12"}, Packages: ps, PackagesAt: time.Now().Add(-time.Hour),
-			Origin: &inventory.Origins{Known: true}, TenantID: tenantOf(i)}
+			Origin: &inventory.Origins{Known: true, Packages: ood}, TenantID: tenantOf(i)}
 		if r.Float64() < 0.7 {
 			sn.ContainersKnown = true
 			for j, nc := 0, 1+r.Intn(7); j < nc; j++ {
@@ -495,4 +499,13 @@ func cpuTime() time.Duration {
 		return 0
 	}
 	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
+}
+
+// thirdPartyOrigin names the source of an out-of-distro package: a few vendor repositories and dpkg-status.
+func thirdPartyOrigin(p int) string {
+	k := p / 7 // p is a multiple of 7
+	if k%15 == 14 {
+		return store.OriginNoArchive
+	}
+	return fmt.Sprintf("vendor%d", k%14)
 }

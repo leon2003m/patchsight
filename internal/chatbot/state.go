@@ -99,33 +99,26 @@ func (s *State) save() error {
 }
 
 func (s *State) prune() {
-	if len(s.d.CVEs) > maxStateCVEs {
-		type kv struct {
-			k string
-			t time.Time
-		}
-		var all []kv
-		for k, v := range s.d.CVEs {
-			all = append(all, kv{k, v.FetchedAt})
-		}
-		sort.Slice(all, func(i, j int) bool { return all[i].t.Before(all[j].t) })
-		for _, e := range all[:len(all)-maxStateCVEs] {
-			delete(s.d.CVEs, e.k)
-		}
+	evictOldest(s.d.CVEs, maxStateCVEs, func(e cveEntry) time.Time { return e.FetchedAt })
+	evictOldest(s.d.Articles, maxStateArts, func(e ArticleEntry) time.Time { return e.At })
+}
+
+// evictOldest deletes the entries of m with the oldest timestamps until at most limit are left.
+func evictOldest[V any](m map[string]V, limit int, at func(V) time.Time) {
+	if len(m) <= limit {
+		return
 	}
-	if len(s.d.Articles) > maxStateArts {
-		type kv struct {
-			k string
-			t time.Time
-		}
-		var all []kv
-		for k, v := range s.d.Articles {
-			all = append(all, kv{k, v.At})
-		}
-		sort.Slice(all, func(i, j int) bool { return all[i].t.Before(all[j].t) })
-		for _, e := range all[:len(all)-maxStateArts] {
-			delete(s.d.Articles, e.k)
-		}
+	type kv struct {
+		k string
+		t time.Time
+	}
+	all := make([]kv, 0, len(m))
+	for k, v := range m {
+		all = append(all, kv{k, at(v)})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].t.Before(all[j].t) })
+	for _, e := range all[:len(all)-limit] {
+		delete(m, e.k)
 	}
 }
 

@@ -497,7 +497,7 @@ func (s *Store) coarseCounts(ctx context.Context, f CombinedFilter, hs *hostStre
 			}
 			return out, nil, nil
 		}
-		page, _, _, err := s.pageAggs(ctx, f, src, acc.exc, CVESpec{Sort: "id", Desc: f.Desc, Limit: 1 << 30})
+		page, _, _, _, err := s.pageAggs(ctx, f, src, acc.exc, CVESpec{Sort: "id", Desc: f.Desc, Limit: 1 << 30})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -541,7 +541,7 @@ func (s *Store) pkgCounts(ctx context.Context, f CombinedFilter, hs *hostStream,
 		rs, err := queryAll(ctx, s.q(), `SELECT i.pkg,i.digest,COUNT(*) FROM image_findings i WHERE`+imageWhereFor(f.CVE, f.Query)+imageConds(f)+
 			` AND i.digest IN (SELECT value FROM json_each(?12)) GROUP BY 1,2`,
 			func(r *sql.Rows, x *prow) error { return r.Scan(&x.pkg, &x.digest, &x.n) },
-			searchArgs(append(slices.Clone(a9), f.CVE, "", digestsOfEdges(cs.edges)), f.Query)...)
+			searchArgs(append(slices.Clone(a9), f.CVE, "", digestsOf(cs.edges)), f.Query)...)
 		if err != nil {
 			return nil, nil, err
 		}

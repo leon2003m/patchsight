@@ -78,6 +78,27 @@ func TestIntegrityJobSchedule(t *testing.T) {
 	}
 }
 
+// The start-up run counts for its day and week: the ticks after it in the same day do not run
+// the checks again.
+func TestIntegrityStartupKeys(t *testing.T) {
+	f := &fakeIntegrity{}
+	clock := time.Date(2026, 11, 30, 21, 18, 0, 0, time.UTC)
+	j := &integrityJob{r: f, w: f, log: slog.New(slog.NewTextHandler(io.Discard, nil)), now: func() time.Time { return clock }}
+	j.startup(context.Background())
+	for i := 0; i < 2; i++ { // 22:18, 23:18
+		clock = clock.Add(time.Hour)
+		j.tick(context.Background())
+	}
+	if len(f.ran) != 2 {
+		t.Fatalf("ran %v, want only the two start-up runs", f.ran)
+	}
+	clock = clock.Add(time.Hour) // next UTC day: the rollups run again
+	j.tick(context.Background())
+	if len(f.ran) != 3 || f.ran[2] != store.CheckRollups {
+		t.Errorf("next day ran %v, want one more rollups run", f.ran)
+	}
+}
+
 // patchsight -verify: exit 0 on a consistent database, 1 with the violations listed on a broken one,
 // and the live database is not changed.
 func TestVerifyAllExitCodes(t *testing.T) {

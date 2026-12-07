@@ -1,0 +1,33 @@
+---
+# Name rules for windows-package-remove.yml.
+# win_name_regex: every requested name (the exact DisplayName of the installed program) must match it.
+# win_protected_regex: a requested name that matches (search, case insensitive) is refused. It covers
+# everything from Microsoft and Windows, .NET, Visual C++ runtimes, OpenSSH, WinRM, PowerShell,
+# Defender, Ansible and the usual guest and monitoring agents. A false alarm is better than a broken host.
+# win_protected_publisher_regex: a program whose publisher matches is refused as well.
+win_name_regex: '^[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,127}$'
+win_protected_parts:
+  - '^microsoft'
+  - '^windows'
+  - '^update for'
+  - '^security update'
+  - '^hotfix'
+  - '^service pack'
+  - '^cumulative'
+  - '\.net'
+  - 'visual c\+\+'
+  - 'vc\+\+'
+  - 'redistributable'
+  - 'openssh'
+  - 'powershell'
+  - 'winrm'
+  - 'remote management'
+  - 'defender'
+  - 'ansible'
+  - 'vmware tools'
+  - 'hyper-v'
+  - 'guest agent'
+  - 'zabbix'
+  - 'semaphore'
+win_protected_regex: "(?i)({{ win_protected_parts | join('|') }})"
+win_protected_publisher_regex: '(?i)(microsoft|vmware|zabbix)'

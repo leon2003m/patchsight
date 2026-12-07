@@ -1,0 +1,79 @@
+{{define "content"}}
+{{with .Start}}
+<div class="startpage">
+{{if not .Hosts}}<div class="card empty"><p>No hosts in the inventory yet.</p><p><a href="/hosts">Open the host list</a></p></div>
+{{else}}
+<section class="card" aria-label="Fleet">
+<div class="ch"><h2>Fleet</h2><span class="cnt">{{.Hosts}} host{{if ne .Hosts 1}}s{{end}}</span></div>
+<div class="tiles">
+{{range .Tiles}}<a class="tile" href="{{.Href}}" title="{{.Hint}}"><span class="tn">{{thousands .N}}</span><span class="tl">{{.Label}}</span></a>
+{{end}}</div>
+<div class="onoff">
+<svg class="sbar" height="10" role="img" aria-label="Online {{.Online}}, offline {{.Offline}}">{{if .Online}}<rect class="oo-on" x="0" y="0" width="{{.OnPct}}%" height="10"><title>Online: {{.Online}}</title></rect>{{end}}{{if .Offline}}<rect class="oo-off" x="{{.OnPct}}%" y="0" width="{{.OffPct}}%" height="10"><title>Offline: {{.Offline}}</title></rect>{{end}}</svg>
+<ul class="legend"><li><svg class="sw" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><circle class="oo-on" cx="5" cy="5" r="4.5"/></svg><a href="/hosts?state=online">Online</a><strong>{{.Online}}</strong></li>
+<li><svg class="sw" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><circle class="oo-off" cx="5" cy="5" r="4.5"/></svg><a href="/hosts?state=offline">Offline</a><strong>{{.Offline}}</strong></li></ul>
+<small>Offline: the package list of the host is older than {{.OfflineHours}} hours or missing, the same limit as the Data column of the host list.</small>
+</div>
+</section>
+
+{{if .HasPatch}}<section class="card" aria-label="Patch now">
+<div class="ch"><h2>Patch now</h2><span class="cnt">{{.ActNowCVEs}} CVE{{if ne .ActNowCVEs 1}}s{{end}} on {{.ActNowHosts}} host{{if ne .ActNowHosts 1}}s{{end}}</span><span class="sp"></span><a href="/vulns">All vulnerabilities</a></div>
+<div class="tiers">
+<div class="tier"><span class="tn"><a href="/vulns?fix=available&amp;priority=now">{{thousands .Updates}}</a></span><span class="tl">package update{{if ne .Updates 1}}s{{end}} to run now on {{.UpdateHosts}} host{{if ne .UpdateHosts 1}}s{{end}}{{if .Images}}, and {{.Images}} new image{{if ne .Images 1}}s{{end}}{{end}}</span></div>
+<div class="tier"><span class="tn">{{thousands .MattersFix}}</span><span class="tl">critical and high findings with a fix (<a href="/vulns?severity=CRITICAL&amp;fix=available">critical</a>, <a href="/vulns?severity=HIGH&amp;fix=available">high</a>); {{thousands .MattersNoFix}} more have no fix yet</span></div>
+<div class="tier"><span class="tn">{{thousands .BackgroundFix}}</span><span class="tl">medium and low findings with a fix (<a href="/vulns?severity=MEDIUM&amp;fix=available">medium</a>, <a href="/vulns?severity=LOW&amp;fix=available">low</a>); {{thousands .BackgroundNoFix}} have no fix yet</span></div>
+</div>
+{{if .Patch}}<div class="tw"><table>
+<tr><th>CVE</th><th>Severity</th><th class="num">Hosts</th><th>Packages</th><th>Why now</th></tr>
+{{range .Patch}}<tr><td class="vid"><a href="/cves/{{.ID}}">{{.ID}}</a>{{if .Title}}<br><span class="vtitle">{{.Title}}</span>{{end}}</td><td class="sev-{{.Severity}}" data-sort="{{.SevRank}}">{{.Severity}}</td><td class="num">{{.Hosts}}</td><td class="flow">{{.Packages}}</td><td class="flow">{{.Why}}</td></tr>
+{{end}}</table></div>
+{{else}}<p class="cardnote">No act-now CVE has a fix to install.</p>{{end}}
+</section>{{end}}
+
+{{with .Crypto}}<section class="card" aria-label="Crypto exposure">
+<div class="ch"><h2>Crypto exposure</h2><span class="cnt">{{if .LastProbe}}last scan {{ts .LastProbe}}{{else}}no scan yet{{end}}</span><span class="sp"></span><a href="/crypto">All crypto endpoints</a></div>
+<div class="tiles">
+<a class="tile" href="/crypto?verdict=HIGH#endpoints"><span class="tn">{{thousands .High}}</span><span class="tl"><span class="chip chip-crit">HIGH</span> endpoint{{if ne .High 1}}s{{end}}</span></a>
+<a class="tile" href="/crypto?qv=1#endpoints" title="Endpoints whose key or key exchange a quantum computer can break, and that offer no post-quantum hybrid key exchange."><span class="tn">{{thousands .QV}}</span><span class="tl">quantum-vulnerable, no post-quantum key exchange</span></a>
+</div>
+{{if .Unknown}}<p class="cardnote">{{thousands .Unknown}} host{{if ne .Unknown 1}}s are{{else}} is{{end}} not covered by the crypto scan. That is unknown, not clean.</p>{{end}}
+</section>
+{{end}}
+{{with $.SLA}}<section class="card" aria-label="Overdue">
+<div class="ch"><h2>Overdue</h2><span class="cnt">{{add .Hosts.Total .Images.Total}} finding{{if ne (add .Hosts.Total .Images.Total) 1}}s{{end}} past the SLA limit</span><span class="sp"></span><a href="/overdue">Overdue list</a></div>
+<div class="tiers">
+<div class="tier"><span class="tn"><a href="{{.HostURL}}">{{thousands .Hosts.Total}}</a></span><span class="tl">host findings with a fix, open longer than the limit of their tier ({{range $i, $l := .HostTiers}}{{if $i}}, {{end}}<a href="{{$l.URL}}">{{$l.Label | lower}}</a> {{$l.N}}{{end}})</span></div>
+<div class="tier"><span class="tn"><a href="{{.ImagesURL}}">{{thousands .Images.Total}}</a></span><span class="tl">container image findings, counted once per image ({{range $i, $l := .ImageTiers}}{{if $i}}, {{end}}<a href="{{$l.URL}}">{{$l.Label | lower}}</a> {{$l.N}}{{end}})</span></div>
+</div>
+<p class="cardnote">Limits: act now {{index .Days 0}} days, high {{index .Days 1}} days, rest {{index .Days 2}} days, counted from the day the fix first showed up.</p>
+</section>
+{{end}}
+<div class="startgrid">
+<section class="card chartcard" aria-label="Operating systems">
+<div class="ch"><h2>Hosts by operating system</h2><span class="cnt">{{.Hosts}}</span></div>
+<div class="body">
+<ul class="osbars">
+{{range .OS}}<li><span class="osl" title="{{.Label}}">{{.Label}}</span><svg class="ost" height="14" role="img" aria-label="{{.Label}}: {{.N}}"><rect class="{{.Class}}" x="0" y="0" width="{{.Pct}}%" height="14"><title>{{.Label}}: {{.N}}</title></rect></svg><strong>{{.N}}</strong></li>
+{{end}}</ul>
+</div>
+</section>
+<section class="card chartcard" aria-label="Proposals">
+<div class="ch"><h2>Proposals</h2><span class="cnt">{{.OpenProposals}} open</span></div>
+<div class="body"><ul class="legend"><li><a href="/proposals">Open proposals</a><strong>{{.OpenProposals}}</strong></li>
+<li><a href="{{if $.ApprovalsOn}}/approvals{{else}}/proposals{{end}}">Awaiting approval</a><strong>{{.Awaiting}}</strong></li>
+<li><a href="/proposals">Hosts whose last rollout failed</a><strong>{{.RolloutFailed}}</strong></li></ul></div>
+</section>
+<section class="card chartcard" aria-label="Pending updates">
+<div class="ch"><h2>Pending updates</h2><span class="cnt">{{thousands .Upgradable}}</span></div>
+<div class="body"><ul class="legend"><li><a href="/hosts?state=updates">Hosts with upgradable packages</a><strong>{{.UpgradableHosts}}</strong></li>
+<li><span>Upgradable packages in all</span><strong>{{thousands .Upgradable}}</strong></li></ul></div>
+</section>
+<section class="card chartcard" aria-label="Checks">
+<div class="ch"><h2>Checks</h2><span class="cnt">{{if .CheckProblems}}{{.CheckProblems}} failing{{else}}all ok{{end}}</span></div>
+<div class="body"><small>{{if .CheckProblems}}The consistency checks found problems. The configuration warnings at the top of the page list them.{{else}}No consistency check is failing.{{end}}</small></div>
+</section>
+</div>
+{{end}}
+</div>
+{{end}}
+{{end}}

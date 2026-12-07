@@ -1,0 +1,20 @@
+{{define "content"}}{{with .CryptoLibs}}{{template "cryptonav" "libraries"}}
+<p>Which hosts and container images run which crypto library, in which version. Search a library family or package name, with an optional version test: <code>openssl &lt; 3.0.13</code>, <code>libssl3 = 3.0.11</code> or <code>&lt; 1.1.1w</code>.</p>
+<form method="get" action="/crypto/libraries" class="filter">
+<label>Library <input name="q" value="{{.Query}}" maxlength="100" size="30" placeholder="openssl &lt; 3.0.13"></label>
+{{range .List.Sticky}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+<button type="submit">Search</button>
+</form>
+{{if .Page.NoDpkgHosts}}<div class="note warn"><strong>{{.Page.NoDpkgHosts}} host{{if eq .Page.NoDpkgHosts 1}} has{{else}}s have{{end}} no current package list, so they are not included.</strong> A library missing here may still be installed on those hosts.</div>{{end}}
+{{if .Page.NoLangHosts}}<div class="note warn"><strong>{{.Page.NoLangHosts}} host{{if eq .Page.NoLangHosts 1}} has{{else}}s have{{end}} no known Python/npm/composer list, so they are not included</strong> in the language-library results.</div>{{end}}
+<div class="note">Images list only the libraries that have a known vulnerability finding: a library without a finding is not shown for an image.</div>
+<div class="card"><div class="ch"><h2>Crypto libraries</h2><span class="cnt">{{.Page.Total}} {{if eq .Page.Total 1}}version{{else}}versions{{end}}</span></div>
+<div class="cb"><p><small>Searched {{.Page.Hosts}} {{if eq .Page.Hosts 1}}host{{else}}hosts{{end}} and {{.Page.Images}} {{if eq .Page.Images 1}}image{{else}}images{{end}} in your scope. Found {{.Page.Families}} famil{{if eq .Page.Families 1}}y{{else}}ies{{end}} in {{.Page.Names}} {{if eq .Page.Names 1}}package{{else}}packages{{end}}{{if gt .List.Pages 1}}. Page {{.List.Page}} of {{.List.Pages}}{{end}}.</small></p></div>
+{{if .Rows}}<div class="pagebar">{{template "pagesize" .List}}{{template "pager" .List}}</div>
+<div class="tw"><table class="dense" data-serversort><tr>{{template "sorthead" .List}}</tr>
+{{range .Rows}}<tr><td class="wr" data-label="Family">{{.Family}}</td><td class="lead wr" data-label="Package"><a href="{{.URL}}">{{.Name}}</a></td><td data-label="Kind">{{if eq .Kind "os"}}OS package{{else}}{{.Kind}}{{end}}</td><td class="ver wr" data-label="Version">{{.Version}}</td><td class="num" data-label="Hosts">{{.Hosts}}</td><td class="num" data-label="Images">{{.Images}}</td></tr>
+{{end}}</table></div>
+<div class="pagebar end">{{template "pagesize" .List}}{{template "pager" .List}}</div>
+{{else}}<p class="cb">No crypto library found{{if .Query}} for this search{{end}}.</p>{{end}}
+</div>
+{{end}}{{end}}

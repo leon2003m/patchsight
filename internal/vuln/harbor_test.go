@@ -57,6 +57,7 @@ type hbServer struct {
 	auths    []string
 	overview map[string]any
 	gone     bool // every artifact lookup answers 404 (the digest left the registry)
+	fail     int  // every request answers this HTTP status (0 = normal)
 }
 
 func (h *hbServer) start(t *testing.T) (*httptest.Server, string) {
@@ -66,6 +67,8 @@ func (h *hbServer) start(t *testing.T) (*httptest.Server, string) {
 		u, p, _ := r.BasicAuth()
 		h.auths = append(h.auths, u+":"+p)
 		switch {
+		case h.fail != 0:
+			http.Error(w, "boom", h.fail)
 		case strings.HasSuffix(r.URL.Path, "/additions/vulnerabilities"):
 			if h.report == nil {
 				http.NotFound(w, r)
@@ -136,8 +139,8 @@ func TestHarborReportNotCovered(t *testing.T) {
 		"scan running":        {&hbServer{status: "Running", report: hbReport(hbNow, hbDigest, hbVuln("CVE-2024-1", "a", "1", "", "High"))}, "not finished"},
 		"no overview entry":   {&hbServer{report: hbReport(hbNow, hbDigest, hbVuln("CVE-2024-1", "a", "1", "", "High"))}, "not finished"},
 		"empty report":        {&hbServer{status: "Success", report: hbReport(hbNow, hbDigest)}, "no usable finding"},
-		"stale report":        {&hbServer{status: "Success", report: hbReport(old, hbDigest, hbVuln("CVE-2024-1", "a", "1", "", "High"))}, "stale"},
-		"future report":       {&hbServer{status: "Success", report: hbReport("2027-01-01T00:00:00Z", hbDigest, hbVuln("CVE-2024-1", "a", "1", "", "High"))}, "stale"},
+		"stale empty report":  {&hbServer{status: "Success", report: hbReport(old, hbDigest)}, "stale and empty"},
+		"future report":       {&hbServer{status: "Success", report: hbReport("2027-01-01T00:00:00Z", hbDigest, hbVuln("CVE-2024-1", "a", "1", "", "High"))}, "future"},
 		"no generated_at":     {&hbServer{status: "Success", report: hbReport("", hbDigest, hbVuln("CVE-2024-1", "a", "1", "", "High"))}, "generated_at"},
 		"digest mismatch":     {&hbServer{status: "Success", report: hbReport(hbNow, "sha256:"+strings.Repeat("b", 64), hbVuln("CVE-2024-1", "a", "1", "", "High"))}, "another digest"},
 		"overview other":      {&hbServer{overview: map[string]any{"digest": "sha256:" + strings.Repeat("c", 64)}}, "another artifact"},
@@ -326,7 +329,6 @@ func TestImageScannerHarborFallbackFailureKeepsOriginalError(t *testing.T) {
 	for name, hs := range map[string]*hbServer{
 		"missing": {status: "Success"},
 		"running": {status: "Running"},
-		"stale":   {status: "Success", report: hbReport("2020-01-01T00:00:00Z", hbDigest, hbVuln("CVE-2024-1", "a", "1", "", "High"))},
 	} {
 		t.Run(name, func(t *testing.T) {
 			st, eng, sc, logs := harborScanner(t, hs, policyErr)
@@ -349,8 +351,11 @@ func TestImageScannerHarborFallbackFailureKeepsOriginalError(t *testing.T) {
 
 func TestImageScannerHarborArtifactGone(t *testing.T) {
 	hs := &hbServer{gone: true}
-	st, eng, sc, _ := harborScanner(t, hs, policyErr)
+	st, eng, sc, logs := harborScanner(t, hs, policyErr)
 	sc.Once(context.Background())
+	if strings.Contains(logs.String(), "level=ERROR") || !strings.Contains(logs.String(), "not in Harbor") {
+		t.Errorf("a missing digest must log at WARN, not ERROR: %s", logs)
+	}
 	if eng.asked != 1 {
 		t.Fatal("fallback not tried")
 	}

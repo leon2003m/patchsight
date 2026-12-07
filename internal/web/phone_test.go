@@ -40,12 +40,12 @@ func TestPhoneDefaultPageSize(t *testing.T) {
 		path string
 		want string
 	}{
-		{"desktop", viewer, "/vulns", `value="100"`},
+		{"desktop", viewer, "/vulns", `value="25"`},
 		{"hint phone", withHeaders(viewer, "Sec-CH-UA-Mobile", "?1"), "/vulns", `value="25"`},
 		{"user agent phone", withHeaders(viewer, "User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1"), "/vulns", `value="25"`},
-		{"hint says desktop", withHeaders(viewer, "Sec-CH-UA-Mobile", "?0", "User-Agent", "Mobile"), "/vulns", `value="100"`},
+		{"hint says desktop", withHeaders(viewer, "Sec-CH-UA-Mobile", "?0", "User-Agent", "Mobile"), "/vulns", `value="25"`},
 		{"explicit per wins", withHeaders(viewer, "Sec-CH-UA-Mobile", "?1"), "/vulns?per=250", `value="250"`},
-		{"client key ignored", viewer, "/vulns?_ph=1", `value="100"`},
+		{"client key ignored", viewer, "/vulns?_ph=1", `value="25"`},
 	}
 	for _, c := range cases {
 		if got := sel(c.h, c.path); !strings.Contains(got, c.want) {
@@ -73,8 +73,8 @@ func TestPhoneDefaultPageSizeOnHistoryLists(t *testing.T) {
 		desk := do(e.env, "GET", path, histG, nil).Body.String()
 		j := strings.Index(desk, `class="pagesize"`)
 		dsel := desk[j : j+strings.Index(desk[j:], "</select>")]
-		if strings.Contains(dsel, `<option value="25" selected>`) {
-			t.Errorf("%s: the desktop default must stay: %s", path, dsel)
+		if !strings.Contains(dsel, `<option value="25" selected>`) {
+			t.Errorf("%s: the desktop default is 25 too: %s", path, dsel)
 		}
 	}
 }

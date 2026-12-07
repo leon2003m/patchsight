@@ -945,8 +945,485 @@ Still above the budget at 1.5M findings:
 - `ReplaceSnapshot` (all hosts) was not run against the first search: its database file has no snapshot file. If it rewrites the group rows of all hosts, the next search builds the copy from nothing.
 - The 95th percentile is the slowest of 7 runs here, not 20 runs. The 200-host fixture and tenant-restricted scopes at 1.5M were not measured again; the oracle tests cover tenant scopes on the small world.
 
+## 17. A common floor for the /vulns pages at 1.5M findings (branch perf/vulns-sorts-floor)
+
+Why: after section 16, 53 of the 157 paths of `/vulns`, `/packages` and `/hosts` were still above 200 ms at 1.5M findings. Many of them were at 200 to 270 ms, so a cost that every request pays was suspected.
+
+How it was found: a timer around the parts of `listVulns` (page rows, CVE rows, headline, host count, funnel, CVE rows of the page). Three parts ran for every filter, one after the other: the act-now host count (about 95 ms), the funnel (about 40 ms) and the act-now CVE set (6 ms, read twice). On top of that, the CVE view of a sort read its rows after the page rows.
+
+How it was measured: `TestPerfScalePaths` on a copy of the 1.5M database, admin, median of 5 runs, best of two runs for each code, run base, branch, branch, base in one hold of the lock. The test now calls `WarmRowCols` before it times (the server does that at start), for both codes. Without it the result depended on which path ran first.
+
+What was changed (all answers stay the same):
+
+| Change | Where | How it is verified |
+|---|---|---|
+| The CVE side of a page (CVE rows and counts, headline, funnel, host count) starts when the exception rows are known, and runs beside the pick of the page rows. The funnel and the host count run in their own goroutines. Inside a transaction everything runs in order. The per-request row cache is guarded by a mutex. | `vulnlist_page.go` (`startHeader`), `combined_page.go` (`early`), `vulnlive.go` (`rowCache`) | `TestPageHeaderCopyEqualsTables`, the existing oracle tests |
+| The two sides of a keyed sort (host groups, container findings) are read in parallel. | `combined_keyed.go` | `TestListCombinedPageEqualsSortedSlow*` |
+| The keyed classes of the container side read the copy also without a search text, and pick the first rows with a bounded heap, not a sort of every row of the class (a class holds hundreds of thousands of rows). Ties are ordered by row id. | `rowcols.go` (`keyedClassRows`), `combined_keyclass.go` | `TestListCombinedPageEqualsSortedSlowRowCols` |
+| The hosts with a group of a no-fix act-now CVE come from the copy when it is current. | `rowcols_act.go` | `TestPageHeaderCopyEqualsTables` |
+| The act-now CVE set is kept until a write of the tables `kev` or `epss` (the same marks as the feed values). | `feedmemo.go`, `vulnlist_page.go` | `TestFeedMemoFollowsFeedWrites` |
+| The CVE rows of a page do not build the search candidate list (the read is limited to 20 CVEs already). | `vulnlist_page.go` (`fillGroups`) | the oracle tests |
+
+Result: paths above 200 ms, 53 (base) and 9 (branch); the median ratio of branch to base is 0.42; no path is more than 10% and 30 ms slower. Examples (ms, base to branch): `sort=status&dir=desc&page=40` 504 to 167, `sort=fix&dir=desc&page=40` 438 to 92, `sort=vex` 359 to 83, `subnet=10.1.0.0/16` 356 to 176, `q=lib` 389 to 219, `q=lib&sort=hosts&dir=desc` 518 to 294.
+
+Still above 200 ms (9 paths): the CVE view and the findings view with `q=lib` (a word that matches every row, 201 to 294 ms). The CVE aggregation reads every matching row of the copy (600,000 groups and 827,000 image findings) in one pass, about 120 ms, and the page rows need a second pass. A stored per-CVE aggregate for a search would be needed.
+
+Notes:
+- The numbers are with a current copy (the server builds it at start and refreshes it per host). While the copy is missing the header reads the tables as before.
+- The copy is a snapshot of a single process; the goroutines read the same pool as before, so a request uses up to four connections at once.
+- The write paths and the heap were not measured again: no write path and no column of the copy changed.
+
+## 18. Start page, host list, images, sources and short searches at 1.5M findings (branch perf/start-search-1m)
+
+Why: the start page (`/`), the image page, the container list and the package sources (`/sources`) were never timed at 1.5M findings. The short broad searches (`q=lib`, `q=linux`, `q=python`, `q=CVE-2024`) were above 200 ms.
+
+How it was measured: `TestPerfScalePaths` (section 17) on a database that `pw-scalegen` built at 1500k, admin, 12 timed requests for each path after one warm-up request, the copy of the findings warm. Both codes ran back to back on two copies of the same database file, the old code first. The generator now adds a dozen third-party packages with a source to each host (rare packages, as a vendor repository adds them). Such packages are exception rows of `/vulns`. Without them the fleet had no exception row from the third-party source and `/sources` was empty.
+
+What was found:
+
+| Path | Cause | Change |
+|---|---|---|
+| `/hosts`, `/` and the status poll | The act-now count of each host (`hostActNow`) joined every container with every finding of its image at read time: about 3.0 s for the image part and 0.3 s for the host part. | The act-now count of each image digest is stored in `digest_act` (migration 0140). It is rewritten with the row of `funnel_images`: a scan of the digest, a KEV or EPSS change, an EPSS floor change. The prune job removes the rows of images that are gone. The host part is the sum of three small reads: the groups with a fix that are critical or tier "now" from `finding_group_counts`, the other groups of the act-now CVEs through the index of the CVEs, and the groups with a current not_affected assessment, found from the assessments, taken off. The image part is the stored number times the containers of the host, less the findings that an assessment covers. |
+| `/vulns` and `/` (the start page reads the same CVE rows) | With exception rows on every host (kernel and third-party packages), the counts of the container findings of the exception pairs read every image for each CVE of the pairs. | `containerPairCounts` reads only the (CVE, digest) combinations that a wanted pair reaches, through the primary key (digest, CVE). |
+
+Tests: `TestHostActNowEqualsTheDirectCount` compares `hostActNow` with the old direct count over every row, after a scan of hosts and images, a feed write, host and image assessments, a replaced assessment, a rescan, a failed scan, an expiry and a prune, and runs `VerifyAggregates` after each step. `TestContainerPairCountsEqualsRows` compares the pair counts with the sum over the containers. `TestHostActNowPlans` checks that the host part does not scan the finding rows. `VerifyAggregates` has the new family `digest_act`.
+
+Result (median and 95th percentile in ms, old code to new code):
+
+| Path | Old p50 | Old p95 | New p50 | New p95 |
+|---|---|---|---|---|
+| `/` | 4426 | 4648 | 447 | 459 |
+| `/hosts` | 3566 | 3828 | 62 | 67 |
+| `/vulns` | 885 | 916 | 399 | 431 |
+| `/containers` | 63 | 71 | 62 | 64 |
+| `/containers?page=20` | 31 | 35 | 30 | 34 |
+| `/images/<biggest image>` | 71 | 74 | 72 | 80 |
+| `/sources` | 4 | 4 | 4 | 4 |
+| `/sources/<origin>` (hosts and packages) | 0 | 1 | 0 | 0 |
+| `/vulns?q=lib` | 317 | 331 | 313 | 340 |
+| `/vulns?q=linux` | 239 | 247 | 243 | 253 |
+| `/vulns?q=python` | 217 | 219 | 232 | 274 |
+| `/vulns?q=CVE-2024` | 207 | 216 | 217 | 244 |
+| `/vulns?view=findings&q=lib` | 312 | 355 | 312 | 325 |
+
+Upgrade cost: the first start after the migration rebuilds the stored funnel tables once (13 s at 1.5M findings on a busy machine).
+
+Still above 200 ms: `/` and `/vulns` (0.40 to 0.45 s), and every `/vulns` search (0.21 to 0.34 s). They share one floor. A profile of `q=libc6` shows the funnel (about 0.17 s of work, read in parallel) and the host count of the headline (`actHosts`, about 0.3 s of work in the CVE view): both recount the groups of every host that has an exception row, and at 1.5M findings with kernel and third-party exception rows that is every host. An attempt to read those counts through the index of the act-now CVEs was slower (1.2 s for `/vulns`) and was not kept. A fix needs a stored count of the act-now groups of each host that does not depend on the filter. `q=lib` also reads the whole copy of the findings (section 15).
+
+## 19. The CVE view and the start page under 200 ms at 1.5M findings (branch perf/vulns-start-200ms)
+
+Why: `/vulns` (431 ms at the 95th percentile) and `/` (459 ms) were above the target of 200 ms.
+
+How it was measured: `TestPerfScalePaths` (section 17) on a copy of the database that `pw-scalegen` built at 1500k, admin, 20 timed requests for each path after one warm-up request, the copy of the findings warm. Both codes ran back to back on fresh copies of the same file, twice each. The machine was shared (load average 4 to 6).
+
+What was found: a CPU profile showed that `actHosts` (the host count of the act-now headline) took about 360 ms of the request. Every host has exception rows (kernel and third-party packages). For each such host the function counted the groups again with a query that reads all finding groups of these hosts. The funnel read 90 ms for the stored units of the exception hosts (long member lists) and the pair counts of the page read the same rows for every request.
+
+| Change | Where |
+|---|---|
+| A host with exception rows needs no recount of its groups when its tier-now group count (from `finding_group_counts`), less the exception groups the count held in tier now, plus the exception groups that count now, is above zero. Such a host is act-now whatever its other groups are. Only the other exception hosts are counted again, with the old query. | `vulnlist_page.go` (`actHosts`) |
+| The reads of stored tables that every request repeats are kept until the next commit: the act-now host counts, the pair counts of the page (host groups and container images), the container edges, the cells of the act-now CVEs, the units of the exception hosts, the stored act-now counts of the host list. The key is the query text with its arguments. The data version is `PRAGMA data_version` of a probe connection (as for the package map and the row copy), so any commit drops the results. A read inside a transaction is never kept. | `dvmemo.go` |
+| The text of the container pair query has a fixed order, so the same pairs give the same key. | `imageedges.go` (`combosOf`) |
+
+There is no new table and no migration, so the first start has no rebuild cost. The first request after a commit reads the tables as before.
+
+Tests: `TestActHostsShortcutAndMemoEqualTheTables` compares the CVE view (headline included) with the shortcut and the kept results switched on and off, in four scopes and 24 filters, after three feed writes. `TestPageHeaderCopyEqualsTables` and the other oracle tests still pass.
+
+Result (median and 95th percentile in ms, old code to new code, best of two runs each):
+
+| Path | Old p50 | Old p95 | New p50 | New p95 |
+|---|---|---|---|---|
+| `/` | 445 | 460 | 138 | 224 |
+| `/vulns` | 410 | 421 | 135 | 176 |
+
+The first request after a commit (the warm-up request of the test, also with the process cold) took 194 to 288 ms for `/` and 132 to 137 ms for `/vulns`. About one request in twenty of `/` takes 215 ms in the steady state (no kept result is missed then); the cause was not found. Searches such as `/vulns?q=lib` (about 330 ms) and `/overdue` were not changed.
+
+## 20. The history list "open CVEs on a day" at 1.5M findings (branch perf/history-open-day)
+
+Why: the list on `/history/day` (`Store.HistoryOpenCVEsOnDay`) read every finding life that was open at the chosen time, twice for each page (once for the total, once for the groups). At 1.2 million lives this took 0.6 to 1.1 s for every sort, every page and every day.
+
+What was found: the work is proportional to the number of open lives, not to the size of the page. A different query shape does not remove it. Reading the hosts once instead of a join for each life saved about 15%. A window function that counts the distinct hosts was twice as slow.
+
+Change:
+
+- The list of a scope (the whole fleet or the tenants of a user) is stored in `hist_open_cache` (migration 0141), one row for each CVE, each scope and each cached end time: severity, hosts, packages and earliest opened time. `hist_open_meta` has one row for each valid entry. The end key -1 is the latest state: it serves every end time at or after the store clock.
+- `Store.EnsureHistOpen` builds an entry in one write transaction. The history day page calls it before it reads. Later reads of the same scope and day take the page from the table (sorted by any key, with the stored total). The store keeps the 24 entries that were built last.
+- Triggers on `finding_life` and `hist_hosts` delete the meta row of every entry that a change can make wrong. A change at time T deletes the latest entry and every entry for an end time at or after T, for every scope. An earlier day stays valid. The triggers watch: a life that is inserted or deleted, a change of its host, CVE, package, severity, `opened_at` or `closed_at`, a change of `gone_at` of a host, and a deleted host. A change of the tenant of a host deletes every entry. A change of a life that a scan makes now therefore keeps the entries of past days.
+- A scope of one host and any day without a valid entry use the direct query. It is now one pass: the hosts are read once, and the total comes with the page rows.
+- Rebuild path: the table is only a copy. Deleting the rows of `hist_open_meta` makes the pages compute from the lives and build the entry again. `Store.VerifyAggregates` recomputes every valid entry and reports each one that differs.
+- First-view cost: the first view of a scope and day after a change that made its entry invalid builds the entry, in a write transaction (see the result). Every later view of that day is a read of 50 rows.
+
+Tests: `TestHistOpenCacheEquivalence` compares the result with the old query after random changes (lives opened, closed, reopened, moved, deleted, with new severity; hosts that leave and return), for past days, the latest state and an end after the clock, for the fleet and for tenant scopes, for every sort key in both directions, and for a page after the last row. `TestHistOpenCacheInvalidation` checks which entries a change keeps, the limit of entries, the drop after a tenant move and the check in `VerifyAggregates`.
+
+How it was measured: `TestPerfHistOpenDay` (store calls, one user page each, median of 5) on a synthetic database of 1.2 million finding lives (500 hosts, 38,000 CVEs, 70,000 source packages, one life in five closed, 4 tenants), under the scalegen lock, on a loaded machine. The fixture of `pw-scalegen -scale 1500k` has no history, and `-history 12mo` had not finished after 2 hours (the history seed at 1.5M findings is very slow and the cause is not known), so the 9 `/history/day` paths of `TestPerfScalePaths` were not timed on a 1.5M database. The seed of the test is `seedHistLives` (internal/store).
+
+Result (ms; "old" is the query before this change):
+
+| Case | Old | New (entry valid) | Build of the entry |
+|---|---|---|---|
+| Fleet, latest state, by hosts, page 1 | 1089 | 3 | 720 |
+| Fleet, latest state, by CVE, page 1 | 1042 | 0 | |
+| Fleet, latest state, by hosts, page 400 | 1063 | 18 | |
+| Fleet, 30 days back, by hosts, page 1 | 1014 | 3 | 666 |
+| Fleet, 200 days back, by hosts, page 1 | 799 | 3 | 500 |
+| One tenant (a quarter of the hosts), latest, by hosts, page 1 | 660 | 3 | 281 |
+| One tenant, latest, by hosts, page 400 | 678 | 18 | |
+| One tenant, 30 days back, by hosts, page 1 | 651 | 3 | 288 |
+| One tenant, 200 days back, by hosts, page 1 | 586 | 2 | 285 |
+
+The build time is paid by the first view after a change that made the entry invalid. It blocks writers for that time (0.3 to 0.7 s at 1.2 million lives).
+
+## 21. Kept reads that never hit, and the slow request of the start page (branch perf/round3)
+
+Why: after section 19 the start page `/` had a 95th percentile of 216 to 224 ms against a median of 138 ms (about one request in twenty took 215 ms), `/vulns?q=lib` took about 325 ms, and nobody had measured the first request after a commit.
+
+How it was measured: `TestPerfScalePaths` (section 17) on a copy of the database that `pw-scalegen` built at 1500k, admin, 20 timed requests for each path after one warm-up request, the copy of the findings warm. The test now runs with `[sla]` on (it was off before, so the SLA card of `/` and the `/overdue` page did not exist in the measurement; the 138 ms of section 19 is without that card). New switches: `PW_PERF_COMMIT=1` commits a scan of the biggest host before every request (the timed request is the first one after a commit), and `PW_PERF_ALL=1` prints every run. "Before" is main at the start of the branch, "after" is the branch, run back to back on the same copy when the load average was 2 to 3. Earlier runs in the backup window had a load average of 20 to 30 and are not used.
+
+What was found:
+
+- The slow requests came in a fixed rhythm (every sixth to tenth request), not at random. The cause is the bounded memory of the kept reads (32 entries, cleared when full). Two reads got a new key on every request and filled it: the key held a JSON list built from a map (random order), so the same pairs gave a new key each time. The kept result was never used, and every few requests the memory was full and cleared, so all other kept reads missed too. It was not `canFan` (a counter showed no miss) and not the garbage collector (the live heap is 170 MB, a cycle takes 15 to 40 ms and runs beside the request).
+- Four more reads never hit: their key held the park cutoff in nanoseconds (it moves with every request), and one held the clock-free query text but a `?22` value that the text does not read. The biggest of them, the candidate groups of the exception hosts in `hostSide` (kernel, orphan and third-party groups), was not kept at all.
+- The container pair counts built 12,000 (CVE, digest) combinations as maps and a JSON text of 1.2 MB for every request, also when the answer was kept. The stored funnel unit reads (the count, the first rows and the exception hosts) were not kept.
+
+| Change | Where |
+|---|---|
+| Lists that go into a key or a query are sorted (candidate names and keys, digests, hosts). | `combined_page.go`, `imageedges.go` |
+| The key of a kept read holds only the values its text reads (`?N`); a value that the text ignores is left out. | `dvmemo.go` (`numberedParams`) |
+| The park cutoff of the CVE and findings views is cut to the minute (a finding is parked up to one minute later). With a clock set by `SetClock` (tests) it is exact. | `park.go` (`parkCutoffMinute`), `combined.go` |
+| The candidate groups, the container pair counts (key: query text, filter values and an order-free digest of the pairs) and the stored funnel unit reads are kept until the next commit. | `combined_page.go`, `imageedges.go`, `funnel_units.go` |
+
+Tests: `TestKeptReadsKeysAreStable` (the same page with the clock a few seconds later must not add a key; it failed on the old code), `TestCellHostsKeyCoversCellFilter` (the memory key of `actCellHostsAt` holds every filter field that `cellFilter` reads, found by reading its source, every field of the filter is either in the key or listed as unused with a reason, and each key field changes the key), `TestListCVEPageEqualsOracle` and `TestActHostsShortcutAndMemoEqualTheTables` still pass.
+
+Result (median and 95th percentile in ms, 20 runs; the rows "after a commit" are 12 runs, a scan of the biggest host committed before each request):
+
+| Path | Before p50 | Before p95 | After p50 | After p95 |
+|---|---|---|---|---|
+| `/` | 465 | 576 | 167 | 186 |
+| `/vulns` | 445 | 563 | 152 | 165 |
+| `/vulns?q=lib` | 547 | 666 | 271 | 286 |
+| `/` after a commit | 714 | 777 | 709 | 787 |
+| `/vulns` after a commit | 667 | 675 | 657 | 705 |
+| `/vulns?q=lib` after a commit | 773 | 791 | 764 | 770 |
+
+Still above 200 ms:
+
+- The first request after a commit takes 650 to 780 ms, as before. A commit clears every kept read, and these reads are the work of the page: the candidate groups of the exception hosts (about 90 ms of CPU), the container pair counts (about 200 ms), the funnel units of the exception hosts (about 200 ms) and the pairs of the page rows (about 100 ms). The scan of one host does not change most of these tables, but SQLite gives only one version for the whole file (`PRAGMA data_version`). A fix needs a version for each group of tables that the write paths of the store bump (an in-process counter for the image tables, the container tables and the host groups), and an invalidation by host for the host side. That is a change of every write path and was not done here.
+- `/vulns?q=lib` takes 271 ms in steady state. The search needs the live aggregation of the matching rows (`liveAggs`, 0.5 s of CPU spread over four goroutines), the host count of the headline without the shortcut (`actHosts`) and the image rows. No single part is above 25% of the time. A kept page result for the whole request would make the repeated request fast but not the first one, so it was not added.
+- `/overdue` is not measured: the generated 1.5M database has no history (the tables `finding_life` and `image_life` are empty), so every `/overdue` path answers in 1 ms. The paths (host and image source, sort by host or image, page 1 and page 40 to 100) are in `TestPerfScalePaths`. They need a fixture with history; section 12 describes how the history benches build one.
+
+## 22. The first request after a commit (branch perf/after-commit)
+
+Why: in a fleet with about one scan commit per second, nearly every request is the first one after a commit. Section 21 left that request at 650 to 790 ms, while the steady state was under 200 ms.
+
+How it was measured: as in section 21 (`TestPerfScalePaths`, 1500k fixture, admin, 20 timed requests, `[sla]` on). "After a commit" is `PW_PERF_COMMIT=1`: a scan of the biggest host is committed before each request. "Before" is main (section 21), "after" is the branch. Both ran back to back on fresh copies of the same file, under the scalegen lock, at a load average of 2.4 to 3.0.
+
+Why it was slow: `PRAGMA data_version` changes with every commit. One scan cleared every kept read, but a scan writes the groups, units and counts of one host only. The reads that cost most (candidate groups, funnel units of the exception hosts, pair counts of the page rows, container pair counts) were all read again for all hosts.
+
+Choice: incremental (exact), not a background warmer. No stale result is ever shown, so no age limit and no "as of" time are needed. A warmer was not needed to reach the target.
+
+| Change | Where |
+|---|---|
+| Migration 0142: the table `memo_ver` with write counters. Triggers count every insert, delete and update of the tracked tables. A host table has one counter for each host (`finding_groups`, `funnel_units`, `finding_group_counts`). The other tables have one counter (the image tables, `kev`, `epss`, `host_ids`, `digest_counts`, `digest_act`, the search dictionary, and `hosts` for its name and tenant columns only). Triggers catch every write path, also of other processes. | `migrations/0142_memo_versions.sql` |
+| A kept read finds the tables in its SQL text (words that are table names, views opened). It stays valid while the counters of these tables are the same. A text that names a table without a trigger is kept by `data_version` only, as before, so a new table is safe by default. | `memover.go`, `dvmemo.go` (`memoTables`, `queryAllMemo`) |
+| A read whose rows each belong to one host is kept by host. After a commit only the hosts whose counter moved are read again, and the other hosts keep their rows. The part query is cut to these hosts (the lists of triples, pairs and candidate keys, and a host condition), and the search prefilter is left out there (the exact conditions stay). | `dvmemo.go` (`memoHostRows`, `queryAllMemoHost`) |
+| Uses: candidate groups, funnel units of the exception hosts, unit counts of the funnel, pair counts of the page rows, the act-now host counts, the tier-now counts. The container pair counts and the container edges use the table counters of the image side. | `combined_page.go`, `funnel_units.go`, `vulnlist.go`, `vulnlist_page.go`, `status_actnow.go`, `imageedges.go` |
+
+The rows of a host-kept read come back in the order of the host names. A patch is used when at most 64 hosts plus a quarter of the hosts changed; else the read runs again for all hosts. A change of the other tables of the read (a tenant move, a feed write) also reads again for all hosts.
+
+Costs: a trigger adds one small write for each row written to a tracked table. `memo_ver` has about two rows for each host. After a commit, the first read that needs the counters reads `memo_ver` once (one pass; 100k hosts give about 200k rows). The memory of kept reads is bounded at 64 results (it was 32).
+
+Tests: `TestMemoVerTriggersCoverTables` and `TestMemoVerCountersMove` (each write moves the right counter; a missing trigger fails them), `TestMemoDepsOf`, `TestMemoTablesSurviveOtherCommits` (a read of the image tables survives a host scan and runs again after a write of its table; a read with an untracked table runs again after any commit), `TestHostRowsPatchEqualsTheTable` (patch equals the table after scans, an empty scan and a tenant move), and `TestKeptReadsAfterCommitEqualTheTables` (the CVE page with the kept results equals the page from the tables after host scans, an assessment, a tenant move, an image scan and a feed write; the assessment must show on the next read).
+
+Result (median and 95th percentile in ms, 20 runs):
+
+| Path | Before p50 | Before p95 | After p50 | After p95 |
+|---|---|---|---|---|
+| `/` steady | 155 | 167 | 161 | 163 |
+| `/vulns` steady | 157 | 168 | 158 | 162 |
+| `/vulns?q=lib` steady | 280 | 297 | 285 | 292 |
+| `/` after a commit | 713 | 746 | 177 | 201 |
+| `/vulns` after a commit | 679 | 711 | 177 | 187 |
+| `/vulns?q=lib` after a commit | 788 | 829 | 317 | 388 |
+
+Still above 200 ms:
+
+- `/` after a commit has a 95th percentile of about 200 ms (one slow request in 20, 270 ms, comes at irregular intervals; the cause was not found). `/vulns` is at 187 ms.
+- `/vulns?q=lib` after a commit is 317 ms (steady 285 ms). The search reads the live aggregation of the matching rows, which a commit invalidates.
+- The cell hosts of the act-now CVEs (about 15 ms for each of two reads) are read from `cve_agg`, which every scan writes for the CVEs of its host, so they are kept by `data_version` only.
+- The first request of a process is still 650 ms: it builds what is built on demand.
+
+## 23. The SLA views and the history build at 1.5M findings (branch perf/overdue-fixture)
+
+Why: the 1.5M fixture had no history, so `finding_life` and `image_life` were empty. Every `/overdue` path answered in 1 ms and the SLA card of `/` cost nothing. The views could not be measured. Also, `pw-scalegen -scale 1500k -history 12mo` did not finish in 2 hours.
+
+### The history fixture
+
+- The generator (`internal/scalegen/history.go`) now writes fix ages that fit the SLA. For 40% of the open lives with a fix, the fix appears after the life opened (biased to recent fixes). For 20%, the tier changes after the fix, so the clock restarts. The fix ages range from minutes to the whole recording, and many are past the 7, 30 and 90 day limits. Closed lives of one key that come back within 7 days carry the reopened flag. About 6% of the keys come back within days.
+- `TestSeedHistoryIsConsistent` builds a small fleet with history. It checks that `VerifyHistory` finds no violation, that open lives with a fix exist in each age band (0 to 7, 7 to 30, 30 to 90, over 90 days), and that fixed lives and reopened lives exist. The generator writes no assessments. So the assessment pause is not in the generated data.
+- Build command (hold the generator lock, run one build at a time):
+
+```
+flock scalegen.lock pw-scalegen -scale 1500k -history 12mo -db hist1500k.db
+```
+
+- The result: 600,553 host findings, 827,474 image findings, 1.19M finding lives (537,338 open, 295,919 of them with a fix), 10.3M image lives (10.0M open, 6.6M open with a fix), 2,076 open container deployments. `VerifyHistory` finds 0 violations. The file is 6.8 GB.
+- Most open image lives belong to digests that no container runs any more. A retired digest only gets `retired_at` in `hist_digests`; its lives stay open. The SLA views count only the digests that an open deployment runs (0.8M lives).
+
+### Build time
+
+The image scans were not linear: 3 times the findings took 11 times as long (50k: 6.7 s, 150k: 72.7 s). The cause was `refreshSeenDigest`. For each image scan it deleted the old rows of `container_seen` with a test against `containers` for every row of `container_seen`. Now it finds the containers of the digest first, and then their rows. At 150k the image scans take 26.6 s (before: 72.7 s). The whole build at 1.5M takes 35 minutes on a shared machine (host scans 4m35, image scans 4m07, history seed about 4 minutes of this, `VerifyHistory` 24 s). The migration 0141 triggers add no cost to the seed: their table is empty.
+
+### The SLA reads
+
+Median and 95th percentile (ms) of 20 runs after one warm-up request, admin, `TestPerfScalePaths` with `[sla]` set, on a copy of the fixture. Load average was 3 to 6. "Before" is the first run on the fixture with the code of main.
+
+| Path | Before p50 | After p50 | After p95 |
+|---|---|---|---|
+| `/` | 694 | 81 | 88 |
+| `/overdue` | 694 | 89 | 93 |
+| `/overdue?sort=where` | 634 | 27 | 28 |
+| `/overdue?sort=where&page=40` | 642 | 33 | 37 |
+| `/overdue?sort=due&dir=desc&page=40` | 703 | 96 | 111 |
+| `/overdue?source=images` | 1202 | 112 | 119 |
+| `/overdue?source=images&sort=where` | 858 | 79 | 86 |
+| `/overdue?source=images&sort=where&page=40` | 3254 | 82 | 89 |
+| `/overdue?source=images&sort=where&dir=desc&page=100` | 3256 | 109 | 113 |
+| `/overdue?source=images&sort=cve&page=40` | 1489 | 380 | 387 |
+| `/overdue?source=images&page=40` | 1214 | 119 | 123 |
+| `/overdue?sort=cve&page=40`, `?sort=pkg&dir=desc&page=40`, `?tier=0..2` | 640 to 651 | 27 to 43 | 29 to 43 |
+| `/overdue?source=images&tier=0` | 828 | 99 | 102 |
+| `/overdue?source=images&sort=due&dir=desc&page=100` | 1214 | 127 | 134 |
+
+The 9 `/history/day` paths (section 20) at 1.5M with 12 months of history: p50 17 to 30 ms, p95 19 to 31 ms.
+
+What changed:
+
+| Change | Where |
+|---|---|
+| Migration 0143: `il_sla` is now ordered by digest, tier, clock start (it was tier, clock start, digest). The summary count seeks the few running digests and no longer reads the overdue lives of every retired digest. The image count went from 565 to 72 ms. | `migrations/0143_il_sla_digest_first.sql` |
+| The list by repository tests the digest before it reads the lives of the digest. The walk decision counts the fixable findings of the running digests (`digest_counts`), not all lives. | `sla_image.go`, `sla_list.go` |
+| The totals of the start page and of `/overdue` are kept until the next commit (`memoAtVersion`). The clock of the SLA reads is cut to the minute: a finding is overdue, and an assessment expires, up to one minute later. With `SetClock` the clock is exact. | `sla.go` (`slaNow`, `overdueCount`) |
+
+One path stays above 200 ms: the image list sorted by CVE at a deep page (380 ms; the sorts by package and fixed version use the same plan and were not timed). The walk of the CVE index (`il_open_vuln`) must read the lives of retired digests too (about 8 lives for each life of a running digest), and the estimate stops it from paying. Raising the cap of the walk to 400,000 rows gave 272 ms, still above the limit, and was not kept. A fix needs the CVE in a digest-first index, or a stored list of the lives of the running digests.
+
+How it was measured: `TestPerfScalePaths` with `PW_PERF_ONLY='/overdue|/history/day|=/'` and `PW_PERF_RUNS=20`, on a copy of `hist1500k.db` (the first open applies the migrations 0141 to 0143). The test now has 7 more `/overdue` paths.
+
+## 24. The text search on the CVE view (branch perf/search-after-commit)
+
+Why: after section 22, `/vulns?q=lib` took 285 ms in steady state and 320 ms after a commit at 1.5M findings. The target was a 95th percentile under 200 ms for both.
+
+How it was measured: as in section 22 (`TestPerfScalePaths`, 1500k fixture, admin, 20 timed requests, `[sla]` on, a fresh copy of the file for each run, "after a commit" is `PW_PERF_COMMIT=1`). "Before" is main at the start of the branch. The runs were done one after the other under the scalegen lock, at a load average of 1.3 to 3.0. Two runs of the first series of the branch ran at a load of 3.5 to 8 because another job started a test beside them. Their numbers are not used.
+
+What was found:
+
+- The aggregation of the matching rows (`liveAggs`) was read again for every request, also when no table had changed. At 1.5M it cost 100 to 140 ms of the wall time of the request.
+- After a scan, the aggregation was read again for all hosts, but a scan changes the groups of one host only.
+- A merge of the host sets of the image side with the host sets of the host side, done by host name, is slow (1.9 s of CPU in 20 requests). Host numbers and bit sets do the same work in a few milliseconds.
+- The memory of the kept reads (64 entries) was cleared when it was full. A read with a key that is new for each request (the pair lists change with each scan) filled it, so every few requests all kept reads were lost at once. The memory now drops the quarter of the entries that were used longest ago.
+- The headline read the feed fields (KEV, EPSS) of all CVEs again, but only the exception CVEs lack them at that point.
+
+| Change | Where |
+|---|---|
+| The aggregation is built from two parts. The host side is kept with the copy of the rows that it was made from. After a commit the hosts whose mark changed are found by comparing the marks of the two copies. The rows of these hosts in the old copy are taken away and the rows in the new copy are added. All fields of an aggregate are sums of rows, so the result is exact. | `vulnlive_kept.go` (`hostSideKept`, `changedHosts`, `addAgg`) |
+| The image side is kept by the write counters of the tables it reads (section 22). A scan of a host does not write them. | `vulnlive_kept.go` (`laImageOf`) |
+| The two parts are put together by CVE. A container host that has a group row of the CVE counts once. The marks of these hosts are kept, and after a patch only the CVEs of the changed hosts are put together again. The caller gets a copy, because it fills the feed fields. | `vulnlive_kept.go` (`haveOf`, `laCompose`, `laMerge`, `liveAggsKept`) |
+| When the copy of the rows cannot answer (no copy, a transaction, an untracked table, an error), the old read is used, with the whole result kept by the write counters. | `vulnlive.go` (`liveAggs`) |
+| The accumulator of the aggregation is shared by both readers. | `vulnlive.go` (`aggAcc`) |
+| The memory of the kept reads drops the least recently used quarter when it is full. | `dvmemo.go` (`getDV`, `storeDV`) |
+| The headline reads the feed fields of the exception CVEs only. | `vulnlist_page.go` (`headerCVEs`) |
+
+Tests: `TestLiveAggsPatchEqualsTheTables` (the kept aggregation equals the tables for 51 filters and 3 scopes after host scans, an empty scan, an assessment, a tenant move, an image scan, a write of the image findings only, a removed container, a feed write; it also checks that a patch was used). It fails when the scope counter is dropped, when the image findings are left out of the dependencies, when the old rows of the changed hosts are not taken away, when the marks of a changed container host are not read again and when the touched CVEs are not put together again. `TestLiveAggsKeptFollowsTheTables` (a repeat does not read the rows, a scan and an image scan do, a change of the copy that a caller gets does not change the kept result). `TestDVMemoEvictionKeepsUsedEntries`.
+
+Result (median and 95th percentile in ms, 20 runs):
+
+| Path | Before p50 | Before p95 | After p50 | After p95 |
+|---|---|---|---|---|
+| `/` steady | 157 | 161 | 156 | 162 |
+| `/vulns` steady | 160 | 169 | 160 | 169 |
+| `/vulns?q=lib` steady | 285 | 296 | 201 | 212 |
+| `/` after a commit | 180 | 225 | 175 | 208 |
+| `/vulns` after a commit | 177 | 192 | 178 | 187 |
+| `/vulns?q=lib` after a commit | 310 | 369 | 250 | 445 |
+
+The 95th percentile of `/vulns?q=lib` after a commit is the second slowest of 20 runs. Two runs took 445 and 459 ms, the other 18 took 229 to 268 ms.
+
+The slow request of the start page (section 22): the cause was not found. It also happens on the CVE view and on the search, in about one of 20 requests, and then all parts of the request are slower by the same factor (a request of 250 ms took 450 ms, with each step of it slower). It did not follow the memory of the kept reads (the clearing of that memory is fixed, and it still happens), and it is not the aggregation. A pause of the whole process (the garbage collector or the checkpoint of the write-ahead log) is the likely cause. It was not measured.
+
+Still above 200 ms:
+
+- `/vulns?q=lib` in steady state is 201 ms (p95 212) and 250 ms after a commit. What is left is a chain of steps that cannot start before the exception rows are known: the page rows and the exception rows (about 95 ms), the overlay and the page sort (about 20 ms), the headline (about 15 ms) and the rows of the page (about 20 ms). The funnel reads the exception rows a second time (it ignores the search text, so its read is the same for every search and could be kept). `actHosts` and the image rows are still read from the tables for each request.
+- After a commit the first part is 20 ms longer, because the exception rows of the changed host and its candidate groups are read again.
+
+## 25. Image SLA reads: the lives of running digests only (branch perf/retired-digest-lives)
+
+Why: at 1.5M findings with 12 months of history, 10.0M of the 10.3M open `image_life` rows belong to digests that no container runs. The SLA views count only the running digests (0.8M lives). Still, the indexes of the image reads held all the open lives with a fix (6.6M). The image list sorted by CVE, package or fixed version had to read about 8 lives of a retired digest for each life of a running digest. At a deep page it took 386 to 409 ms.
+
+### The decision: no change to the history rows
+
+The lives of a retired digest stay open. Every other reader of `image_life` needs this:
+
+| Reader | What it does with the open lives of a retired digest |
+|---|---|
+| `VerifyHistory` | Each stored image finding must have an open life. A retired digest keeps its findings, so it keeps its open lives. |
+| Scan sync (`history_image.go`) | A scan of a retired digest compares its findings with its open lives. |
+| History views (`history_read_cve.go`, `history_read_asof.go`) | They join the lives with the deployments. They use `opened_at` and `closed_at` to tell when a CVE was open on a host. A closed life would change the "until" date. |
+| Retention (`history_daily.go`) | It deletes the lives of a digest that was retired for longer than the retention. |
+| SLA views | They count only digests with an open deployment (the set `dd`). |
+
+So the rows do not change. Only the SLA reads need a fast way to the lives of the running digests.
+
+### The change
+
+- Migration 0145 adds `image_life.run`: 1 while an open container deployment runs the digest, else 0. It is a copy of data that `container_deploy` holds. The migration sets it for the 0.8M lives of the running digests.
+- Four triggers keep it right for every writer: a new life of a running digest gets `run=1`; the first open deployment of a digest sets `run=1` on its lives; the close of its last open deployment sets `run=0`; the reopen of a closed deployment sets `run=1`. A second container of the same digest changes nothing.
+- The indexes `il_sla`, `il_open_vuln`, `il_k_pkg` and `il_k_fixed` now hold only the lives with `run=1`. The new index `il_run` finds the lives of running digests. The image SLA reads add `run=1` to their condition (`slaImagePred`).
+- The walk by CVE tests the digest after it reads the index row (like the KEV lookup). With a plain `IN`, SQLite scanned the CVE index with one probe for each digest and each CVE. At page 100 this took 970 ms.
+- `VerifyHistory` has a new check: `run` must equal "an open deployment runs the digest", in both directions.
+- The walk decision (`slaWalkPays`) now counts only the lives of running digests. Its estimate is more exact, so more pages use the walk.
+
+### Results
+
+Median and 95th percentile (ms) of 20 runs after one warm-up request, admin, `TestPerfScalePaths` with `PW_PERF_ONLY=/overdue`, on a copy of `hist1500k.db`, without a commit before each request. "Before" is main (ebde570) on its own copy.
+
+| Path | Before p50 | Before p95 | After p50 | After p95 |
+|---|---|---|---|---|
+| `/overdue?source=images` | 133 | 149 | 106 | 107 |
+| `/overdue?source=images&tier=0` | 102 | 109 | 92 | 93 |
+| `/overdue?source=images&page=40` | 132 | 139 | 114 | 117 |
+| `/overdue?source=images&sort=where` | 99 | 103 | 71 | 75 |
+| `/overdue?source=images&sort=where&page=40` | 95 | 101 | 76 | 78 |
+| `/overdue?source=images&sort=where&dir=desc&page=100` | 123 | 129 | 111 | 117 |
+| `/overdue?source=images&sort=due&dir=desc&page=100` | 129 | 136 | 119 | 120 |
+| `/overdue?source=images&sort=cve&page=40` | 386 | 398 | 78 | 79 |
+| `/overdue?source=images&sort=pkg&page=40` | 389 | 396 | 86 | 92 |
+| `/overdue?source=images&sort=fixed&page=40` | 390 | 402 | 80 | 84 |
+| `/overdue?source=images&sort=cve&dir=desc&page=100` | 405 | 429 | 107 | 109 |
+| `/overdue?source=images&sort=pkg&dir=desc&page=100` | 409 | 424 | 108 | 116 |
+
+The host paths (`/overdue`, `?sort=where`, `?sort=cve&page=40`, `?tier=0..2`) stay at 27 to 100 ms. The sorts by package and fixed version cost the same as the sort by CVE (section 23 did not time them). Every `/overdue` images path is now under 120 ms at p95.
+
+Same results: a script ran 192 list pages (4 tier filters, 6 sorts, both directions, offsets 0, 3,900, 9,900 and 40,000) and the totals on the fixture before and after the change. The sort keys of every page and the totals are the same. (Rows with an equal sort key can come in another order, as before.)
+
+The migration takes about 30 seconds on the fixture (the update of 0.8M rows and four smaller indexes).
+
+### What is not solved
+
+- A request that comes right after a commit pays for the rebuilt kept totals (section 22). This floor is the same for all paths and not part of this section.
+- `il_digest` and the history indexes still hold the lives of retired digests. Retention removes them after the retention time.
+
+## 26. The text search under 200 ms, and the slow request (branch perf/search-round2)
+
+Why: section 24 left `/vulns?q=lib` at 201 ms (p95 212) in steady state and 250 ms after a commit, with single requests of 450 ms. Section 22 and 24 saw that about one request in 20 is slow on `/`, `/vulns` and the search, and that all parts of such a request are slower by the same factor. The cause was not known.
+
+How it was measured: as in section 22 (`TestPerfScalePaths`, 1500k fixture, admin, `[sla]` on, 20 timed requests). "After a commit" is `PW_PERF_COMMIT=1`. "Before" is the program at the end of section 24, "after" is the branch. Each series ran on a fresh copy of the fixture, under the scalegen lock, one after the other, at a load average of 1.5 to 2.9. With `PW_PERF_ALL=1` the test now also prints, for each request, the GC cycles, the mark assist time, the stop-the-world time, the size of the WAL file and the number of runnable threads of the machine.
+
+### The slow request
+
+Cause: the park cutoff in the key of the kept reads. The kept reads of the CVE view and of the findings view have the park cutoff in their key (`parkCutoffMinute`, section 22). The cutoff was the clock cut to the minute. Once a minute the key was new, so the image side and the host side of the kept search aggregation were built again. That request took about 250 ms longer.
+
+Evidence:
+
+- In a series of 60 requests with a commit before each, three requests took 485 to 507 ms (median 240 ms). They were the requests number 2, 24 and 46: exactly every 22 requests, which is one minute at 2.7 s for each step. Each slow request stored one kept read more than the others (the image side, key `liveimg`). The key of two slow requests in a row held the cutoff `2026-11-03T09:43:00Z` and then `2026-11-03T09:44:00Z`.
+- The garbage collector is not the cause. Slow and normal requests have the same GC: one or two cycles, 0 to 7 ms of mark assist, less than 2 ms stop-the-world. The slow requests used 300 ms more CPU, so they did more work and did not wait.
+- The WAL checkpoint is not the cause. With `PW_SQLITE_WAL_PAGES=10000000` (no checkpoint at all) three requests of 556 to 668 ms came in 60 requests, at 18, 38 and 58. Only the period changed (20, not 22), because every step is longer without a checkpoint. In steady state, where no commit and so no checkpoint happens, 80 requests for each of the three paths had no slow request (maximum 172, 187 and 238 ms).
+- No entry was dropped by the memory limit of the kept reads (0 evictions in the series).
+- `/` and `/vulns` have the same effect: their kept reads (funnel, act-now counts) use the same cutoff. Requests 13 and 35 of `/` were slow in a series with a commit (22 apart).
+- A second effect is not in the program: when other processes use the machine (load average above 15 in the first series), the steady requests are slower by 1.5 to 2 times for many requests in a row. Run the series under the lock and check the load average.
+
+Fix: the cutoff of the kept reads moves once an hour (`parkCutoffKept`, step `parkKeepStep`). A finding is parked up to one hour late, never early. It stays on the lists a little longer, which is the safe direction for a limit of days. With `SetClock` the cutoff is exact, as before. The other pages use the exact cutoff. Once an hour one request still builds the kept parts again.
+
+### The search
+
+| Change | Where |
+|---|---|
+| The groups of the assessed findings were read for each request (33 ms; the clock of the assessments was in the read). The pairs (host, CVE) with a current not_affected assessment now come from the assessments that the request holds, and the read is kept by host (section 22) with the pairs in its key. | `combined_page.go` (`assessedGroups`) |
+| The image rows of a search were read from the copy for each request. They are kept by the write counters of the image side (section 22), with the set of digests in the key. | `vulnlive.go` (`imageRowsKept`) |
+| The container pair counts of the exception rows (20,000 pairs) built sets and maps for each request (about 25 ms). The result for each pair is now kept with the same key, and the key hashes the pairs without a copy. A miss counts from the image rows of the request, or from the tables. | `imageedges.go` (`containerPairCounts`, `pairsDigest`) |
+| The headline made the overlay of the exception CVEs a second time with the same filter and base. It uses the overlay of the page read when there is no priority filter. | `vulnlist_page.go` (`pageAggs`, `headerCVEs`) |
+| The page of the CVE list was cut from a sort of all CVEs of the filter. One pass keeps the best rows of the page. The order is total (it ends with the CVE id), so the page is the same. The findings view, which needs no CVE rows, sorts nothing. | `vulnlist_page.go` (`topAggs`) |
+| The sort of the pairs for the key compared the host of each pair also when the CVEs differ. | `vulnlist.go` (`baseRowCounts`) |
+
+Tests: `TestKeptReadsAfterCommitEqualTheTables` has four more steps (a scan of the assessed host, a second assessment, a scan of the second assessed host); it fails when the part read of the assessed groups drops the rows of the changed hosts, when the image rows are kept without the dependency on the image tables and when the container pair counts are kept without their dependencies. `TestTopAggsEqualsTheSortedPrefix` (every sort and direction, page sizes below and above a quarter of the rows; it fails when the pick keeps the wrong end). `TestParkCutoffKeptStep` (the cutoff changes once an hour, is never later than the exact one and is exact with `SetClock`; it fails with a step of one minute).
+
+Result (median and 95th percentile in ms, 20 runs):
+
+| Path | Before p50 | Before p95 | After p50 | After p95 |
+|---|---|---|---|---|
+| `/` steady | 157 | 167 | 150 | 158 |
+| `/vulns` steady | 157 | 161 | 148 | 157 |
+| `/vulns?q=lib` steady | 197 | 208 | 117 | 128 |
+| `/` after a commit | 176 | 206 | 169 | 192 |
+| `/vulns` after a commit | 174 | 197 | 167 | 183 |
+| `/vulns?q=lib` after a commit | 241 | 279 | 163 | 173 |
+
+The slowest request of the search after a commit was 466 ms before and 174 ms after. All six paths are below 200 ms at the 95th percentile.
+
+Where the time goes now (`/vulns?q=lib`, steady, about 117 ms): the exception rows of the search 42 ms (kernel, orphan and third-party sets 9, counts 9, candidates 4, the loop over the exception groups 16, the container side 4), the CVE aggregation, the overlay and the pick 55 ms, the rows of the page (`fillGroups`) 20 ms. The funnel reads the exception rows a second time, in parallel (it ignores the search text); this read is not kept, and it is the next candidate. After a commit the exception rows take 20 ms longer, because the copy of the rows is brought up to date for the changed host.
+
+## 27. The text search sorted by hosts under 200 ms (branch perf/search-sort-hosts)
+
+Why: section 26 left `/vulns?q=lib&sort=hosts&dir=desc` at 242 ms (p95 250) after a commit. The other sorts of the search were at 163 to 174 ms. The target was a 95th percentile under 200 ms after a commit, and no other path slower.
+
+How it was measured: as in section 22 (`TestPerfScalePaths`, 1500k fixture, admin, `[sla]` on, 20 timed requests, a fresh copy of the fixture for each series, under the scalegen lock). "After a commit" is `PW_PERF_COMMIT=1`. "Before" is main at the end of section 26, "after" is the branch. The machine was shared with other jobs, so the load average moved between 2 and 13 during the series. The "after" series ran at the higher load.
+
+### The cause
+
+A CPU profile of the two sorts is nearly the same: the work is in the same functions. The sort by hosts waits longer, so the time is in the chain of steps, not in one hot function. A timer in each step of the CVE rows of the page (`fillGroups`) found it.
+
+The page of a CVE list shows, for each CVE, the names of its packages. `fillGroups` read them from `finding_groups` for the CVEs of the page. The sort by hosts puts the CVEs on the most hosts on the page, so this read passed over the groups of many hosts:
+
+| Step of `fillGroups` (ms, after a commit) | sort=pkgs | sort=hosts |
+|---|---|---|
+| Package names from `finding_groups` | 16 | 103 |
+| Package names from `image_findings` | 7 | 16 |
+
+Both reads ran again for each request. A second wait came from the funnel: it ignores the search text, so its exception rows are another read than the rows of the page. It started only when the page rows were known (65 to 87 ms into the request), and its read took 62 to 67 ms. This was the second read of the exception rows that section 26 listed as "not done".
+
+### The changes
+
+| Change | Where |
+|---|---|
+| The package names of the page CVEs are read for each host (`DISTINCT` CVE, host, name) and kept by host (section 22). After a scan only the changed host is read again. A CVE with a vendor verdict or an exception row still uses the plain read, because its rows carry more columns. | `vulnlist_page.go` (`fillGroups`) |
+| The package names of the page CVEs from the image findings are a kept read. It depends on the image tables only, so a host scan does not clear it. | `vulnlist_page.go` (`fillGroups`) |
+| The exception rows of the funnel start with the request, in a goroutine, when they differ from the rows of the page (a search or a flag filter). The funnel takes them from there. They are not kept: the read is made of kept parts, and the start at time zero hides it behind the page read. The goroutine is waited for on every path. | `vulnlist_page.go` (`startFunnelExc`, `startHeader`) |
+
+I did not keep the funnel rows as one result. A whole-result key would need the dependencies of all parts of `listCombinedPage`. The early start brings the same gain at the cost of one more connection of the read pool (`canFan(4)`); without idle connections the read runs in order, as before.
+
+### Tests
+
+- `TestKeptReadsAfterCommitEqualTheTables` reads the CVE page with a second spec (sort by hosts, descending). It has three more steps: a package name that appears on a host, changes and leaves again. It fails when the part read of the package names drops the rows of the changed hosts (checked with a `AND 0` in the part query).
+- `TestPageFunnelIgnoresTheSearch`: the funnel of the page on a read pool (so the early read runs) equals the funnel with the early read switched off, for a search that matches nothing, for two searches, for a flag filter and for no filter. It also checks that the early read ran. It fails when the early read uses the wrong scope.
+
+### Result
+
+Median and 95th percentile in ms, 20 runs. The "after" series of the search ran at a load average of 5 to 13; the "before" series ran at 2 to 4.
+
+| Path | Before p50 | Before p95 | After p50 | After p95 |
+|---|---|---|---|---|
+| `/vulns?q=lib&sort=hosts&dir=desc` after a commit | 246 | 258 | 156 | 178 |
+| `/vulns?q=lib&sort=hosts&dir=desc` steady | 178 | 184 | 114 | 122 |
+| `/vulns?q=lib` after a commit | 163 | 172 | 149 | 159 |
+| `/vulns?q=lib` steady | 118 | 129 | 113 | 121 |
+| `/vulns?q=lib&sort=pkgs` after a commit | 175 | 188 | 180 | 208 |
+| `/vulns?q=lib&sort=vendor&dir=desc` after a commit | 169 | 178 | 163 | 174 |
+| `/vulns?q=libc6` after a commit | 151 | 158 | 114 | 155 |
+| `/vulns?q=libxml2` after a commit | 159 | 173 | 113 | 124 |
+| `/vulns` after a commit | 188 | 278 | 183 | 198 |
+| `/vulns` steady | 175 | 197 | 161 | 176 |
+| `/` after a commit | 179 | 234 | 192 | 329 |
+| `/` steady | 172 | 185 | 147 | 156 |
+
+A second pair of runs of `/` and `/vulns` after a commit (load average 6 to 13 for both): before 185 (p95 215) and 192 (264), after 173 (200) and 175 (219). The p95 of 329 ms of `/` in the table is one slow request in a run at a high load; the code of `/` did not change. `/` and `/vulns` have no search, so the funnel rows are the rows of the page and the early read does not start.
+
+Load average (start of each run): before 1.9 to 3.7 for the search and 1.9 to 14 for the two start paths, after 5.6 to 13 for the search and 5.8 to 9 for the start paths.
+
+### What is not solved
+
+- The sort by packages after a commit is at 180 ms (p95 208) in this run, and it ran at a high load. It was at 175 (188) in the "before" run. This section did not change its read.
+- The first request of a process is still 700 to 900 ms (it builds what is built on demand).
+
 ## Open items
 
+- History open-day list (section 20): the first view after a change pays the build (0.3 to 0.7 s at 1.2 million lives) and blocks writers meanwhile. Section 23 times the 9 `/history/day` paths at 1.5M with history.
 - History fleet pages at 1.5M: the effect of the `dhc_actnow` index and the weekly rollup is not measured at 1.5M. The package table of the weekly page needs a new measurement on a quiet machine.
 - The search dictionary (section 11) has no automatic compaction policy.
 

@@ -235,7 +235,7 @@ Why: a fast page that shows a wrong number is worse than a slow page. These rule
 
 Why: each step is small and can merge alone. The order puts the cheapest and most useful steps first.
 
-Each step is one mergeable branch. "Bench" is the scale benchmark at 1.5M findings (see [SCALE.md](SCALE.md)). Until it existed, the Default fleet of `internal/perffix` scaled to 500 hosts was the stand-in. "Step 3" on this page means diff-based import.
+Each step is one mergeable branch. "Bench" is the scale benchmark at 1.5M findings (see [SCALE.md](SCALE.md)). Until it existed, the Default fleet of `internal/testsupport/perffix` scaled to 500 hosts was the stand-in. "Step 3" on this page means diff-based import.
 
 | # | Goal | Files | Acceptance |
 |---|---|---|---|
@@ -278,7 +278,7 @@ Why: the clock decides when a finding counts as overdue. Fairness needs a clear 
 - The clock pauses, or the finding is exempt, for `not_affected`, accepted risk and parked findings. The clock resumes when the assessment expires.
 - A tier escalation (for example because of KEV) restarts the clock at the time of the escalation, for the new tier.
 - This is measurement only. Nothing is enforced.
-- The SLA values still wait for the owner's OK (proposed 7, 30 and 90 days).
+- Implemented as `[sla]` (off by default) with the limits 7, 30 and 90 days. See docs/CONFIG.md.
 
 ## Implemented: /packages statistics (migration 0046)
 

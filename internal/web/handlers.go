@@ -31,10 +31,12 @@ type pageData struct {
 	// TabTitle is put before Title in the browser title (host sub-pages); Crumb
 	// is the host name of the breadcrumb line above the heading ("" = none).
 	TabTitle, Crumb string
-	// Theme: "light", "dark" or "auto", set by render.
+	// Theme: "light" (White), "grey", "dark" (Blue) or "auto", set by render.
 	Theme string
 	// Palette: "classic" or "default", set by render.
 	Palette string
+	// Skin: "panel" or "default", set by render.
+	Skin string
 	// Nav names the nav entry shown as active (set by render, display only).
 	Nav  string
 	User string
@@ -119,6 +121,19 @@ type pageData struct {
 	UpdateV       map[string]updatecover.Verdict
 	UpdateMissing int
 	FilterUpdate  string
+	// FilterState is the active ?state= fleet filter of the host list (store.StateFilters), "" = none.
+	FilterState string
+	// Start is the data of the start page.
+	Start *startView
+	// Crypto, CryptoEP and HostCrypto are the data of the crypto exposure pages and of the host page card (crypto.go).
+	Crypto     *cryptoView
+	CryptoEP   *cryptoEPView
+	HostCrypto *hostCryptoView
+	// Firmware and HostFirmware are the data of /firmware and of the host page card (firmware.go).
+	Firmware     *firmwareView
+	HostFirmware *hostFirmwareView
+	// SLA is the overdue data of the pages that show it (nil = [sla] is off: nothing is shown).
+	SLA *slaView
 	// UpdateVerdict is the host page's answer.
 	UpdateVerdict updatecover.Verdict
 	Charts        []Chart // pies on the host list
@@ -264,12 +279,14 @@ type pageData struct {
 	CVE        *cveDetail
 	BulkAll    bool
 	MaxTargets int
-	// AI hints (part 2): the one of the assessment page, the host page's list
-	// and how many more there are than shown.
-	AI     *aiView
-	AIList []aiView
-	AIMore int
+	// AI hint (part 2) of the assessment page.
+	AI *aiView
 
+	// /crypto/libraries and /crypto/library (crypto.go).
+	CryptoLibs *cryptoLibsPage
+	CryptoLib  *cryptoLibPage
+	// /package (package_detail.go).
+	PkgDetail *pkgDetailPage
 	// /packages (packages.go).
 	Pkgs store.PackageInventory
 	// PkgOpenVulns: open finding groups per package name (set with a search only).
@@ -283,6 +300,14 @@ type pageData struct {
 	PkgKindLinks []kindLink
 	PkgAllURL    template.URL
 	Ctrs         store.ContainerInventory
+	// Sources and Source: the package-source list and detail pages (sources.go); SourceTab is hosts or packages.
+	// CtrView is "images" or "containers" (/containers); CtrList the flat container list; Image the image detail.
+	CtrView   string
+	CtrList   store.ContainerList
+	Image     store.ImageDetail
+	Sources   store.SourceList
+	Source    store.SourceDetail
+	SourceTab string
 
 	// Funnel is the three-level summary at the top of /vulns; FunnelBase is the
 	// per-finding list with the filters of the funnel (host, subnet, type or
@@ -384,10 +409,6 @@ func (s *Server) fail(w http.ResponseWriter, sess Session, status int, msg strin
 	s.render(w, status, "error", d)
 }
 
-func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request, _ Session) {
-	http.Redirect(w, r, "/hosts", http.StatusSeeOther)
-}
-
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request, _ Session) {
 	if strings.HasSuffix(r.URL.Path, "/") {
 		http.NotFound(w, r) // no directory listings
@@ -416,6 +437,10 @@ func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request, sess Sessio
 	}
 	if names != nil {
 		hosts = slices.DeleteFunc(slices.Clone(hosts), func(h store.HostSummary) bool { return !slices.Contains(names, h.Name) })
+	}
+	if f := r.URL.Query().Get("state"); slices.Contains(store.StateFilters, f) {
+		d.FilterState = f
+		hosts = slices.DeleteFunc(slices.Clone(hosts), func(h store.HostSummary) bool { return !h.MatchesState(f) })
 	}
 	if s.updateCover != nil {
 		d.UpdateOn = true
@@ -857,7 +882,7 @@ func proposalsSpec(approvals bool) listSpec {
 	if approvals {
 		cols = append(cols, listCol{Key: store.RankSortTemplate, Label: "Template"})
 	}
-	return listSpec{Path: "/proposals", Cols: cols, DefSort: store.RankSortRank, DefPer: 100}
+	return listSpec{Path: "/proposals", Cols: cols, DefSort: store.RankSortRank, DefPer: 25}
 }
 
 func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request, sess Session) {

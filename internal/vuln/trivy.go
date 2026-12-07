@@ -121,6 +121,16 @@ type Report struct {
 	Rejected int             // entries dropped by validation: CVEs the user never sees
 	// Capped: the report had more than MaxFindings findings, the rest was dropped.
 	Capped bool
+	// Note: a Harbor report of a multi-arch index (it can include findings of other
+	// platforms). It is shown with the source of the scan.
+	Note string
+	// StaleAt is the generated_at of a Harbor report older than harborMaxAge
+	// (zero = recent). HarborDigest is the artifact the report is of (it can be
+	// the child or the index of the scanned digest). Rescan is the outcome of the
+	// request to Harbor to scan it again ("" = none made).
+	StaleAt      time.Time
+	HarborDigest string
+	Rescan       string
 	// OSFamily and OSName are Metadata.OS ("" = Trivy detected no OS). They are
 	// only used to pick a release canary, never stored or shown.
 	OSFamily, OSName string
@@ -353,24 +363,6 @@ func (w *capWriter) Write(p []byte) (int, error) {
 
 var severities = map[string]bool{"UNKNOWN": true, "LOW": true, "MEDIUM": true, "HIGH": true, "CRITICAL": true}
 
-// ParseResults parses the JSON report of `trivy ... --format json`. Entries
-// failing validation are dropped and counted. The first and last seen
-// timestamps are left for the store.
-func ParseResults(raw []byte) ([]store.Finding, int, error) {
-	r, err := parseReport(raw, rePkgName)
-	return r.Findings, r.Rejected, err
-}
-
-// parseReport is ParseResults with the allowed package name syntax (image
-// reports also list language packages: "github.com/x/y", "@scope/pkg") and
-// the report facts besides the findings.
-func parseReport(raw []byte, rePkg *regexp.Regexp) (Report, error) {
-	if len(raw) > MaxOutputBytes {
-		return Report{}, errors.New("vuln: report too large")
-	}
-	return parseReportStream(bytes.NewReader(raw), rePkg)
-}
-
 // trivyVuln is the part of a Trivy vulnerability entry PatchSight reads;
 // everything else (references, dates, CVSS scores) is skipped by
 // the decoder and never held. The description is kept (cut to
@@ -389,13 +381,6 @@ type trivyVuln struct {
 	CweIDs           []string
 	// CVSS is keyed by data source (nvd, redhat, ghsa, ...).
 	CVSS map[string]struct{ V2Vector, V3Vector, V40Vector string }
-}
-
-// parseReportStream decodes the report while it is read, entry by entry:
-// memory is the validated findings plus one entry, whatever the report size.
-// Findings beyond MaxFindings are dropped and flagged (Report.Capped).
-func parseReportStream(r io.Reader, rePkg *regexp.Regexp) (Report, error) {
-	return parseReportStreamVEX(r, rePkg, false)
 }
 
 // parseReportStreamVEX is parseReportStream that, with vex set, also reads the

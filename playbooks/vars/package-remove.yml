@@ -1,0 +1,57 @@
+---
+# Name rules for package-remove.yml.
+# pkg_regex: every requested name must match it.
+# protected_names: a requested name that starts with one of these is refused (prefix match, so
+# "python3" also protects python3-requests; a false alarm is better than a broken host).
+pkg_regex: '^[a-z0-9][a-z0-9+._-]{0,63}$'
+protected_names:
+  - linux
+  - kernel
+  - libc6
+  - libc-
+  - glibc
+  - musl
+  - systemd
+  - libsystemd
+  - udev
+  - dbus
+  - openssh
+  - ssh
+  - dropbear
+  - sudo
+  - doas
+  - python3
+  - libpython3
+  - python-
+  - apt
+  - libapt
+  - dpkg
+  - dnf
+  - libdnf
+  - microdnf
+  - yum
+  - rpm
+  - librpm
+  - zypper
+  - libzypp
+  - apk-tools
+  - bash
+  - dash
+  - busybox
+  - coreutils
+  - util-linux
+  - base-files
+  - basesystem
+  - filesystem
+  - login
+  - passwd
+  - shadow
+  - sysvinit
+  - openrc
+  - alpine-base
+  - grub
+  - shim
+  - dracut
+  - initramfs-tools
+  - ca-certificates
+protected_regex: "^({{ protected_names | join('|') }})"

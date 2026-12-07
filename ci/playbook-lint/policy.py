@@ -17,15 +17,26 @@ Usage:
 Needs no YAML library: the playbooks use a small YAML subset, parsed by a minimal indentation
 parser below. Anything it cannot parse is reported as a finding (fail closed).
 """
+import hashlib
 import re
 import sys
 from pathlib import Path
 
-EXTRA_VARS = ("target_hosts", "stack", "tag")
+EXTRA_VARS = ("target_hosts", "stack", "tag", "security_only", "force_reboot", "reboot_timeout",
+              "test_skip_reboot", "remove_packages", "reboot_after")
 ASSERT_WINDOW = 2  # assert must be among the first N tasks of the play
 SHELL_MODS = {"shell", "raw", "ansible.builtin.shell", "ansible.builtin.raw",
               "ansible.legacy.shell", "ansible.legacy.raw"}
 COMMAND_MODS = {"command", "ansible.builtin.command", "ansible.legacy.command"}
+# Windows modules that run free-form commands or scripts. The module base name is matched, so every
+# namespace (ansible.windows., community.windows., ansible.legacy., none) is covered.
+WIN_EXEC_MODS = {"win_shell", "win_command", "win_powershell", "win_psexec"}
+# The ONLY allowed use of win_powershell: a fixed literal script, pinned by sha256 of the parsed script
+# text, in one named task file, with no argument other than `script`. To change the script a reviewer
+# must change this pin. Everything else with these modules is a finding.
+PINNED_POWERSHELL = {
+    "896efe6588422949038e1b683f4f5dfbbdd7d2eda5ca9a45619559621d178c43": "tasks/windows/package-list.yml",
+}
 ASSERT_MODS = {"assert", "ansible.builtin.assert"}
 TASK_LISTS = ("pre_tasks", "tasks", "post_tasks", "block", "rescue", "always", "handlers")
 
@@ -199,7 +210,26 @@ def strings(obj):
             yield from strings(v)
 
 
+def check_win_exec(t, loc, out):
+    for k in t:
+        base = k.split(".")[-1]
+        if base not in WIN_EXEC_MODS:
+            continue
+        arg = t[k]
+        ok = False
+        if base == "win_powershell" and isinstance(arg, dict) and list(arg) == ["script"] and isinstance(arg["script"], str):
+            script = arg["script"]
+            digest = hashlib.sha256(script.encode()).hexdigest()
+            where = loc.split("[")[0]
+            if "{{" not in script and "{%" not in script and "{#" not in script and \
+                    PINNED_POWERSHELL.get(digest) and where.endswith(PINNED_POWERSHELL[digest]):
+                ok = True
+        if not ok:
+            out.append(f"{loc}: module '{k}' is forbidden (only the pinned fixed script of PINNED_POWERSHELL is allowed)")
+
+
 def check_task(t, loc, out):
+    check_win_exec(t, loc, out)
     m = module_of(t)
     if m in SHELL_MODS:
         out.append(f"{loc}: module '{m}' is forbidden (use command with argv or a dedicated module)")

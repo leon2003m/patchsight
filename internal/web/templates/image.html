@@ -1,0 +1,44 @@
+{{define "content"}}
+{{with .Image}}
+<p><a href="/containers">&lsaquo; All images</a></p>
+<div class="card"><div class="ch"><h2>Image</h2><span class="cnt">{{.UsesTotal}} container(s) on {{.Hosts}} host(s)</span></div>
+<dl class="kv">
+<div><dt>Digest</dt><dd><code>{{.Digest}}</code></dd></div>
+<div><dt>Reference{{if gt (len .Refs) 1}}s{{end}}</dt><dd>{{range .Refs}}<div class="wr">{{.}}</div>{{end}}</dd></div>
+<div><dt>Scan</dt><dd>{{if eq .Scan "scanned"}}scanned{{else if eq .Scan "limited"}}<span class="warn">scanned, not fully covered</span>{{else if eq .Scan "missing"}}<span class="warn"><strong>not in registry</strong></span>{{else}}<span class="warn">not scanned ({{.Scan}})</span>{{end}}{{with .Reason}} <small>{{.}}</small>{{end}}</dd></div>
+<div><dt>Last scan</dt><dd>{{if .ScannedAt}}{{ts .ScannedAt}}{{with .DBVersion}} <small>vulnerability database of {{ts .}}</small>{{end}}{{else}}<span class="unk">never</span>{{end}}</dd></div>
+</dl>
+{{if .Limits}}<ul class="cb">{{range .Limits}}<li><small>{{limittext .}}</small></li>{{end}}</ul>{{end}}
+</div>
+
+<div class="card"><div class="ch"><h2>Where it runs</h2><span class="cnt">{{.UsesTotal}}</span></div>
+<div class="tw"><table class="compact">
+<tr><th>Container</th><th>Host</th><th>State</th><th>Compose project</th></tr>
+{{range .Uses}}<tr><td class="lead wr full" data-label="Container">{{.Name}}</td><td data-label="Host"><a href="/hosts/{{.Host}}">{{.Host}}</a></td><td data-label="State">{{.State}}{{if .StaleSince}} <small class="warn">last known, list not reported since {{ts .StaleSince}}</small>{{end}}</td><td data-label="Compose project">{{.Compose}}</td></tr>{{end}}
+</table></div>
+{{if gt .UsesTotal (len .Uses)}}<p class="cb"><small>and {{sub .UsesTotal (len .Uses)}} more not listed</small></p>{{end}}
+</div>
+
+{{with $.SLA}}<div class="card"><div class="ch"><h2>Overdue</h2><span class="cnt">{{.Images.Total}}</span>{{if .Images.Total}}<span class="sp"></span><a href="{{.ImagesURL}}">All overdue findings of this image</a>{{end}}</div>
+{{if .Images.Total}}<p class="cb"><small>A fix exists and the finding stays open longer than the SLA limit of its tier (act now {{index .Days 0}} days, high {{index .Days 1}} days, rest {{index .Days 2}} days). Act now {{index .Images.ByTier 0}}, high {{index .Images.ByTier 1}}, rest {{index .Images.ByTier 2}}. A new image fixes them.</small></p>
+<div class="tw"><table class="compact" data-serversort>
+<tr><th><a class="sortlink" href="{{.ImageSortURL "tier"}}">Tier</a></th><th><a class="sortlink" href="{{.ImageSortURL "cve"}}">CVE</a></th><th><a class="sortlink" href="{{.ImageSortURL "pkg"}}">Package</a></th><th><a class="sortlink" href="{{.ImageSortURL "fixed"}}">Fixed in</a></th><th class="num"><a class="sortlink" href="{{.ImageSortURL "due"}}">Overdue by (days)</a></th></tr>
+{{range .Rows}}<tr><td data-label="Tier">{{index $.SLA.TierNames .Tier}}</td><td data-label="CVE"><a href="/cves/{{.VulnID}}">{{.VulnID}}</a></td><td class="wr" data-label="Package">{{.Pkg}} <small><code>{{.Installed}}</code></small></td><td data-label="Fixed in"><code>{{.Fixed}}</code></td><td class="num" data-label="Overdue by (days)">{{.Days}}</td></tr>{{end}}
+</table></div>
+{{else}}<p class="cb">No finding of this image is past its SLA limit.</p>{{end}}
+</div>{{end}}
+
+<div class="card"><div class="ch"><h2>Findings</h2>{{if or (eq .Scan "scanned") (eq .Scan "limited")}}<span class="cnt">{{.Total}} open, {{.ActNow}} act now{{if .Assessed}}, {{.Assessed}} assessed not affected{{end}}</span>{{else}}<span class="cnt">unknown</span>{{end}}</div>
+{{if or (eq .Scan "scanned") (eq .Scan "limited")}}
+<p class="cb"><span class="vc"><span class="vt">{{.Total}}</span> {{template "sevchips" .Severities}}</span> <small>Act now: a fix exists and the CVE is on KEV, has a high EPSS score, or is critical.</small></p>
+{{if .Findings}}{{template "pagesize" $.List}}
+<div class="tw"><table class="compact" data-serversort>
+<tr>{{template "sorthead" $.List}}</tr>
+{{range .Findings}}<tr><td data-label="Severity">{{.Severity}}</td><td data-label="CVE"><a href="/cves/{{.VulnID}}">{{.VulnID}}</a></td><td class="wr" data-label="Package">{{.Pkg}} <small><code>{{.Installed}}</code></small></td><td data-label="Fixed in">{{if .Fixed}}<code>{{.Fixed}}</code>{{else}}<span class="unk">no fix</span>{{end}}</td><td data-label="Act now">{{if .ActNow}}<strong>yes</strong>{{else}}no{{end}}</td></tr>{{end}}
+</table></div>
+{{else}}<p class="cb">No open findings in this scan.</p>{{end}}
+{{else}}<p class="cb warn">This image has no scan result, so its findings are <strong>unknown</strong>. That is not the same as clean.</p>{{end}}
+</div>
+{{template "pager" $.List}}
+{{end}}
+{{end}}

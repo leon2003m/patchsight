@@ -1,0 +1,16 @@
+{{define "content"}}{{with .PkgDetail}}
+<p><a href="/packages?q={{.Name | urlquery}}&amp;kind={{.Kind | urlquery}}">&larr; All versions of {{.Name}}</a></p>
+{{if .Page.NoDpkgHosts}}{{if eq .Kind "dpkg"}}<div class="note warn"><strong>{{.Page.NoDpkgHosts}} host(s) have no current package list, so they are not listed.</strong> The package may still be installed there.</div>{{end}}{{end}}
+{{if .Page.NoLangHosts}}{{if ne .Kind "dpkg"}}<div class="note warn"><strong>{{.Page.NoLangHosts}} host(s) have no known language-package list, so they are not listed.</strong></div>{{end}}{{end}}
+<div class="card"><div class="ch"><h2>{{.Name}} <small>{{.Kind}}</small></h2><span class="cnt">{{.Page.Total}} host(s)</span></div>
+<div class="cb"><ul class="secidx fchips"><li><a href="{{.VulnsURL}}">Open CVEs of this package</a></li><li><a href="{{.HistURL}}">CVE history of this package</a></li></ul>
+<p><small>&ldquo;Last updated&rdquo; is the day PatchSight last saw the package installed or changed on the host. It comes from the package change log: it is a time window, the exact time is in the tooltip, and an empty cell means no change was seen since PatchSight started to record (not &ldquo;never updated&rdquo;).</small></p></div>
+{{if .Rows}}<div class="pagebar">{{template "pagesize" .List}}{{template "pager" .List}}</div>
+<div class="tw"><table data-serversort class="dense"><tr>{{template "sorthead" .List}}</tr>
+{{range .Rows}}<tr><td class="lead wr" data-label="Host"><a href="{{.HostURL}}">{{.Host}}</a></td><td class="ver wr" data-label="Installed version">{{.Version}}</td>
+<td class="wr" data-label="Last updated">{{if .Updated}}<span title="{{.UpdatedTitle}}">{{.Updated}}</span>{{else}}<span class="mut" title="No change seen since PatchSight started to record.">&mdash;</span>{{end}}</td></tr>
+{{end}}</table></div>
+<div class="pagebar end">{{template "pagesize" .List}}{{template "pager" .List}}</div>
+{{else}}<p class="cb">No host in your scope has this package with a current package list.</p>{{end}}
+</div>
+{{end}}{{end}}

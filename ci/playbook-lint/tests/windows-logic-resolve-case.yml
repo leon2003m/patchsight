@@ -1,0 +1,27 @@
+---
+# One case of windows-logic.yml: includes the real package-resolve.yml with a fake program list.
+- name: Run the real resolve logic with a fake program list
+  block:
+    - name: Include tasks/windows/package-resolve.yml
+      ansible.builtin.include_tasks:
+        file: ../../../playbooks/tasks/windows/package-resolve.yml
+        apply:
+          vars:
+            pw_installed: "{{ installed }}"
+            remove_packages: "{{ case.want }}"
+    - name: The case must be allowed
+      ansible.builtin.assert:
+        that:
+          - case.ok
+          - pw_targets | length == case.targets
+          - pw_missing | length == case.missing
+        fail_msg: "case {{ case.name }} gave the wrong answer"
+        quiet: true
+  rescue:
+    - name: A refused case must fail with the refusing message
+      ansible.builtin.assert:
+        that:
+          - not case.ok
+          - ansible_failed_result.msg is search('refusing')
+        fail_msg: "case {{ case.name }} failed unexpectedly: {{ ansible_failed_result.msg | default('') }}"
+        quiet: true

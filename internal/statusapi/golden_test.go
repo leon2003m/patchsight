@@ -14,10 +14,11 @@ import (
 // only for a deliberate schema change.
 func TestGlobalStatusGolden(t *testing.T) {
 	reboot := true
+	upg := 5
 	ts := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	src := fakeSrc{hs: []store.HostStatus{
 		{Name: "web1", ZabbixName: "Web One", ScanState: store.ScanOK, LastScanOK: ts, Findings: &store.Severities{Critical: 1, High: 2},
-			OpenProposals: 2, AwaitingApproval: 1, VerifiedFixed7d: 3, RebootRequired: &reboot, CoverageState: store.StateOK},
+			OpenProposals: 2, AwaitingApproval: 1, VerifiedFixed7d: 3, RebootRequired: &reboot, CoverageState: store.StateOK, Upgradable: &upg},
 		{Name: "db1", ScanState: store.ScanNever, CoverageState: store.StateUnknown,
 			Coverage: store.Coverage{TruncatedItems: []string{"k"}, ScanLimits: []string{store.LimitOSEOL}}},
 	}}

@@ -57,3 +57,21 @@ func (h HostSummary) OpenHigh() int { return h.VulnHigh - h.VulnParkedHigh }
 
 // OpenNoFix is VulnNoFix without the parked groups.
 func (h HostSummary) OpenNoFix() int { return h.VulnNoFix - h.VulnParked }
+
+// parkCutoffKept is parkCutoff for the CVE and findings views, with the clock cut to the hour (parkKeepStep). The kept
+// reads of these views (dvmemo.go, vulnlive_kept.go) have the cutoff in their key; a cutoff that changes every minute
+// made each of them miss once a minute (section 26 of docs/SCALE.md: one request in about 20 after a commit took 250 ms
+// longer). A finding is parked up to one hour later than by parkCutoff, so it stays on the list a little longer: the safe
+// direction for a threshold of days. With a clock set by SetClock the cutoff is exact.
+func (s *Store) parkCutoffKept() string {
+	if s.fakeClock {
+		return s.parkCutoff()
+	}
+	if s.parkDays <= 0 {
+		return ""
+	}
+	return s.now().UTC().Truncate(parkKeepStep).Add(-time.Duration(s.parkDays) * 24 * time.Hour).Format(time.RFC3339Nano)
+}
+
+// parkKeepStep is the step of the park cutoff of the kept reads.
+const parkKeepStep = time.Hour

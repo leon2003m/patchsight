@@ -199,14 +199,7 @@ func (h *hostStream) fetchKeyedClasses(ctx context.Context, sortKey string, desc
 			d := dirSQL(desc)
 			rows, err = queryAll(ctx, h.s.q(), `SELECT `+cols+`,`+kn+`,`+ks+` FROM finding_groups g`+h.where+` AND `+cond+
 				` ORDER BY `+kn+d+`,`+ks+d+`,g.tier_rank,g.sevrank,g.remote_unauth DESC,g.impact_rank,g.host,g.pkg,g.vuln_id,g.installed,g.ecosystem LIMIT `+itoa(n),
-				func(r *sql.Rows, p *pageRow) error {
-					var rem int
-					if err := r.Scan(&p.id, &p.seen, &p.tier, &p.sev, &rem, &p.imp, &p.host, &p.pkg, &p.vuln, &p.installed, &p.eco, &p.kn, &p.ks); err != nil {
-						return err
-					}
-					p.remote = rem == 1
-					return nil
-				}, c.classArgs(h.args)...)
+				scanKeyedPageRow, c.classArgs(h.args)...)
 		} else {
 			// a rare vendor rank is read through its own index and sorted; every other class
 			// walks the urgency index and stops at n rows
@@ -249,7 +242,7 @@ func (cs *contSide) fetchKeyedClasses(ctx context.Context, sortKey string, desc 
 	}
 	_, a9 := f.where(false)
 	args := append(slices.Clone(a9), f.CVE)
-	digests := digestsOfEdges(cs.edges)
+	digests := digestsOf(cs.edges)
 	const cols = `c.host,c.name,i.rowid,i.pkg,i.vuln_id,i.installed,i.tier_rank,i.sevrank,i.remote_unauth,i.impact_rank`
 	from := ` FROM image_findings i CROSS JOIN image_scans s ON s.digest=i.digest AND s.ok=1 CROSS JOIN containers c ON c.image_digest=i.digest AND c.scan_ref<>''`
 	hostCond := ` AND (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND ` + hostScopeSQL("c.host", "?9")
@@ -257,15 +250,7 @@ func (cs *contSide) fetchKeyedClasses(ctx context.Context, sortKey string, desc 
 	if searchCandidates("i", f.Query) != "" {
 		digestCol = "+i.digest"
 	}
-	scan := func(r *sql.Rows, p *pageRow) error {
-		var rem int
-		p.src = 1
-		if err := r.Scan(&p.host, &p.cont, &p.ifid, &p.pkg, &p.vuln, &p.installed, &p.tier, &p.sev, &rem, &p.imp); err != nil {
-			return err
-		}
-		p.remote = rem == 1
-		return nil
-	}
+	scan := scanContRow
 	var out []pageRow
 	var rankN map[int64]int // image findings per VEX rank, for the "vex" classes
 	if len(classes) > 0 && classes[0].ranked {
@@ -300,8 +285,9 @@ func (cs *contSide) fetchKeyedClasses(ctx context.Context, sortKey string, desc 
 		}
 		cond := strings.ReplaceAll(c.cond, "%A", "i")
 		var rows []pageRow
-		if cc := cs.s.colsFor(ctx, f); cc != nil && c.pred != nil && !c.batch && !cs.pkgBlock {
-			// a search that matches many findings: the copy reads the class, the tables would be scanned
+		if cc := cs.s.colsForKeyed(ctx, f); cc != nil && c.pred != nil && !c.batch && !cs.pkgBlock {
+			// the copy reads the class (a search that matches many findings, or no filter: the tables
+			// would sort every row of the class)
 			// an error of the copy is no error of the request: the tables answer
 			if cr, err := cs.s.keyedClassRows(ctx, cc, f, cs.edges, c.pred, n, cs.excl); err == nil {
 				rows = cr
@@ -326,15 +312,7 @@ func (cs *contSide) fetchKeyedClasses(ctx context.Context, sortKey string, desc 
 			d := dirSQL(desc)
 			rs, err := queryAll(ctx, cs.s.q(), `SELECT `+cols+`,`+kn+`,`+ks+from+` WHERE `+cond+hostCond+cs.rowSQL()+
 				` ORDER BY `+kn+d+`,`+ks+d+`,i.tier_rank,i.sevrank,i.remote_unauth DESC,i.impact_rank,c.host,i.pkg,i.vuln_id,c.name,i.installed LIMIT `+itoa(n+len(cs.ex)),
-				func(r *sql.Rows, p *pageRow) error {
-					var rem int
-					p.src = 1
-					if err := r.Scan(&p.host, &p.cont, &p.ifid, &p.pkg, &p.vuln, &p.installed, &p.tier, &p.sev, &rem, &p.imp, &p.kn, &p.ks); err != nil {
-						return err
-					}
-					p.remote = rem == 1
-					return nil
-				}, c.classArgs(cs.rowArgs(args))...)
+				scanContRowKeyed, c.classArgs(cs.rowArgs(args))...)
 			if err != nil {
 				return nil, err
 			}

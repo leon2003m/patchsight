@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"patchsight/internal/perffix"
 	"patchsight/internal/store"
+	"patchsight/internal/testsupport/perffix"
 )
 
 // sortedVulnPaths are the /vulns paths of every sort key of both views, both

@@ -48,9 +48,6 @@ func VexStatusKnown(s string) bool {
 	return false
 }
 
-// VexLowers reports whether a statement with this status may lower a finding.
-func VexLowers(s string) bool { return s == VexNotAffected || s == VexFixed }
-
 // VexStatusLabel is the fixed UI text of a status.
 func VexStatusLabel(s string) string {
 	switch s {

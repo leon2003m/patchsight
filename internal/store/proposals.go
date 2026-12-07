@@ -519,15 +519,7 @@ func (s *Store) ListOpenProposalsScoped(ctx context.Context, sc Scope, limit int
 // ListNonOpenProposalsPageScoped returns a page of the proposals of the hosts
 // in sc that are not open, newest first by id, and the number of them.
 func (s *Store) ListNonOpenProposalsPageScoped(ctx context.Context, sc Scope, limit, offset int) ([]Proposal, int, error) {
-	const from = ` FROM proposals WHERE state<>?1 AND `
-	scope := hostScopeSQL("host", "?2")
-	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+from+scope, StateOpen, sc.json()).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	ps, err := queryAll(ctx, s.db, `SELECT `+proposalCols+from+scope+` ORDER BY id DESC LIMIT ?3 OFFSET ?4`,
-		func(r *sql.Rows, p *Proposal) error { return scanProposal(r, p) }, StateOpen, sc.json(), limit, offset)
-	return ps, total, err
+	return s.proposalsPage(ctx, proposalsNotInState, StateOpen, sc, limit, offset)
 }
 
 // GetProposal returns one proposal and its state history (oldest first).

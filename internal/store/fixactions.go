@@ -44,8 +44,8 @@ type FixHost struct {
 	MachineType    string
 	RebootRequired *bool
 	// PackagesAt is the Zabbix timestamp of the package list the findings are based
-	// on, UpdatedAt the time of the last inventory refresh. Both are "" if unknown.
-	PackagesAt, UpdatedAt string
+	// on, ReportedAt the newest Zabbix clock of the host's items (last report). Both are "" if unknown.
+	PackagesAt, ReportedAt string
 	// ScannedAt is the time of the last scan attempt; ScanOK is true when it succeeded
 	// (the findings are current as of ScannedAt). "" and false: never scanned.
 	ScannedAt string
@@ -344,7 +344,7 @@ func (s *Store) fixContainerFindings(ctx context.Context, sc Scope, host string,
 		id     int64
 		f      Finding
 	}
-	args := cs.rowArgs(append(slices.Clone(a9), f.CVE, "", digestsOfEdges(cs.edges)))
+	args := cs.rowArgs(append(slices.Clone(a9), f.CVE, "", digestsOf(cs.edges)))
 	rs, err := queryAll(ctx, s.q(), `SELECT i.digest,i.rowid,`+s.imageFindingCols()+` FROM image_findings i WHERE 1=1`+cs.rowSQL()+
 		` AND i.digest IN (SELECT value FROM json_each(?12))`,
 		func(r *sql.Rows, x *irow) error { return scanImageFinding(r, &x.f, &x.digest, &x.id) }, args...)
@@ -435,14 +435,15 @@ func (s *Store) fixHosts(ctx context.Context, hj string, out *FixCandidates) err
 		ok     int
 		pve    int
 		pkgs   int
+		clocks string
 	}
-	rs, err := queryAll(ctx, s.q(), `SELECT h.name,h.os_id,h.os_version,h.os_pretty,h.virt_container,h.virt_machine,h.reboot_required,h.packages_at,h.updated_at,
+	rs, err := queryAll(ctx, s.q(), `SELECT h.name,h.os_id,h.os_version,h.os_pretty,h.virt_container,h.virt_machine,h.reboot_required,h.packages_at,`+itemClocksSQL+`,
   COALESCE((SELECT scanned_at FROM scan_state WHERE host=h.name),''), COALESCE((SELECT ok FROM scan_state WHERE host=h.name),0),
   EXISTS(SELECT 1 FROM packages p WHERE p.host=h.name AND p.name IN ('pve-manager','proxmox-ve')),
   EXISTS(SELECT 1 FROM packages p WHERE p.host=h.name)
 FROM hosts h WHERE h.name IN (SELECT value FROM json_each(?1))`,
 		func(r *sql.Rows, x *row) error {
-			return r.Scan(&x.h.Name, &x.h.OSID, &x.h.OSVersion, &x.h.OSPretty, &x.h.VirtContainer, &x.h.VirtMachine, &x.reboot, &x.h.PackagesAt, &x.h.UpdatedAt,
+			return r.Scan(&x.h.Name, &x.h.OSID, &x.h.OSVersion, &x.h.OSPretty, &x.h.VirtContainer, &x.h.VirtMachine, &x.reboot, &x.h.PackagesAt, &x.clocks,
 				&x.h.ScannedAt, &x.ok, &x.pve, &x.pkgs)
 		}, hj)
 	if err != nil {
@@ -452,6 +453,7 @@ FROM hosts h WHERE h.name IN (SELECT value FROM json_each(?1))`,
 		x := rs[i]
 		h := x.h
 		h.MachineType = MachineTypeOf(h.VirtContainer, h.VirtMachine)
+		h.ReportedAt = reportedAt(h.PackagesAt, x.clocks)
 		if x.reboot.Valid {
 			h.RebootRequired = &x.reboot.Bool
 		}

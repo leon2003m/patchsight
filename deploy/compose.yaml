@@ -46,15 +46,17 @@ services:
 
   patchsight:
     <<: *hardened
-    # The default image is built on the host. Release tags also publish ghcr.io/<owner>/patchsight:X.Y.Z (see docs/INSTALL.md, section 3). Build with
+    # PW_IMAGE names a registry image (deploy/init.sh writes the release image): `up` pulls it when it is not on the host.
+    # The default patchsight:local is built on the host, once, with
     #   docker compose -f deploy/compose.yaml --env-file deploy/.env build patchsight
     image: ${PW_IMAGE:-patchsight:local}
-    pull_policy: never
+    pull_policy: missing
     build: {context: .., dockerfile: Dockerfile}
     # No `ports:`, and the app listens on a unix socket only (listen = "unix:/run/pw/web.sock").
     user: "65532:65532"
     depends_on:
       volume-init: {condition: service_completed_successfully}
+      trivy-db-init: {condition: service_completed_successfully}
     networks: [backend]
     tmpfs:
       - /tmp:size=128m,mode=1777    # trivy scans write their SBOM and working files here (root fs is read-only)
@@ -198,6 +200,31 @@ services:
     cpus: 0.5
     pids_limit: 64
 
+  # One-shot, runs at every `up` before patchsight: loads the Trivy DB when the volume has none (first start).
+  # With a DB present it exits at once and downloads nothing. A failed download is logged, the exit code stays 0
+  # and the stack starts (the UI shows the missing-DB banner; run the manual job below after fixing the network).
+  # PatchSight itself still never downloads; the scans stay offline. Behind a mirror, copy the command of the
+  # manual job below (arguments after "--").
+  trivy-db-init:
+    image: ${PW_IMAGE:-patchsight:local}
+    pull_policy: missing
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/patchsight"]
+    command: ["trivy-db-refresh", "-if-missing", "-trivy", "/usr/local/bin/trivy", "-cache-dir", "/data/trivy-cache"]
+    restart: "no"
+    depends_on:
+      volume-init: {condition: service_completed_successfully}
+    networks: [backend]
+    environment:
+      TMPDIR: /data/trivy-cache
+    volumes:
+      - pw-data:/data
+    mem_limit: 1g
+    cpus: 2
+
   # Manual job, not started by `up`:  docker compose ... run --rm trivy-db
   # Refreshes the Trivy vulnerability DB in the PatchSight data volume. PatchSight itself never
   # downloads it. Needs outbound access to the Trivy DB registries (or a mirror, see the runbook).
@@ -218,7 +245,7 @@ services:
   trivy-db:
     profiles: ["tools"]
     image: ${PW_IMAGE:-patchsight:local}
-    pull_policy: never
+    pull_policy: missing
     user: "65532:65532"
     read_only: true
     cap_drop: [ALL]

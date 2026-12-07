@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 )
 
 // imageFindingsByHostSQL counts the image findings of each host (one for every container and
@@ -34,6 +35,42 @@ func (s *Store) fillImageFindings(ctx context.Context, sc Scope, hosts []HostSum
 	}
 	for i := range hosts {
 		hosts[i].ImageFindings = by[hosts[i].Name]
+	}
+	return nil
+}
+
+// fillImageFixable sets ImageFixable of every host in the list: the findings with a fixed
+// version in the images of its scanned containers (one per container and finding), without
+// those with a current not_affected assessment. It reads digest_counts (one row group for
+// each digest) and the few assessments, like the other image counts of the host rollup.
+func (s *Store) fillImageFixable(ctx context.Context, sc Scope, hosts []HostSummary) error {
+	type row struct {
+		host string
+		n    int
+	}
+	scan := func(r *sql.Rows, v *row) error { return r.Scan(&v.host, &v.n) }
+	rs, err := queryAll(ctx, s.q(), `
+SELECT c.host, SUM(d.n) FROM containers c
+  JOIN image_scans s ON s.digest = c.image_digest AND s.ok = 1
+  JOIN digest_counts d ON d.digest = c.image_digest AND d.hasfix = 1
+WHERE c.scan_ref <> '' AND `+hostScopeSQL("c.host", "?1")+` GROUP BY c.host`, scan, sc.json())
+	if err != nil {
+		return err
+	}
+	by := make(map[string]int, len(rs))
+	for _, r := range rs {
+		by[r.host] = r.n
+	}
+	fixedAssessed := strings.Replace(imageAssessedCounts, "GROUP BY c.host, f.severity", "WHERE f.hasfix=1 GROUP BY c.host", 1)
+	as, err := queryAll(ctx, s.q(), `SELECT host, SUM(n) FROM (`+fixedAssessed+`) GROUP BY host`, scan, s.nowStr())
+	if err != nil {
+		return err
+	}
+	for _, r := range as {
+		by[r.host] -= r.n
+	}
+	for i := range hosts {
+		hosts[i].ImageFixable = by[hosts[i].Name]
 	}
 	return nil
 }

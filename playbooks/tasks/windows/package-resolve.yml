@@ -1,0 +1,32 @@
+---
+# Needs pw_installed (see package-list.yml), remove_packages and the vars of windows-package-remove.yml.
+# Sets pw_targets (installed programs to remove) and pw_missing (requested names that are not installed).
+# Fails when a name is ambiguous, is not an MSI program, has a GUID key that is not a product code,
+# or belongs to a protected publisher.
+- name: Match the requested names exactly
+  ansible.builtin.set_fact:
+    pw_targets: "{{ pw_installed | selectattr('name', 'in', remove_packages) | list }}"
+    pw_missing: "{{ remove_packages | difference(pw_installed | map(attribute='name') | list) }}"
+
+- name: Refuse ambiguous matches
+  ansible.builtin.assert:
+    that:
+      - pw_targets | map(attribute='name') | unique | list | length == pw_targets | length
+    fail_msg: >-
+      refusing: more than one installed program has the same name (for example 32 bit and 64 bit):
+      {{ pw_targets | map(attribute='name') | list | join(', ') }}
+    quiet: true
+
+- name: Refuse programs that cannot be removed safely and silently
+  vars:
+    pw_guid_regex: '^\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$'
+  ansible.builtin.assert:
+    that:
+      - pw_targets | rejectattr('msi') | list | length == 0
+      - pw_targets | map(attribute='key') | reject('match', pw_guid_regex) | list | length == 0
+      - pw_targets | map(attribute='publisher') | select('search', win_protected_publisher_regex) | list | length == 0
+      - pw_targets | map(attribute='name') | select('search', win_protected_regex) | list | length == 0
+    fail_msg: >-
+      refusing: only machine-wide MSI programs of a non-protected publisher can be removed. Remove by hand or with your own reviewed playbook:
+      {{ pw_targets | rejectattr('msi') | map(attribute='name') | list | join(', ') }}
+    quiet: true

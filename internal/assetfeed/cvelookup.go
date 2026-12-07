@@ -1,11 +1,12 @@
 package assetfeed
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -223,11 +224,8 @@ func productsOf(v nvdCVE) []CVEProduct {
 	for _, p := range by {
 		out = append(out, *p)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Product != out[j].Product {
-			return out[i].Product < out[j].Product
-		}
-		return out[i].Vendor < out[j].Vendor
+	slices.SortFunc(out, func(x, y CVEProduct) int {
+		return cmp.Or(cmp.Compare(x.Product, y.Product), cmp.Compare(x.Vendor, y.Vendor))
 	})
 	return out
 }

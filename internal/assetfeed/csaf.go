@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"patchsight/internal/exploit"
+	"patchsight/internal/feedhttp"
 	"patchsight/internal/store"
 )
 
@@ -66,18 +67,7 @@ func (r *Runner) csafClient() *http.Client {
 	if r.HTTP != nil {
 		return r.HTTP
 	}
-	return &http.Client{Timeout: downloadTimeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) > maxRedirects {
-			return errors.New("too many redirects")
-		}
-		if req.URL.Scheme != "https" && !r.CSAFAllowHTTP {
-			return errors.New("redirect to a non-https URL")
-		}
-		if req.URL.Host != via[0].URL.Host {
-			return errors.New("redirect to another host")
-		}
-		return nil
-	}}
+	return feedhttp.Client(downloadTimeout, r.CSAFAllowHTTP, true)
 }
 
 func (r *Runner) csafGet(ctx context.Context, u string, max int64) ([]byte, error) {

@@ -162,31 +162,37 @@ func (s *Store) SaveScanKeepLang(ctx context.Context, host, inputHash, dbVersion
 	return s.saveScan(ctx, host, inputHash, dbVersion, fs, false, nil)
 }
 
+// loadFirstSeen reads the first_seen of the findings a query returns, by the key its scan fills. A
+// row or iteration error fails the call.
+func loadFirstSeen[K comparable](ctx context.Context, tx *sql.Tx, q string, scan func(r *sql.Rows, k *K, ts *string) error, args ...any) (map[K]string, error) {
+	rows, err := queryAllTx(ctx, tx, q, func(r *sql.Rows, e *struct {
+		k  K
+		ts string
+	}) error {
+		return scan(r, &e.k, &e.ts)
+	}, args...)
+	if err != nil {
+		return nil, err
+	}
+	first := make(map[K]string, len(rows))
+	for _, e := range rows {
+		first[e.k] = e.ts
+	}
+	return first, nil
+}
+
 func (s *Store) saveScan(ctx context.Context, host, inputHash, dbVersion string, fs []Finding, replaceLang bool, limits []string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, `SELECT ecosystem, pkg, installed, vuln_id, first_seen FROM findings WHERE host=?`, host)
+	type key struct{ eco, pkg, installed, id string }
+	first, err := loadFirstSeen(ctx, tx, `SELECT ecosystem, pkg, installed, vuln_id, first_seen FROM findings WHERE host=?`,
+		func(r *sql.Rows, k *key, ts *string) error { return r.Scan(&k.eco, &k.pkg, &k.installed, &k.id, ts) }, host)
 	if err != nil {
 		return err
 	}
-	type key struct{ eco, pkg, installed, id string }
-	first := map[key]string{}
-	for rows.Next() {
-		var k key
-		var ts string
-		if err := rows.Scan(&k.eco, &k.pkg, &k.installed, &k.id, &ts); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		first[k] = ts
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	_ = rows.Close()
 	// Advisory findings (github-repo) belong to the advisory matcher: a Trivy
 	// scan neither deletes nor writes them.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE host=? AND ecosystem<>?3 AND (?2 OR ecosystem='deb')`,
@@ -604,4 +610,4 @@ func (s *Store) PackagesAt(ctx context.Context, host string) (string, error) {
 }
 
 // SetClock replaces the time source (tests).
-func (s *Store) SetClock(now func() time.Time) { s.now = now }
+func (s *Store) SetClock(now func() time.Time) { s.now, s.fakeClock = now, true }

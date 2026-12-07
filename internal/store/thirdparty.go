@@ -43,10 +43,7 @@ func (s *Store) thirdEPSSFloor() float64 {
 // thirdSet is, per host, the packages of a third-party repository.
 type thirdSet map[string]*thirdHost
 
-type thirdHost struct {
-	names map[string]bool
-	nv    map[[2]string]string // (name, version) -> origin
-}
+type thirdHost = pkgHost[string] // nv: (name, version) -> origin
 
 func (s *Store) thirdSets(ctx context.Context) (thirdSet, error) {
 	return s.thirdSetsFor(ctx, AllScope)
@@ -106,35 +103,9 @@ func (t thirdSet) thirdParty(host, eco, pkg, installed string, binaries []string
 	return o, true
 }
 
-func (t thirdSet) keys(only map[string]bool) []string {
-	var out []string
-	for host, h := range t {
-		if only != nil && !only[host] {
-			continue
-		}
-		for nv := range h.nv {
-			out = append(out, host+"\x1f"+nv[0]+"\x1f"+nv[1])
-		}
-	}
-	return out
-}
+func (t thirdSet) keys(only map[string]bool) []string { return hostSetKeys(t, only) }
 
-func (t thirdSet) pkgNames(only map[string]bool) []string {
-	seen := map[string]bool{}
-	var out []string
-	for host, h := range t {
-		if only != nil && !only[host] {
-			continue
-		}
-		for n := range h.names {
-			if !seen[n] {
-				seen[n] = true
-				out = append(out, n)
-			}
-		}
-	}
-	return out
-}
+func (t thirdSet) pkgNames(only map[string]bool) []string { return hostSetPkgNames(t, only) }
 
 // thirdHighRisk returns those of the CVEs that are on CISA KEV or have an EPSS
 // score of at least the floor: these are never lowered.

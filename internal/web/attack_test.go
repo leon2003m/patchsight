@@ -169,6 +169,20 @@ func TestSubnetFilter(t *testing.T) {
 			t.Errorf("hosts page lacks %q", want)
 		}
 	}
+	if !strings.Contains(body, `<select name="subnet"><option value="" selected>All subnets</option>`) || strings.Contains(body, "<datalist") {
+		t.Error("subnet filter is not a select with an All subnets default")
+	}
+	for _, p := range []string{"/hosts", "/vulns?view=findings"} {
+		b := do(e, "GET", p+sep(p)+"subnet=10.2.0.0/24", viewer, nil).Body.String()
+		if !strings.Contains(b, `<option value="10.2.0.0/24" selected>`) || strings.Contains(b, `<option value="10.1.0.0/24" selected>`) || strings.Contains(b, `<option value="" selected>`) {
+			t.Errorf("%s: selected subnet option wrong", p)
+		}
+		// A custom CIDR that is not a seen network stays visible and selected.
+		b = do(e, "GET", p+sep(p)+"subnet=192.168.0.0/16", viewer, nil).Body.String()
+		if !strings.Contains(b, `<option value="192.168.0.0/16" selected>192.168.0.0/16</option>`) || !strings.Contains(b, `<option value="10.1.0.0/24">`) {
+			t.Errorf("%s: custom CIDR not rendered as selected option", p)
+		}
+	}
 	body = do(e, "GET", "/hosts?subnet=10.2.0.0/24", viewer, nil).Body.String()
 	if !strings.Contains(body, `href="/hosts/mgmt1"`) || strings.Contains(body, `href="/hosts/dmz1"`) || !strings.Contains(body, `href="/hosts/noip"`) {
 		t.Error("hosts subnet filter")
@@ -192,4 +206,11 @@ func TestParseSubnetAndNetworks(t *testing.T) {
 	if got != "10.0.9.0/24 10.1.0.0/24 2001:db8:1:2::/64" {
 		t.Errorf("networks %s", got)
 	}
+}
+
+func sep(p string) string {
+	if strings.Contains(p, "?") {
+		return "&"
+	}
+	return "?"
 }

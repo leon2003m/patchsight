@@ -171,6 +171,14 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 	return nil
 }
 
+// ItemSource is the read side of the Zabbix client that the collector and the asset version reader
+// need (*Client implements it). Tests give them a fake.
+type ItemSource interface {
+	Hosts(ctx context.Context) ([]Host, error)
+	Items(ctx context.Context, hostIDs, keys []string) ([]Item, error)
+	LatestValue(ctx context.Context, it Item) (string, time.Time, bool, error)
+}
+
 // Hosts returns all hosts visible to the token, with their host-group names.
 func (c *Client) Hosts(ctx context.Context) ([]Host, error) {
 	var raw []struct {

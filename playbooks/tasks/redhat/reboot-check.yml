@@ -1,0 +1,20 @@
+---
+# "dnf needs-restarting -r" exits 1 when a reboot is needed and 0 when it is not.
+# It comes from dnf-plugins-core (dnf 4) or dnf5-plugins (dnf 5).
+- name: Make sure the needs-restarting command exists
+  ansible.builtin.dnf:
+    name: >-
+      {{ 'dnf5-plugins' if (ansible_facts['distribution'] == 'Fedora' and ansible_facts['distribution_major_version'] | int >= 41)
+         else 'dnf-plugins-core' }}
+    state: present
+
+- name: Ask dnf whether a reboot is needed
+  ansible.builtin.command:
+    argv: [dnf, needs-restarting, -r]
+  register: pw_nr
+  changed_when: false
+  failed_when: pw_nr.rc not in [0, 1]
+
+- name: Remember the result
+  ansible.builtin.set_fact:
+    pw_reboot_needed: "{{ pw_nr.rc == 1 }}"

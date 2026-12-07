@@ -95,14 +95,17 @@ func (h *hostStream) fetchKeyed(ctx context.Context, sortKey string, desc bool, 
 	d := dirSQL(desc)
 	q := `SELECT g.rowid,g.first_seen,g.tier_rank,g.sevrank,g.remote_unauth,g.impact_rank,g.host,g.pkg,g.vuln_id,g.installed,g.ecosystem,` + kn + `,` + ks + ` FROM finding_groups g` + h.where +
 		` ORDER BY ` + kn + d + `,` + ks + d + `,g.tier_rank,g.sevrank,g.remote_unauth DESC,g.impact_rank,g.host,g.pkg,g.vuln_id,g.installed,g.ecosystem LIMIT ` + itoa(k) // #nosec G202 -- fixed expressions
-	return queryAll(ctx, h.s.q(), q, func(r *sql.Rows, p *pageRow) error {
-		var rem int
-		if err := r.Scan(&p.id, &p.seen, &p.tier, &p.sev, &rem, &p.imp, &p.host, &p.pkg, &p.vuln, &p.installed, &p.eco, &p.kn, &p.ks); err != nil {
-			return err
-		}
-		p.remote = rem == 1
-		return nil
-	}, h.args...)
+	return queryAll(ctx, h.s.q(), q, scanKeyedPageRow, h.args...)
+}
+
+// scanKeyedPageRow scans a stream row with its two sort key columns (kn, ks) after the page columns.
+func scanKeyedPageRow(r *sql.Rows, p *pageRow) error {
+	var rem int
+	if err := r.Scan(&p.id, &p.seen, &p.tier, &p.sev, &rem, &p.imp, &p.host, &p.pkg, &p.vuln, &p.installed, &p.eco, &p.kn, &p.ks); err != nil {
+		return err
+	}
+	p.remote = rem == 1
+	return nil
 }
 
 // fetchKeyed reads the first k stream rows of the container side in key order
@@ -126,15 +129,7 @@ func (cs *contSide) fetchKeyed(ctx context.Context, sortKey string, desc bool, k
 CROSS JOIN image_scans s ON s.digest=i.digest AND s.ok=1 CROSS JOIN containers c ON c.image_digest=i.digest AND c.scan_ref<>''
 WHERE (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND ` + hostScopeSQL("c.host", "?9") + cs.rowSQL() +
 		` ORDER BY ` + kn + d + `,` + ks + d + `,i.tier_rank,i.sevrank,i.remote_unauth DESC,i.impact_rank,c.host,i.pkg,i.vuln_id,c.name,i.installed LIMIT ` + itoa(k+len(cs.ex)) // #nosec G202 -- fixed expressions
-	rs, err := queryAll(ctx, cs.s.q(), q, func(r *sql.Rows, p *pageRow) error {
-		var rem int
-		p.src = 1
-		if err := r.Scan(&p.host, &p.cont, &p.ifid, &p.pkg, &p.vuln, &p.installed, &p.tier, &p.sev, &rem, &p.imp, &p.kn, &p.ks); err != nil {
-			return err
-		}
-		p.remote = rem == 1
-		return nil
-	}, cs.rowArgs(args)...)
+	rs, err := queryAll(ctx, cs.s.q(), q, scanContRowKeyed, cs.rowArgs(args)...)
 	if err != nil {
 		return nil, err
 	}
@@ -319,17 +314,32 @@ func (s *Store) pickKeyed(ctx context.Context, f CombinedFilter, offset, limit i
 	if !ok {
 		classes = nil
 	}
-	rows, err := hs.fetchKeyed(ctx, f.Sort, f.Desc, k, classes)
-	if err != nil {
-		return nil, err
-	}
-	if cs != nil {
-		cr, err := cs.fetchKeyed(ctx, f.Sort, f.Desc, k, classes)
+	var rows, cr []pageRow
+	if cs != nil && s.canFan(2) {
+		// the two sides read different tables: one goroutine each (a transaction has one connection)
+		var par goAll
+		par.Go(func() (err error) {
+			cr, err = cs.fetchKeyed(ctx, f.Sort, f.Desc, k, classes)
+			return err
+		})
+		rows, err = hs.fetchKeyed(ctx, f.Sort, f.Desc, k, classes)
+		if werr := par.Wait(); err == nil {
+			err = werr
+		}
 		if err != nil {
 			return nil, err
 		}
-		rows = append(rows, cr...)
+	} else {
+		if rows, err = hs.fetchKeyed(ctx, f.Sort, f.Desc, k, classes); err != nil {
+			return nil, err
+		}
+		if cs != nil {
+			if cr, err = cs.fetchKeyed(ctx, f.Sort, f.Desc, k, classes); err != nil {
+				return nil, err
+			}
+		}
 	}
+	rows = append(rows, cr...)
 	xs := slices.Clone(x)
 	if err := s.keysOfRows(ctx, f.Sort, xs); err != nil {
 		return nil, err

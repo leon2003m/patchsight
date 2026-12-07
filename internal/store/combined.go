@@ -35,6 +35,9 @@ type CombinedFilter struct {
 	Park       bool
 	parkCutoff string    // set per call: first_seen before it (and no fix) is parked; "" = off
 	cache      *rowCache // set per CVE page request: the rows a search text matches, read once
+	// early is called once by listCombinedPage with the filter it uses and the exception rows, when they are
+	// complete and before the page rows are picked (listVulns starts the CVE side of the page there)
+	early func(CombinedFilter, []excRow)
 	// FindingFilter.Kernel applies to host groups; container rows are never kernel_inactive.
 }
 
@@ -136,7 +139,7 @@ type CombinedList struct {
 func (f *CombinedFilter) setPark(s *Store) {
 	f.parkCutoff = ""
 	if f.Park {
-		f.parkCutoff = s.parkCutoff()
+		f.parkCutoff = s.parkCutoffKept()
 	}
 }
 

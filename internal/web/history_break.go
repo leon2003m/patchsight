@@ -189,16 +189,6 @@ func (c *fleetChart) sevXTicks(days []store.HistSevDay, x func(int64) float64) {
 	c.XCaption = yearCaption(days[0].Day, days[n-1].Day)
 }
 
-// buildSevChart draws one line per severity: the findings of that severity that
-// were open at the same time (not stacked; the y axis ends at the largest count
-// of one severity). Days must be ascending. Snapshots more than a week apart are
-// not joined; a lone snapshot between gaps is a marker. Every snapshot day is a
-// link (href may be nil): the hit areas are invisible columns over the plot, and
-// the data table below the chart holds the same links for keyboard and touch use.
-func buildSevChart(days []store.HistSevDay, what string, href func(day string) template.URL) (fleetChart, []sevLegend) {
-	return buildSevChartIn(newFleetChart(), -1, histSevNames, days, what, href)
-}
-
 // buildSevChartIn is buildSevChart on the given canvas. With only >= 0 it draws
 // that severity alone (a small multiple: its own y axis from 0, drawn even when
 // every value is 0), without the year caption under the axis.
@@ -330,7 +320,7 @@ func histSevSpec(path string) listSpec {
 		_ = k
 	}
 	cols = append(cols, listCol{Key: "total", Label: "Open together", Num: true, DescFirst: true})
-	return listSpec{Path: path, DefSort: "day", DefDesc: true, DefPer: 50, Cols: cols}
+	return listSpec{Path: path, DefSort: "day", DefDesc: true, DefPer: 25, Cols: cols}
 }
 
 // sevRows turns the series into table rows sorted and paged like the request says.
@@ -350,6 +340,20 @@ func sevRows(days []store.HistSevDay, p listParams, host string) []histSevRow {
 	return rows
 }
 
+// newHistSevBlock starts a block for a day series: the number of days, whether there are enough to
+// draw, the last total and day, the range and the day the change is measured against.
+func newHistSevBlock[D interface{ Total() int }](days []D, dayOf func(D) int64) *histSevBlock {
+	b := &histSevBlock{NDays: len(days), Draw: len(days) >= histMinPoints}
+	if n := len(days); n > 0 {
+		b.Last, b.LastDay = days[n-1].Total(), histDayStr(dayOf(days[n-1]))
+		b.Range = histDayStr(dayOf(days[0])) + " to " + histDayStr(dayOf(days[n-1]))
+		if n > 1 {
+			b.Prev = histDayStr(dayOf(days[n-2]))
+		}
+	}
+	return b
+}
+
 // sevBlock reads the series and builds the chart. host is "" for the whole scope.
 func (s *Server) sevBlock(ctx context.Context, sc store.Scope, host string, from, to int64) (*histSevBlock, []store.HistSevDay, error) {
 	days, err := s.store.HistorySevSeries(ctx, sc, host, from, to)
@@ -360,17 +364,8 @@ func (s *Server) sevBlock(ctx context.Context, sc store.Scope, host string, from
 	if host != "" {
 		what = "host " + host
 	}
-	b := &histSevBlock{}
-	b.NDays = len(days)
-	b.Draw = len(days) >= histMinPoints
+	b := newHistSevBlock(days, func(d store.HistSevDay) int64 { return d.Day })
 	href := func(day string) template.URL { return histDayLink(day, host) }
-	if n := len(days); n > 0 {
-		b.Last, b.LastDay = days[n-1].Total(), histDayStr(days[n-1].Day)
-		b.Range = histDayStr(days[0].Day) + " to " + histDayStr(days[n-1].Day)
-		if n > 1 {
-			b.Prev = histDayStr(days[n-2].Day)
-		}
-	}
 	for k := range histSevNames {
 		p := histPanel{Name: histSevNames[k], Line: histSevLine[k], Mark: histSevMark[k], MarkD: sevMarker(k, 14, 5), Empty: len(days) == 0}
 		if n := len(days); n > 0 {
@@ -455,7 +450,7 @@ type histLifeRow struct {
 }
 
 var histDayCVESpec = listSpec{
-	Path: "/history/day", DefSort: "hosts", DefDesc: true, DefPer: 50,
+	Path: "/history/day", DefSort: "hosts", DefDesc: true, DefPer: 25,
 	Cols: []listCol{
 		{Key: "cve", Label: "CVE"},
 		{Key: "severity", Label: "Severity"},
@@ -477,7 +472,7 @@ func histLifeSpec(path, defSort string, defDesc bool, withHost bool) listSpec {
 		listCol{Key: "opened", Label: "Opened", DescFirst: true},
 		listCol{Key: "closed", Label: "Closed", DescFirst: true},
 		listCol{Key: "duration", Label: "Open for", DescFirst: true})
-	return listSpec{Path: path, DefSort: defSort, DefDesc: defDesc, DefPer: 50, Cols: cols}
+	return listSpec{Path: path, DefSort: defSort, DefDesc: defDesc, DefPer: 25, Cols: cols}
 }
 
 func histSevName(rank int) string { return histSevNames[min(max(rank, 0), 4)] }
@@ -534,6 +529,11 @@ func (s *Server) histDayDetail(r *http.Request, sess Session, p *histDayPage, at
 		return false, nil
 	}
 	lp := parseList(subQuery(q, "c_"), histDayCVESpec)
+	// the list of a scope is kept per day (built here once, the read below uses it); a failure only
+	// means the read computes the list from the lives
+	if err := s.store.EnsureHistOpen(ctx, sc, at.Unix()); err != nil {
+		s.log.Warn("history open list cache", "err", err)
+	}
 	cs, n, err := s.store.HistoryOpenCVEsOnDay(ctx, sc, at.Unix(), lp.Sort, lp.Desc, lp.Per, lp.Offset())
 	if err != nil {
 		return false, err

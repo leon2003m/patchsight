@@ -10,15 +10,11 @@ package web
 
 import (
 	"context"
-	"slices"
 	"strconv"
 	"strings"
 
 	"patchsight/internal/store"
 )
-
-// maxAIHostRows is how many hints the host page shows.
-const maxAIHostRows = 20
 
 // suggestedJustification is preselected in the confirm form: the CVE is only
 // exploitable under a configuration the host does not have. The admin can change it.
@@ -58,44 +54,6 @@ func (s *Server) assessAIHint(ctx context.Context, d *pageData, sc store.Scope, 
 	if sg := m[vuln]; sg != nil {
 		v := aiViewOf(d, host, sg)
 		d.AI = &v
-	}
-}
-
-// hostAIHints sets the host page's list: worst severity first, then probable
-// ones before questions, then CVE id; the cap applies after the sort. Findings with a current human assessment are left out (their
-// assessment is shown instead).
-func (s *Server) hostAIHints(ctx context.Context, d *pageData, sc store.Scope, host string) {
-	if !s.aiSuggest {
-		return
-	}
-	m, err := s.store.SuggestionsScoped(ctx, sc, host)
-	if err != nil {
-		s.log.Warn("AI hints", "err", err)
-		return
-	}
-	var all []*store.Suggestion
-	for _, sg := range m {
-		if !sg.Context {
-			all = append(all, sg)
-		}
-	}
-	slices.SortFunc(all, func(a, b *store.Suggestion) int {
-		if ra, rb := store.SeverityRank(a.Severity), store.SeverityRank(b.Severity); ra != rb {
-			return ra - rb
-		}
-		if a.Probable != b.Probable {
-			if a.Probable {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.VulnID, b.VulnID)
-	})
-	if len(all) > maxAIHostRows {
-		d.AIMore, all = len(all)-maxAIHostRows, all[:maxAIHostRows]
-	}
-	for _, sg := range all {
-		d.AIList = append(d.AIList, aiViewOf(d, host, sg))
 	}
 }
 

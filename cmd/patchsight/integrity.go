@@ -62,6 +62,16 @@ func (j *integrityJob) tick(ctx context.Context) {
 	}
 }
 
+// startup runs both families once after the start and records the day and the week, so the
+// first tick does not run them again.
+func (j *integrityJob) startup(ctx context.Context) {
+	now := j.now().UTC()
+	j.lastDay = now.Unix()/86400 + 1
+	j.lastWk = utcWeek(now) + 1
+	j.run(ctx, store.CheckRollups)
+	j.run(ctx, store.CheckAggregates)
+}
+
 // run checks one family and records the result.
 func (j *integrityJob) run(ctx context.Context, family string) {
 	t := time.Now()
@@ -100,8 +110,7 @@ func startIntegrityJobs(ctx context.Context, w, r *store.Store, dbPath string, l
 			return
 		case <-time.After(integrityStartDelay):
 		}
-		j.run(ctx, store.CheckRollups)
-		j.run(ctx, store.CheckAggregates)
+		j.startup(ctx)
 		t := time.NewTicker(integrityInterval)
 		defer t.Stop()
 		for {
@@ -124,8 +133,7 @@ func startIntegrityJobs(ctx context.Context, w, r *store.Store, dbPath string, l
 func runVerify(configPath, dbPath, tmpDir string, out, errw io.Writer) int {
 	opts := store.HistoryOptions{Enabled: true} // the default windows
 	if dbPath == "" {
-		log := slog.New(slog.NewTextHandler(errw, nil))
-		cfg, err := loadConfig(configPath, log)
+		cfg, err := loadConfig(configPath)
 		if err != nil {
 			fmt.Fprintln(errw, "verify:", err)
 			return 2

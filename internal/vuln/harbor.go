@@ -48,6 +48,31 @@ const (
 
 var errHarborNotFound = errors.New("harbor has no report for this digest (not scanned yet?)")
 
+// errHarborStale: the report is older than harborMaxAge AND lists no finding.
+// Such a report is no evidence at all: the image is "not in the registry"
+// (missing, never clean). A stale report that lists findings is used, but
+// marked (Report.StaleAt, store.LimitHarborStale).
+var errHarborStale = errors.New("harbor report: stale and empty")
+
+// ErrHarborScanFailed: Harbor's own scanner ended with a failure status
+// (e.g. "Error") on the artifact. An external, known state, not a PatchSight
+// fault: the image stays not scanned, and a rescan is requested.
+var ErrHarborScanFailed = errors.New("harbor scan failed")
+
+// harborScanError carries the failed artifact and the rescan result.
+type harborScanError struct {
+	Digest, Status, Rescan string
+}
+
+func (e *harborScanError) Error() string {
+	return fmt.Sprintf("Harbor's own scan of %s failed (status %s): not scanned", e.Digest, e.Status)
+}
+
+func (e *harborScanError) Is(target error) bool { return target == ErrHarborScanFailed }
+
+// errNotIndex: the digest is a plain image manifest, not an index.
+var errNotIndex = errors.New("the digest is not a multi-arch index")
+
 // ErrHarborArtifactGone: Harbor answers 404 for the artifact itself, so the
 // digest is not in the registry (any more). Harbor can never scan it. It wraps
 // errHarborNotFound, so the multi-arch index fallback still runs first. A 404
@@ -202,19 +227,94 @@ func (h *Harbor) HarborReport(ctx context.Context, ref string) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	rep, err := h.report(ctx, hr)
+	var se *harborScanError
+	if errors.As(err, &se) {
+		se.Rescan = h.rescan(ctx, hr, se.Digest)
+		return rep, err
+	}
+	if err != nil || rep.StaleAt.IsZero() {
+		return rep, err
+	}
+	// A stale report is still used (a false alarm beats a missed
+	// vulnerability), but marked, and Harbor is asked to scan again.
+	age := fmt.Sprintf("stale Harbor report of %s from %s", rep.HarborDigest, rep.StaleAt.UTC().Format("2006-01-02"))
+	if rep.Note != "" {
+		age = rep.Note + "; " + age
+	}
+	rep.Note = age
+	rep.Rescan = h.rescan(ctx, hr, rep.HarborDigest)
+	return rep, nil
+}
+
+// rescan asks Harbor to scan the artifact again. It never fails the scan: the
+// result is a short text for the log.
+func (h *Harbor) rescan(ctx context.Context, hr harborRef, digest string) string {
+	u := hr.apiURL("/artifacts/" + digest + "/scan")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), nil)
+	if err != nil {
+		return "rescan not requested: " + cleanErr(err)
+	}
+	req.Header.Set("User-Agent", "patchsight")
+	if user, pass, ok := h.Auth.credentialsFor(u.Host); ok {
+		req.SetBasicAuth(user, pass)
+	}
+	resp, err := h.client().Do(req)
+	if err != nil {
+		return "rescan not requested: " + cleanErr(err)
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		return "rescan requested"
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return "rescan not allowed for this account"
+	}
+	return fmt.Sprintf("rescan not requested (HTTP %d)", resp.StatusCode)
+}
+
+// report finds the report: of the digest itself, of its platform child (when
+// the digest is an index) or of the index that lists it (when it is a child).
+func (h *Harbor) report(ctx context.Context, hr harborRef) (Report, error) {
 	rep, err := h.reportFor(ctx, hr, hr.digest)
 	if !errors.Is(err, errHarborNotFound) {
 		return rep, err
 	}
+	// The scanned digest may be a multi-arch index: read its platform child.
+	note := ""
 	child, cerr := h.resolveChild(ctx, hr)
-	if cerr != nil {
-		if !errors.Is(cerr, errIndexAbsent) && !errors.Is(cerr, errHarborNotFound) {
-			// Not proven gone (e.g. a network error): keep the generic error.
-			err = errHarborNotFound
-		}
-		return Report{}, fmt.Errorf("%w; resolving the multi-arch index failed: %v", err, cerr)
+	if cerr == nil {
+		return h.reportFor(ctx, hr, child)
 	}
-	return h.reportFor(ctx, hr, child)
+	if !errors.Is(cerr, errIndexAbsent) && !errors.Is(cerr, errHarborNotFound) && !errors.Is(cerr, errNotIndex) {
+		// Not proven gone (e.g. a network error): keep the generic error.
+		return Report{}, fmt.Errorf("%w; resolving the multi-arch index failed: %v", errHarborNotFound, cerr)
+	}
+	note = "; resolving the multi-arch index failed: " + cerr.Error()
+	// The scanned digest may be the platform child of an index that Harbor
+	// stores and scans instead: use the report of that index, but only when
+	// the index has no other platform (its report would mix in other platforms).
+	index, platforms, perr := h.parentIndex(ctx, hr)
+	switch {
+	case perr == nil && platforms == 1:
+		return h.reportFor(ctx, hr, index)
+	case perr == nil:
+		// Harbor reports the platforms of an index together. A false alarm
+		// beats a missed vulnerability, so the report is used, but marked.
+		irep, ierr := h.reportFor(ctx, hr, index)
+		if ierr != nil {
+			if errors.Is(ierr, errHarborNotFound) {
+				return Report{}, fmt.Errorf("%w%s; the multi-arch index %s has no usable report: %v", err, note, index, ierr)
+			}
+			return Report{}, ierr
+		}
+		irep.Note = fmt.Sprintf("report of the multi-arch index %s: can include findings of other platforms", index)
+		return irep, nil
+	case errors.Is(perr, errIndexAbsent) || errors.Is(perr, errHarborNotFound):
+		return Report{}, fmt.Errorf("%w%s; no index with this child in Harbor", err, note)
+	}
+	// Not proven: keep the generic (failure) error, not the missing state.
+	return Report{}, fmt.Errorf("%w; looking for the index failed: %v", errHarborNotFound, perr)
 }
 
 // reportFor reads the artifact `digest` (scan status) and its vulnerability report.
@@ -241,6 +341,10 @@ func (h *Harbor) reportFor(ctx context.Context, hr harborRef, digest string) (Re
 			status = o.ScanStatus
 		}
 	}
+	switch status {
+	case "Error", "Failed", "Stopped":
+		return Report{}, &harborScanError{Digest: digest, Status: cleanTitle(status)}
+	}
 	if status != "Success" {
 		return Report{}, fmt.Errorf("harbor scan of this digest is not finished (status %q)", cleanTitle(status))
 	}
@@ -253,6 +357,7 @@ func (h *Harbor) reportFor(ctx context.Context, hr harborRef, digest string) (Re
 	if err != nil {
 		return Report{}, err
 	}
+	rep.HarborDigest = digest
 	return rep, nil
 }
 
@@ -287,7 +392,7 @@ func (h *Harbor) resolveChild(ctx context.Context, hr harborRef) (string, error)
 	merr := h.manifest(ctx, hr.manifestURL(hr.digest), func(r io.Reader) error { return json.NewDecoder(r).Decode(&ic) })
 	if merr == nil {
 		if len(ic.Manifests) == 0 {
-			return "", errors.New("the digest is not a multi-arch index")
+			return "", errNotIndex
 		}
 		for _, m := range ic.Manifests {
 			if m.Platform.OS == osName && m.Platform.Architecture == arch && images.ValidDigest(m.Digest) {
@@ -303,40 +408,98 @@ func (h *Harbor) resolveChild(ctx context.Context, hr harborRef) (string, error)
 	return child, nil
 }
 
-// childFromList looks the index up in the artifact list of the repository.
-func (h *Harbor) childFromList(ctx context.Context, hr harborRef, osName, arch string) (string, error) {
-	type artifact struct {
-		Digest     string `json:"digest"`
-		References []struct {
-			ChildDigest string `json:"child_digest"`
-			Platform    struct {
-				OS           string `json:"os"`
-				Architecture string `json:"architecture"`
-			} `json:"platform"`
-		} `json:"references"`
-	}
+// harborArtifact is the part of a Harbor artifact list entry that is read: an
+// index artifact lists its platform children as references.
+type harborArtifact struct {
+	Digest     string `json:"digest"`
+	References []struct {
+		ChildDigest string `json:"child_digest"`
+		Platform    struct {
+			OS           string `json:"os"`
+			Architecture string `json:"architecture"`
+		} `json:"platform"`
+	} `json:"references"`
+}
+
+// listArtifacts walks the artifact list of the repository (bounded) and calls
+// visit for every entry until visit returns true. It returns whether that
+// happened.
+func (h *Harbor) listArtifacts(ctx context.Context, hr harborRef, visit func(harborArtifact) bool) (bool, error) {
 	const pageSize, maxPages = 100, 10
 	for page := 1; page <= maxPages; page++ {
 		u := hr.apiURL("/artifacts")
 		u.RawQuery = fmt.Sprintf("page=%d&page_size=%d", page, pageSize)
-		var list []artifact
+		var list []harborArtifact
 		if err := h.get(ctx, u, maxHarborSmall*8, func(r io.Reader) error { return json.NewDecoder(r).Decode(&list) }); err != nil {
-			return "", err
+			return false, err
 		}
 		for _, a := range list {
-			if a.Digest != hr.digest {
-				continue
+			if visit(a) {
+				return true, nil
 			}
-			for _, c := range a.References {
-				if c.Platform.OS == osName && c.Platform.Architecture == arch && images.ValidDigest(c.ChildDigest) {
-					return c.ChildDigest, nil
-				}
-			}
-			return "", fmt.Errorf("the index lists no %s/%s child", osName, arch)
 		}
 		if len(list) < pageSize {
 			break
 		}
+	}
+	return false, nil
+}
+
+// parentIndex finds the index artifact that lists hr.digest as a platform
+// child. It returns the index digest and the number of platform children the
+// index has (build attestations, platform unknown/unknown, do not count).
+func (h *Harbor) parentIndex(ctx context.Context, hr harborRef) (string, int, error) {
+	var index string
+	var platforms int
+	found, err := h.listArtifacts(ctx, hr, func(a harborArtifact) bool {
+		listed, n := false, 0
+		for _, c := range a.References {
+			if c.Platform.OS == "unknown" && c.Platform.Architecture == "unknown" {
+				continue
+			}
+			n++
+			if c.ChildDigest == hr.digest {
+				listed = true
+			}
+		}
+		if listed {
+			index, platforms = a.Digest, n
+		}
+		return listed
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	if !found || !images.ValidDigest(index) {
+		return "", 0, errIndexAbsent
+	}
+	return index, platforms, nil
+}
+
+// childFromList looks the index up in the artifact list of the repository.
+func (h *Harbor) childFromList(ctx context.Context, hr harborRef, osName, arch string) (string, error) {
+	var child string
+	var perr error
+	found, err := h.listArtifacts(ctx, hr, func(a harborArtifact) bool {
+		if a.Digest != hr.digest {
+			return false
+		}
+		for _, c := range a.References {
+			if c.Platform.OS == osName && c.Platform.Architecture == arch && images.ValidDigest(c.ChildDigest) {
+				child = c.ChildDigest
+				return true
+			}
+		}
+		perr = fmt.Errorf("the index lists no %s/%s child", osName, arch)
+		return true
+	})
+	switch {
+	case err != nil:
+		return "", err
+	case perr != nil:
+		return "", perr
+	case found:
+		return child, nil
 	}
 	return "", errIndexAbsent
 }
@@ -487,6 +650,9 @@ func parseHarborReport(r io.Reader, digest string, now time.Time) (Report, error
 	if !found {
 		return Report{}, errors.New("harbor report: no vulnerability report in the response")
 	}
+	if len(rep.Findings) == 0 && !rep.StaleAt.IsZero() {
+		return Report{}, fmt.Errorf("%w (generated %s): not treated as clean", errHarborStale, rep.StaleAt.UTC().Format(time.RFC3339))
+	}
 	if len(rep.Findings) == 0 {
 		return Report{}, errors.New("harbor report: lists no usable finding (empty or still running); not treated as clean")
 	}
@@ -527,8 +693,13 @@ func parseHarborBody(dec *json.Decoder, rep *Report, digest string, now time.Tim
 			if generated.IsZero() {
 				return errors.New("harbor report: no valid generated_at before the findings: refused")
 			}
-			if now.Sub(generated) > harborMaxAge || generated.Sub(now) > harborMaxFuture {
-				return fmt.Errorf("harbor report: stale (generated %s)", generated.UTC().Format(time.RFC3339))
+			if generated.Sub(now) > harborMaxFuture {
+				return errors.New("harbor report: generated_at is in the future: refused")
+			}
+			// An old report is read anyway: its findings are real known CVEs.
+			// The caller marks the image as not fully covered (StaleAt).
+			if now.Sub(generated) > harborMaxAge {
+				rep.StaleAt = generated
 			}
 			if err := parseHarborVulns(dec, rep); err != nil {
 				return wrap(err)
@@ -615,6 +786,9 @@ func harborLimits(rep Report) []string {
 	}
 	if rep.Capped {
 		limits = append(limits, store.LimitFindingsCapped)
+	}
+	if !rep.StaleAt.IsZero() {
+		limits = append(limits, store.LimitHarborStalePrefix+rep.StaleAt.UTC().Format("2006-01-02"))
 	}
 	return limits
 }

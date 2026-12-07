@@ -1,0 +1,107 @@
+---
+# patchsight: fixes=reboot; description=Reboot one host only when it needs it, wait for it and check the boot id changed
+# Reboot exactly ONE host, but only if it needs it (fix kind: reboot).
+# Extra vars:
+#   target_hosts      - must be a single inventory hostname.
+#   force_reboot      - optional, default false. true reboots even when no reboot is needed.
+#   reboot_timeout    - optional, default 600. Seconds to wait for the host to come back (60 to 3600).
+#   test_skip_reboot  - TEST ONLY, default false. true detects and reports but never reboots
+#                       (the integration test runs in containers, which cannot reboot).
+# Detection: Debian family /var/run/reboot-required; RedHat family "dnf needs-restarting -r";
+# SUSE "zypper needs-rebooting"; Alpine: newest installed kernel in /lib/modules vs the running kernel.
+# After the reboot the play checks that the boot id changed.
+
+- name: Validate inputs (local, runs before any host is contacted)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Target_hosts must be one plain hostname from the inventory
+      ansible.builtin.assert:
+        that:
+          - target_hosts is defined
+          - target_hosts is string
+          - target_hosts is match('^[a-z0-9][a-z0-9-]{0,62}$')
+          - target_hosts in groups['all']
+          - target_hosts != 'localhost'
+        fail_msg: "refusing: target_hosts is not a single host from the inventory"
+        quiet: true
+
+    - name: The reboot options must have the right type and range
+      ansible.builtin.assert:
+        that:
+          - (force_reboot | default(false) | string | lower) in ['true', 'false']
+          - (test_skip_reboot | default(false) | string | lower) in ['true', 'false']
+          - (reboot_timeout | default(600) | string) is match('^[0-9]{2,4}$')
+          - reboot_timeout | default(600) | int >= 60
+          - reboot_timeout | default(600) | int <= 3600
+        fail_msg: "refusing: force_reboot and test_skip_reboot must be true or false, reboot_timeout must be 60 to 3600"
+        quiet: true
+
+- name: Reboot if needed
+  hosts: "{{ target_hosts }}"
+  become: true
+  gather_facts: false
+  serial: 1
+  tasks:
+    - name: Double check the play really targets only the requested host
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == target_hosts
+          - ansible_play_hosts_all | length == 1
+        quiet: true
+
+    - name: The reboot options must have the right type and range (host play)
+      ansible.builtin.assert:
+        that:
+          - (force_reboot | default(false) | string | lower) in ['true', 'false']
+          - (test_skip_reboot | default(false) | string | lower) in ['true', 'false']
+          - (reboot_timeout | default(600) | string) is match('^[0-9]{2,4}$')
+          - reboot_timeout | default(600) | int >= 60
+          - reboot_timeout | default(600) | int <= 3600
+        fail_msg: "refusing: force_reboot and test_skip_reboot must be true or false, reboot_timeout must be 60 to 3600"
+        quiet: true
+
+    - name: Gather facts
+      ansible.builtin.setup:
+        gather_subset: [min]
+
+    - name: Check the distribution is supported
+      ansible.builtin.include_tasks: tasks/support.yml
+
+    - name: Detect whether the host needs a reboot
+      ansible.builtin.include_tasks: "tasks/{{ pw_family }}/reboot-check.yml"
+
+    - name: Report the detection
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: reboot_needed={{ pw_reboot_needed }} force_reboot={{ (force_reboot | default(false)) | bool }}"
+
+    - name: Reboot, wait for the host and check the boot id changed
+      when: (pw_reboot_needed or (force_reboot | default(false)) | bool) and not (test_skip_reboot | default(false)) | bool
+      block:
+        - name: Read the boot id before the reboot
+          ansible.builtin.slurp:
+            src: /proc/sys/kernel/random/boot_id
+          register: pw_boot_before
+
+        - name: Reboot and wait for the host to come back
+          ansible.builtin.reboot:
+            reboot_timeout: "{{ reboot_timeout | default(600) | int }}"
+            msg: "Reboot started by PatchSight playbook reboot.yml"
+
+        - name: Read the boot id after the reboot
+          ansible.builtin.slurp:
+            src: /proc/sys/kernel/random/boot_id
+          register: pw_boot_after
+
+        - name: The boot id must have changed
+          ansible.builtin.assert:
+            that:
+              - pw_boot_before.content != pw_boot_after.content
+            fail_msg: "the host answered but its boot id did not change: it did not reboot"
+            quiet: true
+
+    - name: Report a skipped reboot (test only)
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: reboot skipped by test_skip_reboot"
+      when: (test_skip_reboot | default(false)) | bool

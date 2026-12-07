@@ -1,10 +1,5 @@
 package store
 
-import (
-	"math"
-	"strings"
-)
-
 // CVEGroup is one row of the /vulns CVE view: one vulnerability id with every
 // finding (host x package) it has in the filtered result.
 type CVEGroup struct {
@@ -99,34 +94,4 @@ type CVEGroupList struct {
 // floor (the one the maintainer-VEX and third-party lowering already use).
 func ActNowCVE(tier string, kev bool, epss, floor float64) bool {
 	return tier == TierNow || kev || (epss > 0 && epss >= floor)
-}
-
-// compareCVEGroup orders the CVE view by the ranking: act-now first, then KEV,
-// the worst tier, EPSS (two decimals), severity, host count, id.
-func compareCVEGroup(a, b CVEGroup) int {
-	if a.ActNow != b.ActNow {
-		if a.ActNow {
-			return -1
-		}
-		return 1
-	}
-	if a.KEV != b.KEV {
-		if a.KEV {
-			return -1
-		}
-		return 1
-	}
-	if c := TierRank(a.Worst) - TierRank(b.Worst); c != 0 {
-		return c
-	}
-	if c := int(math.Round(b.EPSS*100)) - int(math.Round(a.EPSS*100)); c != 0 {
-		return c
-	}
-	if c := rankOf(severityRank, a.WorstSeverity) - rankOf(severityRank, b.WorstSeverity); c != 0 {
-		return c
-	}
-	if c := b.Hosts - a.Hosts; c != 0 {
-		return c
-	}
-	return strings.Compare(a.VulnID, b.VulnID)
 }

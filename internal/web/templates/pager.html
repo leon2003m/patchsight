@@ -3,6 +3,8 @@
 
 {{define "sortbar"}}<div class="kindbar"><span>Sort by</span><span class="seg" role="group" aria-label="Sort">{{range .Heads}}{{if .URL}}<a href="{{.URL}}"{{if .Aria}} class="on" aria-current="true"{{end}}>{{.Label}}{{if .Arrow}} <span class="arrow" aria-hidden="true">{{.Arrow}}</span>{{end}}</a>{{end}}{{end}}</span></div>{{end}}
 
+{{define "sortmore"}}{{if .HasBarOnly}}<div class="kindbar"><span>Also sort by</span><span class="seg" role="group" aria-label="More sort keys">{{range .Heads}}{{if and .BarOnly .URL}}<a href="{{.URL}}"{{if .Aria}} class="on" aria-current="true"{{end}}>{{.Label}}{{if .Arrow}} <span class="arrow" aria-hidden="true">{{.Arrow}}</span>{{end}}</a>{{end}}{{end}}</span></div>{{end}}{{end}}
+
 {{define "pagesize"}}<form method="get" action="{{.Path}}{{if .Anchor}}#{{.Anchor}}{{end}}" class="pagesize">{{range .Hidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<label>Items per page <select name="{{if .PerName}}{{.PerName}}{{else}}per{{end}}" data-autosubmit>{{range .PerOpts}}<option value="{{.N}}"{{if .Sel}} selected{{end}}>{{.N}}</option>{{end}}</select></label> <button type="submit">Apply</button></form>{{end}}
 
 {{define "pager"}}{{if or .PrevURL .NextURL}}<div class="pager" role="navigation" aria-label="Pages">{{if .PrevURL}}<a href="{{.PrevURL}}" rel="prev">&lsaquo; Previous</a>{{else}}<span class="off">&lsaquo; Previous</span>{{end}}<span class="pos">{{if .First}}{{.First}}&ndash;{{.Last}} of {{.Total}} &middot; {{end}}Page {{.Page}} of {{.Pages}}</span>{{if .NextURL}}<a href="{{.NextURL}}" rel="next">Next &rsaquo;</a>{{else}}<span class="off">Next &rsaquo;</span>{{end}}</div>{{end}}{{end}}

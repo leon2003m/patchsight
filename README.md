@@ -2,7 +2,7 @@
 
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![Go 1.27](https://img.shields.io/badge/go-1.27-00ADD8)](go.mod)
-[![Release v0.1.0](https://img.shields.io/badge/release-v0.1.0-informational)](CHANGELOG.md)
+[![Release v0.2.0](https://img.shields.io/badge/release-v0.2.0-informational)](CHANGELOG.md)
 [![CI](https://img.shields.io/github/actions/workflow/status/leon2003m/patchsight/ci.yml?label=ci)](https://github.com/leon2003m/patchsight/actions/workflows/ci.yml)
 
 This page introduces PatchSight and shows how to start. It is for admins of Linux hosts who must decide which
@@ -83,6 +83,7 @@ The screenshot shows the [lab](docs/GLOSSARY.md#lab) from this repository. The l
   The UI has sortable tables and colour-blind-safe charts.
 - A theme switch (Auto, Light, Dark) in the masthead works without JavaScript. Every role can use it.
 - A colour switch (Safe, Classic) next to it (in the menu on phones) changes the severity colours. Safe is the default colour-blind-safe palette; Classic uses familiar monitoring-tool colours (red, orange, yellow, blue, green for fixed), and shapes and text labels stay the same in both.
+- A Look switch (Default, Panel) next to it (in the menu on phones) changes the layout. Panel shows a fixed dark sidebar, a slim top bar, a light grey page and white cards with soft shadows. Default is the standard look. The choice is saved in a cookie for your browser. It works with the light and dark theme and with both colour palettes. It does not change the severity colours, the shapes or the text labels.
 - An optional local AI can write summaries. It uses an OpenAI-compatible endpoint (a standard AI web address).
   The AI only adds display text. It can never approve a finding or lower its urgency by itself.
 - The audit log is a record that nobody can change without detection. Each entry holds a hash (a fingerprint) of the
@@ -166,19 +167,23 @@ This section shows a production install with Docker Compose. Traefik, oauth2-pro
 
 1. Prepare the Zabbix template and a read-only API token.
 2. Create the OIDC client.
-3. Create the secret files.
 
 Then type these commands in a terminal on the Docker host. Replace `<repository url>` with the address of the
-PatchSight git repository that you got the code from.
+PatchSight repository that you got the code from.
 
     git clone <repository url> /opt/patchsight/src && cd /opt/patchsight/src
-    git checkout v0.1.0
-    cp deploy/.env.example deploy/.env                 # edit every value
-    docker compose -f deploy/compose.yaml --env-file deploy/.env build patchsight
+    git checkout v0.2.0
+    sudo sh deploy/init.sh      # asks a few questions, makes the secrets and the config files
     docker compose -f deploy/compose.yaml --env-file deploy/.env up -d
-    docker compose -f deploy/compose.yaml --env-file deploy/.env run --rm trivy-db    # load the vulnerability DB
 
-The list of values in `deploy/.env` is in [docs/INSTALL.md](docs/INSTALL.md), section 6.
+The script `deploy/init.sh` asks for your DNS name, your Zabbix address, your OIDC issuer, the Zabbix token and the
+OIDC client secret. It prints the status password once. Put it into the Zabbix macro.
+The script is safe to run again. It never overwrites a file that exists.
+`up` pulls the release image and loads the Trivy vulnerability database on the first start.
+To build the image on the host instead, use `sh deploy/init.sh --build`. See [docs/INSTALL.md](docs/INSTALL.md), section 3.
+
+Or do all steps by hand. The manual steps are in [docs/INSTALL.md](docs/INSTALL.md), sections 3 to 7.
+The list of values in `deploy/.env` is in section 6 of that page.
 Certificates, token rotation and troubleshooting are in [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 To try PatchSight first, use the lab. The lab is a test environment in this repository. It has a real Zabbix, three
@@ -273,6 +278,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
 | [docs/KERNEL-NOISE.md](docs/KERNEL-NOISE.md) | Kernel findings, unbooted kernels, containers |
 | [docs/VENDOR-VERDICTS.md](docs/VENDOR-VERDICTS.md), [docs/MAINTAINER-VEX.md](docs/MAINTAINER-VEX.md) | Vendor verdicts and VEX |
 | [docs/PLAYBOOK-CHECK.md](docs/PLAYBOOK-CHECK.md) | Optional check of Semaphore playbooks |
+| [docs/PLAYBOOKS.md](docs/PLAYBOOKS.md) | Reviewed playbook library for all major distributions: os_update, reboot, package_remove |
 | [SECURITY.md](SECURITY.md) | Security model and reporting |
 | [CHANGELOG.md](CHANGELOG.md) | Release notes |
 

@@ -154,3 +154,29 @@ zabbix_export:
           tags:
             - tag: component
               value: patchsight
+        - uuid: 4c91e7a35d0f4b86a2e1f7d93b06c8a4
+          name: 'PatchSight: crypto inventory'
+          key: patchsight.crypto.host
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 12h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Crypto inventory of the host (SSH settings from sshd -T, TLS tested locally with the host openssl on every listening port, certificate files, openssl.cnf), written daily by pw-crypto-scan.service (root), ZABBIX-KEYS (#pw-v1 crypto). Read-only.'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: 7d3b92f40c6e4a18b5f0e2a9c41d7e63
+          name: 'PatchSight: firmware inventory'
+          key: patchsight.firmware
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 12h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Firmware inventory of the host (system BIOS/UEFI, BMC, NICs, NVMe and SATA disks, fwupd devices), written daily by pw-firmware-scan.service (root), ZABBIX-KEYS (#pw-v1 firmware). A virtual machine reports only its type. Read-only.'
+          tags:
+            - tag: component
+              value: patchsight

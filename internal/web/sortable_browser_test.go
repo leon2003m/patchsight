@@ -76,7 +76,7 @@ document.getElementById("out").textContent="RES"+"ULT "+dump("t1")+" "+dump("t2"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, browser, "--headless", "--no-sandbox", "--disable-gpu",
+	cmd := exec.CommandContext(ctx, browser, "--headless", "--no-sandbox", "--disable-gpu", "--password-store=basic",
 		"--allow-file-access-from-files", "--user-data-dir="+filepath.Join(dir, "profile"),
 		"--virtual-time-budget=3000", "--dump-dom", "file://"+filepath.Join(dir, "p.html"))
 	out, err := cmd.Output()

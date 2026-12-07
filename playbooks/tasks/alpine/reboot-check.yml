@@ -1,0 +1,16 @@
+---
+# Alpine has no needs-restarting tool. The kernel modules of every installed kernel are in
+# /lib/modules/<version>. A reboot is needed when the newest one is not the running kernel.
+- name: List the installed kernel module directories
+  ansible.builtin.find:
+    paths: /lib/modules
+    file_type: directory
+    recurse: false
+  register: pw_kernels
+
+- name: Remember the result
+  ansible.builtin.set_fact:
+    pw_reboot_needed: >-
+      {{ (pw_kernels.files | length > 0)
+         and ((pw_kernels.files | map(attribute='path') | map('basename') | community.general.version_sort | last)
+              != ansible_facts['kernel']) }}

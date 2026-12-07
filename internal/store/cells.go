@@ -198,6 +198,38 @@ type cellStats struct {
 	wt, ws   int64
 }
 
+// addCell adds one cell of c findings to the histograms and the worst tier and severity; first is
+// true for the first cell of the set.
+func (st *cellStats) addCell(k cellKey, c int64, first bool) {
+	st.n += c
+	if int(k.tier) < len(st.t) { // tier watch has no count of its own: it is in n only
+		st.t[k.tier] += c
+	}
+	if int(k.sev) < len(st.s) {
+		st.s[k.sev] += c
+	}
+	if int(k.kind) < len(st.f) {
+		st.f[k.kind] += c
+	}
+	if k.tier == 0 {
+		if int(k.sev) < len(st.sn) {
+			st.sn[k.sev] += c
+		}
+		if int(k.kind) < len(st.fn) {
+			st.fn[k.kind] += c
+		}
+	}
+	if k.rem != 0 {
+		st.rem += c
+	}
+	if first || int64(k.tier) < st.wt {
+		st.wt = int64(k.tier)
+	}
+	if first || int64(k.sev) < st.ws {
+		st.ws = int64(k.sev)
+	}
+}
+
 // stats computes the scalars of a cell set: the same numbers cve_agg has in
 // its scalar columns (counts of findings, distinct hosts, histograms by tier,
 // severity rank and fix kind, the worst tier and severity).
@@ -220,33 +252,7 @@ func (cs cellSet) stats() cellStats {
 		if hosts == nil {
 			st.hosts = int64(len(h))
 		}
-		st.n += c
-		if int(k.tier) < len(st.t) { // tier watch has no count of its own: it is in n only
-			st.t[k.tier] += c
-		}
-		if int(k.sev) < len(st.s) {
-			st.s[k.sev] += c
-		}
-		if int(k.kind) < len(st.f) {
-			st.f[k.kind] += c
-		}
-		if k.tier == 0 {
-			if int(k.sev) < len(st.sn) {
-				st.sn[k.sev] += c
-			}
-			if int(k.kind) < len(st.fn) {
-				st.fn[k.kind] += c
-			}
-		}
-		if k.rem != 0 {
-			st.rem += c
-		}
-		if first || int64(k.tier) < st.wt {
-			st.wt = int64(k.tier)
-		}
-		if first || int64(k.sev) < st.ws {
-			st.ws = int64(k.sev)
-		}
+		st.addCell(k, c, first)
 		first = false
 	}
 	if hosts != nil {

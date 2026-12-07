@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"patchsight/internal/perffix"
 	"patchsight/internal/proprank"
 	"patchsight/internal/store"
+	"patchsight/internal/testsupport/perffix"
 )
 
 // computeFixSnapshotOld is the first implementation of computeFixSnapshot (the rows
@@ -39,7 +39,7 @@ func (s *server) computeFixSnapshotOld(ctx context.Context, c Caller, q store.Fi
 	accs := s.groupFixFindings(cand, &sn.skipped)
 	hostsOf := map[string][]*fixAcc{}
 	for _, a := range accs {
-		if a.loc == LocHostPackage {
+		if a.loc != LocContainer {
 			hostsOf[a.host] = append(hostsOf[a.host], a)
 		} else {
 			sn.rows = append(sn.rows, s.containerRow(a, cand, sig))
@@ -60,7 +60,7 @@ func (s *server) computeFixSnapshotOld(ctx context.Context, c Caller, q store.Fi
 	})
 	for _, r := range sn.rows {
 		if h := cand.Hosts[r.Host]; h != nil {
-			sn.hosts[r.Host] = FixHostInfo{Name: h.Name, PackagesAt: h.PackagesAt, InventoryUpdated: h.UpdatedAt, LastScanAt: h.ScannedAt,
+			sn.hosts[r.Host] = FixHostInfo{Name: h.Name, PackagesAt: h.PackagesAt, LastReportAt: h.ReportedAt, LastScanAt: h.ScannedAt,
 				LastScanOK: h.ScanOK, RebootRequired: h.RebootRequired}
 		}
 	}

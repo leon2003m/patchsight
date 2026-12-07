@@ -56,7 +56,7 @@ func TestThemeRenderedFromCookie(t *testing.T) {
 		val  string
 		want string // "" = no data-theme attribute
 	}{
-		{"light", `data-theme="light"`}, {"dark", `data-theme="dark"`},
+		{"light", `data-theme="light"`}, {"dark", `data-theme="dark"`}, {"grey", `data-theme="grey"`},
 		{"auto", ""}, {"", ""}, {"purple", ""}, {`dark" onload="x`, ""}, {"DARK", ""},
 	} {
 		body := do(e, "GET", "/hosts", viewer, nil, &http.Cookie{Name: themeCookie, Value: tc.val}).Body.String()
@@ -69,7 +69,7 @@ func TestThemeRenderedFromCookie(t *testing.T) {
 		}
 	}
 	body := do(e, "GET", "/hosts", viewer, nil).Body.String()
-	for _, want := range []string{`href="/theme?set=light" referrerpolicy="same-origin"`, `href="/theme?set=dark" referrerpolicy="same-origin"`, `href="/theme?set=auto" referrerpolicy="same-origin"`} {
+	for _, want := range []string{`href="/theme?set=light" referrerpolicy="same-origin">White</a>`, `href="/theme?set=grey" referrerpolicy="same-origin">Grey</a>`, `href="/theme?set=dark" referrerpolicy="same-origin">Blue</a>`, `href="/theme?set=auto" referrerpolicy="same-origin"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("switch lacks %s", want)
 		}
@@ -114,5 +114,26 @@ func TestThemeRouteRegistered(t *testing.T) {
 	}
 	if w := do(e, "GET", "/theme?set=dark", nil, nil); w.Code != http.StatusUnauthorized {
 		t.Errorf("anonymous: %d", w.Code)
+	}
+}
+
+func TestThemeGreySetAndOldValues(t *testing.T) {
+	e := setup(t, false)
+	w := do(e, "GET", "/theme?set=grey", viewer, nil)
+	var got *http.Cookie
+	for _, x := range w.Result().Cookies() {
+		if x.Name == themeCookie {
+			got = x
+		}
+	}
+	if got == nil || got.Value != "grey" {
+		t.Fatalf("grey cookie: %+v", got)
+	}
+	// the old Light and Dark cookies still select White and Blue
+	for val, label := range map[string]string{"light": "White", "dark": "Blue", "grey": "Grey"} {
+		body := do(e, "GET", "/hosts", viewer, nil, &http.Cookie{Name: themeCookie, Value: val}).Body.String()
+		if !strings.Contains(body, `<a class="on" aria-current="true" href="/theme?set=`+val+`" referrerpolicy="same-origin">`+label+`</a>`) {
+			t.Errorf("cookie %q: %s not marked active", val, label)
+		}
 	}
 }

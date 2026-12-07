@@ -50,10 +50,11 @@ func TestMethodAndPath(t *testing.T) {
 
 func TestShapeUnknownAndKnown(t *testing.T) {
 	yes := true
+	two := 2
 	h := Handler(fakeSrc{hs: []store.HostStatus{
 		{Name: "new", ScanState: store.ScanNever, CoverageState: store.StateUnknown},
 		{Name: "web1", ScanState: store.ScanOK, LastScanOK: time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC),
-			Findings: &store.Severities{Critical: 2, High: 1}, OpenProposals: 1, AwaitingApproval: 1,
+			Findings: &store.Severities{Critical: 2, High: 1}, ActNow: &two, OpenProposals: 1, AwaitingApproval: 1,
 			VerifiedFixed7d: 3, RebootRequired: &yes, CoverageState: store.StateOK,
 			Coverage: store.Coverage{OriginState: store.StateOK, FilesState: store.StateOK, ProcsState: store.StateOK, UnmanagedFiles: 4}},
 	}}, Health{}, fixed)
@@ -81,7 +82,7 @@ func TestShapeUnknownAndKnown(t *testing.T) {
 	if string(n["scan_state"]) != `"never"` || string(n["coverage_state"]) != `"unknown"` {
 		t.Errorf("%s %s", n["scan_state"], n["coverage_state"])
 	}
-	if string(k["findings"]) != `{"critical":2,"high":1,"medium":0,"low":0,"unknown":0}` ||
+	if string(k["findings"]) != `{"critical":2,"high":1,"medium":0,"low":0,"unknown":0,"act_now":2}` ||
 		string(k["last_scan_ok"]) != `"2026-11-08T09:00:00Z"` || string(k["not_covered"]) != "4" ||
 		string(k["verified_fixed_7d"]) != "3" || string(k["reboot_required"]) != "true" {
 		t.Errorf("%s", w.Body.String())

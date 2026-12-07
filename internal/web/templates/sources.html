@@ -1,0 +1,19 @@
+{{define "content"}}
+<p>The package sources that PatchSight knows: the apt repositories (by their <code>Origin</code> name, or by label or address when the origin is only a tool default such as <code>Freight</code>) that carry packages outside the Debian or Ubuntu archives, and packages that only dpkg's status file knows. Packages from the distro archive are not listed per source, because the agents do not report them.</p>
+<form method="get" action="/sources" class="filter">
+<label>Search <input name="q" value="{{.PkgQuery}}" maxlength="100" size="30" placeholder="docker"></label>
+{{range .List.Sticky}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+<button type="submit">Search</button>
+</form>
+{{if .Sources.NoOrigin}}<div class="note warn"><strong>{{.Sources.NoOrigin}} of {{.Sources.Hosts}} host(s) did not report package origins</strong> (item missing, rejected, or no known distro archive). Their sources are unknown. A host that is not listed under a source may still use it.</div>{{end}}
+<div class="card"><div class="ch"><h2>Sources</h2><span class="cnt">{{.Sources.Total}}{{if .PkgQuery}} matching{{end}}{{if gt .List.Pages 1}}, page {{.List.Page}} of {{.List.Pages}}{{end}}</span></div>
+{{if .Sources.Rows}}{{template "pagesize" .List}}
+<div class="tw"><table class="compact" data-serversort>
+<tr>{{template "sorthead" .List}}</tr>
+{{range .Sources.Rows}}<tr><td class="lead wr full" data-label="Source"><a href="/sources/{{.Source | pathesc}}"><strong>{{.Title}}</strong></a>{{if eq .Source "dpkg-status"}}<br><small>No configured archive carries these packages (installed from a file, or from an older release)</small>{{else}}{{if .Repo}}{{if ne .Repo .Source}}<br><small>Repository <code>{{.Repo}}</code></small>{{end}}{{end}}{{if .Origin}}<br><small>Origin <code>{{.Origin}}</code></small>{{end}}{{end}}</td>
+<td class="num" data-label="Hosts">{{.Hosts}}</td><td class="num" data-label="Packages">{{.Packages}}</td></tr>
+{{end}}</table></div>
+{{else}}<p class="cb">No package sources found{{if .PkgQuery}} for this search{{end}}. This means the hosts that reported origins have no package outside the distro archives; it does not cover hosts that did not report.</p>{{end}}
+</div>
+{{template "pager" .List}}
+{{end}}

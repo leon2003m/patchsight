@@ -1,0 +1,14 @@
+---
+# zypper --dry-run lists the packages under "The following N packages are going to be REMOVED:",
+# indented by two spaces, until the next line without that indent.
+- name: Simulate the removal with zypper
+  ansible.builtin.command:
+    argv: "{{ ['zypper', '--non-interactive', 'remove', '--dry-run', '--'] + pw_present }}"
+  register: pw_sim
+  changed_when: false
+
+- name: Read the plan
+  ansible.builtin.set_fact:
+    pw_plan: >-
+      {{ (pw_sim.stdout | regex_search('(?m)going to be REMOVED:\n((?:  .*\n?)+)', '\1', multiline=True) | default([''], true) | first | default(''))
+         | trim | split() | reject('match', '^[(]') | unique | list }}

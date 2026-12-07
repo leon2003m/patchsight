@@ -17,6 +17,7 @@ import (
 
 	"patchsight/internal/llm"
 	"patchsight/internal/playbook"
+	"patchsight/internal/runutil"
 	"patchsight/internal/secret"
 	"patchsight/internal/semaphore"
 )
@@ -155,19 +156,7 @@ func New(o Options) *Checker {
 }
 
 // Run refreshes now and then every Interval until ctx ends.
-func (c *Checker) Run(ctx context.Context) {
-	c.Refresh(ctx)
-	t := time.NewTicker(c.o.Interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			c.Refresh(ctx)
-		}
-	}
-}
+func (c *Checker) Run(ctx context.Context) { runutil.Every(ctx, c.o.Interval, c.Refresh) }
 
 // Refresh reads the repository once and replaces the snapshot. A failed
 // listing keeps the old files and records the reason.

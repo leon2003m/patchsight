@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 	"time"
 )
@@ -57,6 +58,10 @@ type HostStatus struct {
 	// in addition to it; container findings are never parked. nil exactly when
 	// Findings is nil; all zero when parking is off.
 	Parked *Severities
+	// ActNow counts the open findings that ask for an update now: a fix exists and the CVE is on
+	// KEV, has an EPSS score at the floor, or the severity is critical (status_actnow.go). It is
+	// nil exactly when Findings is nil (unknown, not zero).
+	ActNow *int
 	// OpenProposals counts all active proposals, AwaitingApproval those in
 	// state open, VerifiedFixed7d verified_fixed within VerifiedWindow.
 	// RolloutFailed: the host's latest proposal ended in state failed.
@@ -74,6 +79,10 @@ type HostStatus struct {
 	CoverageState string
 	// StaleContainers counts the containers from a last known list (the host does not report one now).
 	StaleContainers int
+	// Upgradable is the number of packages with a pending update. nil = unknown (never
+	// inventoried, or the package or upgradable item is missing, stale or cut off): never 0.
+	Upgradable *int
+	aptUsable  bool
 }
 
 // HostStatus returns the status of every host in the inventory, sorted by
@@ -124,6 +133,7 @@ FROM hosts h LEFT JOIN scan_state sc ON sc.host = h.name WHERE `+sc.cond("h.name
 		h.TruncatedItems = splitItems(trunc)
 		h.StaleItems = ageStale(splitItems(stale), pkgsAt, updAt, clocks, now)
 		h.ScanLimits = splitItems(limits)
+		h.aptUsable = !slices.Contains(h.TruncatedItems, keyUpgradable) && !slices.Contains(h.StaleItems, keyUpgradable) && !slices.Contains(h.StaleItems, keyPackages)
 		if reboot.Valid {
 			h.RebootRequired = &reboot.Bool
 		}
@@ -197,6 +207,10 @@ FROM hosts h LEFT JOIN scan_state sc ON sc.host = h.name WHERE `+sc.cond("h.name
 		h := &out[i]
 		h.NotAffected += r.NAHost + r.NAImg
 		h.OutOfDistro, h.UnmanagedFiles, h.UnmanagedProcs = r.OutOfDistro, r.UnmanagedFiles, r.UnmanagedProcs
+		if h.aptUsable {
+			n := r.Upgradable
+			h.Upgradable = &n
+		}
 		if h.Findings == nil {
 			continue
 		}
@@ -209,6 +223,17 @@ FROM hosts h LEFT JOIN scan_state sc ON sc.host = h.name WHERE `+sc.cond("h.name
 		h.Findings.Medium += r.ImgSev.Medium
 		h.Findings.Low += r.ImgSev.Low
 		h.Findings.Unknown += r.ImgSev.Unknown
+	}
+
+	an, err := s.hostActNow(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Findings != nil {
+			n := an[out[i].Name]
+			out[i].ActNow = &n
+		}
 	}
 
 	cutoff := s.now().Add(-VerifiedWindow).UTC().Format(time.RFC3339Nano)

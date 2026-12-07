@@ -18,7 +18,7 @@ const (
 	MaxPackageQueryRunes = 100
 	// MaxPackagePage is the default number of packages of one page;
 	// MaxPackagePageSize bounds a requested Limit.
-	MaxPackagePage     = 100
+	MaxPackagePage     = 25
 	MaxPackagePageSize = 500
 	// MaxPackageVersions and MaxPackageHostNames bound what is listed per package
 	// and per version; the counts stay exact.
@@ -176,7 +176,7 @@ FROM hosts h WHERE `+hostScopeSQL("h.name", "?1")+` ORDER BY h.name`, sc.json())
 		}
 		inv.Hosts++
 		st := ageStale(splitItems(stale), pkgsAt, upd, clocks, s.now())
-		if hasItem(splitItems(trunc), keyPackages) || hasItem(st, keyPackages) {
+		if slices.Contains(splitItems(trunc), keyPackages) || slices.Contains(st, keyPackages) {
 			inv.NoDpkgHosts++
 		} else {
 			dpkgHosts = append(dpkgHosts, name)

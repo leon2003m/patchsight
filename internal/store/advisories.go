@@ -166,25 +166,12 @@ func (s *Store) SaveAdvisoryMatches(ctx context.Context, fs []Finding, rs []Revi
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, `SELECT host,pkg,installed,vuln_id,first_seen FROM findings WHERE ecosystem=?`, EcoGitHubRepo)
+	type key struct{ host, pkg, installed, id string }
+	first, err := loadFirstSeen(ctx, tx, `SELECT host,pkg,installed,vuln_id,first_seen FROM findings WHERE ecosystem=?`,
+		func(r *sql.Rows, k *key, ts *string) error { return r.Scan(&k.host, &k.pkg, &k.installed, &k.id, ts) }, EcoGitHubRepo)
 	if err != nil {
 		return err
 	}
-	type key struct{ host, pkg, installed, id string }
-	first := map[key]string{}
-	for rows.Next() {
-		var k key
-		var ts string
-		if err := rows.Scan(&k.host, &k.pkg, &k.installed, &k.id, &ts); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		first[k] = ts
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	_ = rows.Close()
 	touched := map[string]bool{} // the hosts whose advisory findings were or are now stored
 	for k := range first {
 		touched[k.host] = true

@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"patchsight/internal/runutil"
 	"patchsight/internal/vuln"
 )
 
@@ -134,7 +135,7 @@ func refreshOne(ctx context.Context, o Options, k dbKind, more []string, src *so
 	args = append(args, more...)
 	cmd := exec.CommandContext(cctx, o.Binary, args...) // #nosec G204 -- operator-configured binary and args
 	cmd.Env = append(os.Environ(), "TMPDIR="+tmp)
-	out := &tail{max: 4 << 10}
+	out := &runutil.Tail{Max: 4 << 10}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Run(); err != nil {
 		return oldV, "", false, fmt.Errorf("trivy %s download failed: %w: %s", k.name, err, out.String())
@@ -280,17 +281,3 @@ func cleanStale(cache string) {
 		_ = os.RemoveAll(e)
 	}
 }
-
-type tail struct {
-	max int
-	b   []byte
-}
-
-func (t *tail) Write(p []byte) (int, error) {
-	t.b = append(t.b, p...)
-	if len(t.b) > t.max {
-		t.b = t.b[len(t.b)-t.max:]
-	}
-	return len(p), nil
-}
-func (t *tail) String() string { return string(t.b) }

@@ -225,7 +225,7 @@ func TestPagesAndHeaders(t *testing.T) {
 	if w := do(e, "GET", "/static/", viewer, nil); w.Code != 404 {
 		t.Errorf("static listing: %d", w.Code)
 	}
-	if w := do(e, "GET", "/", viewer, nil); w.Code != 303 {
+	if w := do(e, "GET", "/", viewer, nil); w.Code != 200 {
 		t.Errorf("root: %d", w.Code)
 	}
 }

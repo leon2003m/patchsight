@@ -85,7 +85,7 @@ func TestVulnsDefaultViewIsGroupedByCVE(t *testing.T) {
 		}
 	}
 	f := vulnsBody(e, "/vulns?view=findings")
-	if !strings.Contains(f, "<th>Attack path</th>") || strings.Count(f, ">CVE-2026-0001<") != 3 {
+	if !strings.Contains(f, "sort=attack") || strings.Count(f, ">CVE-2026-0001<") != 3 {
 		t.Errorf("view=findings is not the per-finding table (%d rows of CVE-2026-0001)", strings.Count(f, ">CVE-2026-0001<"))
 	}
 	if !strings.Contains(b, `href="/vulns?view=findings"`) || !strings.Contains(f, `<a href="/vulns">One row per CVE</a>`) {
@@ -137,7 +137,7 @@ func TestVulnsIDIsFirstColumn(t *testing.T) {
 	}
 	// id and short title share the first cell
 	cell := regexp.MustCompile(`(?s)<tr>\s*<td class="mono vid">.*?</td>`).FindString(f)
-	for _, want := range []string{"CVE-2026-000", `class="vtitle">t CVE-2026-000`, `href="/cves/CVE-2026-000`} {
+	for _, want := range []string{"CVE-2026-000", `class="vtitle" title="t CVE-2026-000`, `href="/cves/CVE-2026-000`} {
 		if !strings.Contains(cell, want) {
 			t.Errorf("first cell lacks %q: %s", want, cell)
 		}

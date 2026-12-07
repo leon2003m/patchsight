@@ -1,0 +1,5 @@
+---
+- name: Remove the packages with apk
+  community.general.apk:
+    name: "{{ pw_present }}"
+    state: absent

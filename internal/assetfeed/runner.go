@@ -2,14 +2,15 @@ package assetfeed
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"patchsight/internal/exploit"
+	"patchsight/internal/feedhttp"
 	"patchsight/internal/secret"
 	"patchsight/internal/store"
 )
@@ -18,7 +19,6 @@ const (
 	downloadTimeout = 2 * time.Minute
 	checkEvery      = time.Minute
 	retryAfter      = time.Hour // after a failure, at most this long (or Refresh if shorter)
-	maxRedirects    = 3
 	overlap         = time.Hour // an incremental fetch starts this long before the last success
 	paceNoKey       = 6 * time.Second
 	paceWithKey     = 700 * time.Millisecond
@@ -60,15 +60,7 @@ func (r *Runner) client() *http.Client {
 	if r.HTTP != nil {
 		return r.HTTP
 	}
-	return &http.Client{Timeout: downloadTimeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) > maxRedirects {
-			return errors.New("too many redirects")
-		}
-		if req.URL.Scheme != "https" && !r.AllowHTTP {
-			return errors.New("redirect to a non-https URL")
-		}
-		return nil
-	}}
+	return feedhttp.Client(downloadTimeout, r.AllowHTTP, false)
 }
 
 func (r *Runner) sleep(ctx context.Context, d time.Duration) error {
@@ -265,12 +257,6 @@ func AssetVersion(a store.AssetRow) string {
 	return ""
 }
 
-// Findings computes the findings of one asset from the KEV catalogue and the
-// NVD rows of its CPE (nil for a SaaS asset). Pure: no database, no clock.
-func Findings(a store.AssetRow, kev []store.KEVRow, nvd []store.NVDRow) []store.AssetFinding {
-	return findingsAll(a, kev, nvd, nil)
-}
-
 // findingsAll is Findings with the cached CSAF documents (by provider name).
 func findingsAll(a store.AssetRow, kev []store.KEVRow, nvd []store.NVDRow, csaf map[string][]store.CSAFDoc) []store.AssetFinding {
 	version := AssetVersion(a)
@@ -279,7 +265,12 @@ func findingsAll(a store.AssetRow, kev []store.KEVRow, nvd []store.NVDRow, csaf 
 		kevSet[k.CVE] = true
 	}
 	var out []store.AssetFinding
+	hardware := ""
+	if a.HWVendor != "" && a.HWProduct != "" {
+		hardware = a.HWVendor + ":" + a.HWProduct
+	}
 	add := func(c Candidate) {
+		c.Hardware = hardware
 		res, listed := Decide(version, c)
 		if !listed {
 			return
@@ -294,16 +285,22 @@ func findingsAll(a store.AssetRow, kev []store.KEVRow, nvd []store.NVDRow, csaf 
 			res.State = store.AssetAssess
 			reason += "; SaaS: the vendor applies the fix, review needed"
 		}
+		if a.CPEPart == "h" {
+			reason += hardwareNote(c.Ranges, version)
+		}
 		out = append(out, store.AssetFinding{AssetID: a.ID, VulnID: c.VulnID, Source: c.Source,
 			State: res.State, Severity: res.Severity, KEV: c.KEV, Reason: reason, FeedHash: entryHash(version, c)})
 	}
 	inNVD := make(map[string]bool, len(nvd))
 	for _, n := range nvd {
-		inNVD[n.CVE] = true
 		rs, err := ParseRanges(n.Configs)
 		if err != nil {
 			rs = []Range{{Bad: true}} // unreadable cache entry: cannot decide
 		}
+		if a.CPEPart == "h" && len(rs) == 0 {
+			continue // the hardware is in no configuration with a vulnerable entry
+		}
+		inNVD[n.CVE] = true
 		add(Candidate{VulnID: n.CVE, Source: "nvd", KEV: kevSet[n.CVE], CVSS: n.CVSS, Ranges: rs})
 	}
 	for _, c := range CSAFCandidates(a, csaf, kevSet) {
@@ -332,4 +329,24 @@ func findingsAll(a store.AssetRow, kev []store.KEVRow, nvd []store.NVDRow, csaf 
 		return 1
 	})
 	return out
+}
+
+// hardwareNote tells, for a hardware asset, which firmware entries of the NVD
+// configurations the CVE matched through, and when the firmware version is not
+// known that the match is not verified.
+func hardwareNote(rs []Range, version string) string {
+	var via []string
+	for _, rg := range rs {
+		if rg.Via != "" && !slices.Contains(via, rg.Via) {
+			via = append(via, rg.Via)
+		}
+	}
+	note := ""
+	if len(via) > 0 {
+		note = "; hardware match through the firmware entry " + strings.Join(via, ", ")
+	}
+	if version == "" {
+		note += "; firmware version unknown, so this is not verified"
+	}
+	return note
 }

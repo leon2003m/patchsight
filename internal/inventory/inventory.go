@@ -40,7 +40,9 @@ var (
 	reProject = regexp.MustCompile(`^[A-Za-z0-9_.-]*$`)
 	reState   = regexp.MustCompile(`^[a-z]+$`)
 	reOrigin  = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
-	rePath    = regexp.MustCompile(`^/[A-Za-z0-9._+/@-]{0,254}$`)
+	// reRepo: "host[:port]/path suite" of an apt repository (no user info, no query).
+	reRepo = regexp.MustCompile(`^[A-Za-z0-9._+/:~ -]{1,200}$`)
+	rePath = regexp.MustCompile(`^/[A-Za-z0-9._+/@-]{0,254}$`)
 )
 
 // Errors that reject a whole item value.
@@ -179,6 +181,9 @@ func CleanComposeFiles(fs string) string {
 // file: Origin "dpkg-status"). Trivy does not cover it.
 type OutOfDistro struct {
 	Name, Version, Origin string
+	// Label (Release "l=") and Repo ("host/path suite" of the apt source) come from agents that report the
+	// repository; both are empty for older agents and for "dpkg-status".
+	Label, Repo string
 }
 
 // Origins is the parsed patchsight.dpkg.origin item. Known is false when the
@@ -217,9 +222,14 @@ func ParseDpkgOrigin(s string) (Origins, error) {
 	if len(parts) == 3 {
 		body += "\n" + parts[2]
 	}
-	r, err := parse(body, "dpkg-origin", 3, func(f []string) (OutOfDistro, bool) {
+	r, err := parse(body, "dpkg-origin", 5, func(f []string) (OutOfDistro, bool) {
+		p := OutOfDistro{Name: f[0], Version: f[1], Origin: f[2]}
 		ok := match(reName, f[0]) && match(reVersion, f[1]) && match(reOrigin, f[2])
-		return OutOfDistro{f[0], f[1], f[2]}, ok
+		if len(f) == 5 { // newer agents; the old format has 3 fields
+			p.Label, p.Repo = f[3], f[4]
+			ok = ok && (p.Label == "" || match(reOrigin, p.Label)) && (p.Repo == "" || match(reRepo, p.Repo))
+		}
+		return p, ok
 	})
 	if err != nil {
 		return o, err
@@ -287,23 +297,26 @@ const VirtNone = "none"
 // garbled or hostile value can never mark a host as a container.
 var ContainerTypes = []string{"lxc", "lxc-libvirt", "systemd-nspawn", "docker", "podman", "openvz", "wsl", "rkt", "proot", "pouch", "container-other"}
 
-// ParseVirtContainer parses the container type of the host: one of
-// ContainerTypes, or "none" (not a container). The value is trimmed and must be
-// lower case already; anything else is an error (= unknown, never a container).
-func ParseVirtContainer(s string) (string, error) {
+// parseVirt is the shared parser of the container and machine types; kind names the value in errors.
+func parseVirt(s, kind string, known []string) (string, error) {
 	s, err := decode(s)
 	if err != nil {
 		return "", err
 	}
 	if len(s) > 64 {
-		return "", fmt.Errorf("inventory: container value too long")
+		return "", fmt.Errorf("inventory: %s value too long", kind)
 	}
 	v := strings.TrimSpace(s)
-	if v == VirtNone || slices.Contains(ContainerTypes, v) {
+	if v == VirtNone || slices.Contains(known, v) {
 		return v, nil
 	}
-	return "", fmt.Errorf("inventory: container value is not a known container type")
+	return "", fmt.Errorf("inventory: %s value is not a known %s type", kind, kind)
 }
+
+// ParseVirtContainer parses the container type of the host: one of
+// ContainerTypes, or "none" (not a container). The value is trimmed and must be
+// lower case already; anything else is an error (= unknown, never a container).
+func ParseVirtContainer(s string) (string, error) { return parseVirt(s, "container", ContainerTypes) }
 
 // MachineTypes are the virtual machine types the agent item patchsight.virt.machine
 // may report (systemd-detect-virt -v names). Any other value is rejected, so a
@@ -313,20 +326,7 @@ var MachineTypes = []string{"kvm", "qemu", "vmware", "microsoft", "oracle", "xen
 // ParseVirtMachine parses the machine type of the host: one of MachineTypes
 // (a virtual machine), or "none" (physical hardware). The value is trimmed and
 // must be lower case already; anything else is an error (= unknown, never a guess).
-func ParseVirtMachine(s string) (string, error) {
-	s, err := decode(s)
-	if err != nil {
-		return "", err
-	}
-	if len(s) > 64 {
-		return "", fmt.Errorf("inventory: machine value too long")
-	}
-	v := strings.TrimSpace(s)
-	if v == VirtNone || slices.Contains(MachineTypes, v) {
-		return v, nil
-	}
-	return "", fmt.Errorf("inventory: machine value is not a known machine type")
-}
+func ParseVirtMachine(s string) (string, error) { return parseVirt(s, "machine", MachineTypes) }
 
 func match(re *regexp.Regexp, s string) bool {
 	return len(s) <= MaxFieldBytes && re.MatchString(s)
@@ -360,7 +360,7 @@ func parse[T any](s, kind string, nfields int, row func([]string) (T, bool)) (Re
 	}
 	for _, line := range lines {
 		f := strings.Split(line, "\t")
-		if len(f) != nfields && !(kind == "apt-upgradable" && len(f) == nfields-1) && !(kind == "docker" && len(f) >= 5 && len(f) < nfields) {
+		if len(f) != nfields && !(kind == "apt-upgradable" && len(f) == nfields-1) && !(kind == "docker" && len(f) >= 5 && len(f) < nfields) && !(kind == "dpkg-origin" && len(f) == 3) {
 			res.Rejected++
 			continue
 		}

@@ -2,7 +2,7 @@ GO ?= go
 BIN := bin/patchsight
 FUZZTIME ?= 10s
 
-.PHONY: build test vet lint sec sec-tools fuzz-short check public-export
+.PHONY: build test vet lint sec sec-tools deadcode dupl export-check config-keys fuzz-short check public-export
 
 build:
 	CGO_ENABLED=0 $(GO) build -mod=vendor -trimpath -o $(BIN) ./cmd/patchsight
@@ -19,14 +19,18 @@ vet:
 	$(GO) vet ./...
 
 lint:
-	@if command -v staticcheck >/dev/null 2>&1; then staticcheck ./...; \
-	else echo "staticcheck not installed: go install honnef.co/go/tools/cmd/staticcheck@latest"; fi
+	@if test -x $(GOBIN_DIR)/staticcheck; then $(GOBIN_DIR)/staticcheck ./...; \
+	elif command -v staticcheck >/dev/null 2>&1; then staticcheck ./...; \
+	else echo "staticcheck not installed: make sec-tools"; fi
 
 GOBIN_DIR    := $(shell $(GO) env GOPATH)/bin
 GOSEC        := $(GOBIN_DIR)/gosec
 GOVULNCHECK  := $(GOBIN_DIR)/govulncheck
 GOSEC_VER    := v2.30.0
 GOVULN_VER   := v1.9.0
+DEADCODE_VER := v0.53.0
+DUPL_VER     := v1.1.0
+STATICCHECK_VER := v0.8.2
 
 # Blocking: a missing tool fails the target (install with `make sec-tools`).
 sec:
@@ -39,6 +43,17 @@ sec:
 sec-tools:
 	GOFLAGS= go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VER)
 	GOFLAGS= go install golang.org/x/vuln/cmd/govulncheck@$(GOVULN_VER)
+	GOFLAGS= go install golang.org/x/tools/cmd/deadcode@$(DEADCODE_VER)
+	GOFLAGS= go install github.com/mibk/dupl@$(DUPL_VER)
+	GOFLAGS= go install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VER)
+
+# Blocking: functions unreachable from cmd/... must match ci/deadcode.baseline; a new one fails.
+deadcode:
+	DEADCODE=$(GOBIN_DIR)/deadcode sh scripts/deadcode-check.sh
+
+# Blocking: clones in product Go (non-test, cmd/ and internal/) must match ci/dupl.baseline; a new one fails.
+dupl:
+	DUPL=$(GOBIN_DIR)/dupl sh scripts/dupl-check.sh
 
 fuzz-short:
 	@set -e; for pkg in $$($(GO) list ./...); do \
@@ -47,7 +62,15 @@ fuzz-short:
 	  done; \
 	done
 
-check: vet test lint sec
+check: vet test lint sec deadcode dupl export-check config-keys
+
+# Every config key and PW_* name in the templates and the runbook must exist (deploy/check-config-keys.py).
+config-keys:
+	python3 -I deploy/check-config-keys.py
+
+# Proof checks for the export and the default binary (see scripts/export-check.sh).
+export-check:
+	sh scripts/export-check.sh
 
 # Blocking CI gate for lab/playbooks (yamllint, ansible-lint production, syntax-check, policy
 # script + self-tests, gitleaks). Image build needs network; the checks run with --network none and
@@ -60,6 +83,15 @@ playbook-ci:
 	$(CONTAINER) build -q -t $(PLAYBOOK_CI_IMAGE) ci/playbook-lint
 	$(CONTAINER) run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --user $(shell id -u):$(shell id -g) \
 	  --security-opt no-new-privileges -v "$(CURDIR):/repo:ro" $(PLAYBOOK_CI_IMAGE)
+
+# Distro integration test for playbooks/ (NOT part of check): runs os-update.yml, reboot.yml and
+# package-remove.yml against official distro containers (pinned tags) with the docker connection
+# plugin from a pinned ansible runner. Needs docker, network and the docker socket; heavy.
+# Run one distro: make playbook-distro-test DISTROS="debian-trixie alpine-324". See docs/PLAYBOOKS.md.
+DISTROS ?=
+.PHONY: playbook-distro-test
+playbook-distro-test:
+	CONTAINER=$(CONTAINER) sh ci/playbook-distro/run.sh $(DISTROS)
 
 # Public source tree without internal notes: make public-export DIR=/path/to/empty/dir
 # (git archive of HEAD, minus .public-exclude, then a leak and dangling-link scan).

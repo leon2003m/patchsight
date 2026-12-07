@@ -1,0 +1,192 @@
+/* PatchSight "Panel" look: an opt-in skin (cookie pw_skin, data-skin="panel" on <html>).
+ * Everything here is scoped under :root[data-skin="panel"], so the default look is not touched.
+ * Fixed sidebar, slim top bar, light grey page with white rounded cards, system font.
+ * It changes neutral tokens only; the severity, tier and status tokens (both palettes) stay. */
+
+:root[data-skin="panel"] {
+  --bg: #f1f5f9; --surf: #fff; --line: #e2e8f0; --fg: #0f172a; --mut: #526072;
+  --acc: #2563eb; --accbg: #eff6ff; --onacc: #fff;
+  --mast: #fff; --mastfg: #0f172a;
+  --side: #fff; --sidefg: #334155; --sideon: #2563eb; --sideline: #e2e8f0; --sidehi: #0f172a;
+  --rad: 12px; --rad-s: 8px;
+  --shadow: 0 1px 2px rgba(15, 23, 42, .06), 0 1px 3px rgba(15, 23, 42, .08);
+  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --sidew: 240px;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-skin="panel"]:not([data-theme="light"]) {
+    --bg: #0b1220; --surf: #162033; --line: #28364d; --fg: #e2e8f0; --mut: #a3b0c2;
+    --acc: #6aa6ff; --accbg: #1b2c4a; --onacc: #08111f;
+    --mast: #162033; --mastfg: #e2e8f0;
+    --side: #0f1829; --sidefg: #b6c2d3; --sideon: #2f6fe0; --sideline: #22304a; --sidehi: #fff;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 1px 3px rgba(0, 0, 0, .3);
+  }
+}
+:root[data-skin="panel"][data-theme="dark"] {
+  --bg: #0b1220; --surf: #162033; --line: #28364d; --fg: #e2e8f0; --mut: #a3b0c2;
+  --acc: #6aa6ff; --accbg: #1b2c4a; --onacc: #08111f;
+  --mast: #162033; --mastfg: #e2e8f0;
+  --side: #0f1829; --sidefg: #b6c2d3; --sideon: #2f6fe0; --sideline: #22304a; --sidehi: #fff;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 1px 3px rgba(0, 0, 0, .3);
+}
+/* Grey: neutral graphite, no blue tint in page, cards or sidebar; the accent stays blue */
+:root[data-skin="panel"][data-theme="grey"] {
+  --bg: #18181b; --surf: #232326; --line: #3a3a40; --fg: #e4e4e7; --mut: #a1a1aa;
+  --acc: #6aa6ff; --accbg: #2b2c31; --onacc: #08111f;
+  --mast: #232326; --mastfg: #e4e4e7;
+  --side: #111113; --sidefg: #b4b4bb; --sideon: #2f6fe0; --sideline: #2a2a2e; --sidehi: #fff;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 1px 3px rgba(0, 0, 0, .3);
+}
+
+/* ===== Top bar ===== */
+:root[data-skin="panel"] .mast { height: 56px; border-bottom: 1px solid var(--line); box-shadow: var(--shadow); }
+:root[data-skin="panel"] .mast :focus-visible { outline-color: var(--acc); }
+:root[data-skin="panel"] .brand { color: var(--mastfg); font-size: 17px; letter-spacing: 0; }
+:root[data-skin="panel"] .brand i { width: 22px; height: 22px; border: 0; border-radius: 7px; background: var(--sideon); position: relative; }
+:root[data-skin="panel"] .brand i::after { content: ""; position: absolute; inset: 6px; border: 2px solid #fff; border-radius: 3px; }
+:root[data-skin="panel"] .mast .theme a, :root[data-skin="panel"] .mast .palette a, :root[data-skin="panel"] .mast .skin a { border-radius: 6px; opacity: .85; }
+:root[data-skin="panel"] .mast .theme a:hover, :root[data-skin="panel"] .mast .palette a:hover, :root[data-skin="panel"] .mast .skin a:hover { border-color: var(--line); background: var(--bg); }
+:root[data-skin="panel"] .mast .theme a.on, :root[data-skin="panel"] .mast .palette a.on, :root[data-skin="panel"] .mast .skin a.on { border-color: var(--acc); background: var(--accbg); }
+:root[data-skin="panel"] .mast .logout { border-color: var(--line); border-radius: 6px; }
+:root[data-skin="panel"] .mast .logout:hover { border-color: var(--acc); }
+:root[data-skin="panel"] .mast .who { color: var(--mut); }
+:root[data-skin="panel"] .drawer .navbtn:hover { background: var(--bg); }
+
+/* ===== Sidebar ===== */
+:root[data-skin="panel"] nav { background: var(--side); border-right: 1px solid var(--sideline); color: var(--sidefg); padding: 12px 12px; }
+:root[data-skin="panel"] nav a { height: 40px; padding: 0 12px; margin: 2px 0; border-left: 0; border-radius: var(--rad-s); color: var(--sidefg); font-weight: 500; }
+:root[data-skin="panel"] nav a:hover { background: var(--sideline); color: var(--sidehi); }
+:root[data-skin="panel"] nav a.on { background: var(--sideon); color: #fff; }
+:root[data-skin="panel"] nav :focus-visible { outline-color: var(--sidehi); }
+:root[data-skin="panel"] .navclose { color: var(--sidefg); }
+:root[data-skin="panel"] nav .navclose:hover { background: var(--sideline); }
+:root[data-skin="panel"] nav .navpal, :root[data-skin="panel"] nav .navskin { border-top-color: var(--sideline); }
+:root[data-skin="panel"] nav .navpal .plabel, :root[data-skin="panel"] nav .navskin .plabel { color: var(--sidefg); }
+:root[data-skin="panel"] nav .navpal a, :root[data-skin="panel"] nav .navskin a { margin: 0; border-color: var(--sideline); }
+:root[data-skin="panel"] nav .navpal a.on, :root[data-skin="panel"] nav .navskin a.on { border-color: var(--sidehi); background: var(--sideline); }
+:root[data-skin="panel"] .scrim { background: #000; }
+
+@media (min-width: 901px) {
+  :root[data-skin="panel"] .mast { margin-left: var(--sidew); padding-left: 24px; }
+  /* the brand sits in the sidebar column although it is inside the top bar */
+  :root[data-skin="panel"] .brand { position: fixed; z-index: 61; top: 0; left: 0; width: var(--sidew); height: 56px; padding: 0 20px; background: var(--side); color: var(--sidehi); border-bottom: 1px solid var(--sideline); }
+  :root[data-skin="panel"] .brand:focus-visible { outline-color: var(--sidehi); outline-offset: -2px; }
+  :root[data-skin="panel"] nav { position: fixed; z-index: 60; top: 56px; bottom: 0; left: 0; width: var(--sidew); overflow-y: auto; overscroll-behavior: contain; }
+  :root[data-skin="panel"] .wrap { margin-left: var(--sidew); grid-template-columns: minmax(0, 1fr); }
+  :root[data-skin="panel"] .foot { margin-left: var(--sidew); }
+  :root[data-skin="panel"] main { padding: 24px max(24px, env(safe-area-inset-right, 0px)) 48px 24px; gap: 20px; }
+}
+
+/* ===== Page, cards, tiles ===== */
+:root[data-skin="panel"] h1 { font-size: 24px; letter-spacing: -.01em; }
+:root[data-skin="panel"] h2 { font-size: 16px; }
+:root[data-skin="panel"] .foot { background: var(--surf); height: 28px; }
+:root[data-skin="panel"] .card, :root[data-skin="panel"] .kpi, :root[data-skin="panel"] .hkpi,
+:root[data-skin="panel"] form.filter, :root[data-skin="panel"] form.approve { border-radius: var(--rad); box-shadow: var(--shadow); }
+:root[data-skin="panel"] .card { overflow: clip; }
+:root[data-skin="panel"] .card .card, :root[data-skin="panel"] .card .kpi, :root[data-skin="panel"] .card .hkpi,
+:root[data-skin="panel"] .card form.filter { box-shadow: none; border-radius: 0; }
+:root[data-skin="panel"] .ch { padding: 14px 18px; }
+:root[data-skin="panel"] .kpis { gap: 16px; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); }
+:root[data-skin="panel"] .kpi { padding: 16px 18px; }
+:root[data-skin="panel"] .kpi .l { font-weight: 500; }
+:root[data-skin="panel"] .kpi .v { font-size: 28px; letter-spacing: -.01em; }
+:root[data-skin="panel"] .kpis.hero { grid-template-columns: minmax(16rem, 32rem); }
+:root[data-skin="panel"] .kpi.crit, :root[data-skin="panel"] .kpi.warn { border-left-width: 4px; }
+:root[data-skin="panel"] .kpi.act .v { font-size: 34px; }
+:root[data-skin="panel"] .hgrid { gap: 16px; }
+:root[data-skin="panel"] .hkpi { padding: 12px 14px; }
+:root[data-skin="panel"] .tiles { gap: 12px; padding: 14px 18px 18px; border-top: 0; }
+:root[data-skin="panel"] .tile { border: 1px solid var(--line); border-right: 1px solid var(--line); border-radius: var(--rad-s); background: var(--bg); padding: 12px 14px; }
+:root[data-skin="panel"] .tile:hover { background: var(--accbg); border-color: var(--acc); }
+:root[data-skin="panel"] .tile .tn { font-size: 28px; }
+:root[data-skin="panel"] .twocol { gap: 20px; }
+:root[data-skin="panel"] .cardnote { padding: 12px 18px; }
+:root[data-skin="panel"] .pagebar { padding: 10px 18px; }
+
+/* ===== Tables ===== */
+:root[data-skin="panel"] th { background: var(--bg); text-transform: uppercase; letter-spacing: .04em; font-size: 11px; font-weight: 600; padding: 10px 16px; }
+:root[data-skin="panel"] td { padding: 11px 16px; }
+:root[data-skin="panel"] tr:hover > td { background: var(--accbg); }
+:root[data-skin="panel"] td table { border-radius: var(--rad-s); }
+:root[data-skin="panel"] th[aria-sort] { color: var(--fg); }
+
+/* ===== Controls, pills, notes ===== */
+:root[data-skin="panel"] input, :root[data-skin="panel"] select, :root[data-skin="panel"] textarea, :root[data-skin="panel"] button { border-radius: var(--rad-s); padding: 6px 12px; }
+:root[data-skin="panel"] button[type="submit"] { font-weight: 500; }
+:root[data-skin="panel"] th > button.sort { border-radius: 0; padding: 0; border: 0; background: none; }
+:root[data-skin="panel"] .seg { border-radius: var(--rad-s); overflow: hidden; }
+:root[data-skin="panel"] .seg a { padding: 5px 12px; }
+:root[data-skin="panel"] .seg.subnav a { padding: 0 16px; }
+:root[data-skin="panel"] .tag, :root[data-skin="panel"] .subnav .tb { border-radius: 999px; padding: 0 8px; }
+:root[data-skin="panel"] .kpi.act ul.chips a { border-radius: 999px; padding: 2px 10px; }
+:root[data-skin="panel"] .pager { border-radius: var(--rad-s); overflow: hidden; }
+:root[data-skin="panel"] .note, :root[data-skin="panel"] p.warn, :root[data-skin="panel"] .aihint, :root[data-skin="panel"] .suggestion { border-radius: var(--rad-s); box-shadow: var(--shadow); }
+:root[data-skin="panel"] pre { border-radius: var(--rad-s); }
+
+@media (max-width: 700px) {
+  :root[data-skin="panel"] main { padding-top: 16px; gap: 14px; }
+  :root[data-skin="panel"] .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  :root[data-skin="panel"] .kpis.hero { grid-template-columns: minmax(0, 1fr); }
+  :root[data-skin="panel"] h1 { font-size: 21px; }
+  :root[data-skin="panel"] table.st th { background: none; }
+}
+
+/* ===== Host page: the plan card sits inside .ovwrap, give it the page gap ===== */
+:root[data-skin="panel"] .ovwrap { display: flex; flex-direction: column; gap: 20px; }
+@media (max-width: 700px) { :root[data-skin="panel"] .ovwrap { gap: 14px; } }
+:root[data-skin="panel"] .funnelwrap { display: flex; flex-direction: column; gap: 20px; }
+@media (max-width: 700px) { :root[data-skin="panel"] .funnelwrap { gap: 14px; } }
+
+/* ===== Compact tables fill their card; page-size box and select arrow ===== */
+:root[data-skin="panel"] .card > table.compact, :root[data-skin="panel"] .card.tw > table.compact { width: 100%; }
+:root[data-skin="panel"] form.pagesize { border-radius: var(--rad-s); }
+:root[data-skin="panel"] select { padding-right: 28px; }
+
+/* ===== Layout polish ===== */
+/* tiles share one row when they fit (5 fleet tiles, 6 verdict tiles), no lonely orphan row */
+@media (min-width: 701px) {
+  :root[data-skin="panel"] .tiles { grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); }
+}
+/* the page-size form sits in the card like a page bar, not as a box in a box */
+:root[data-skin="panel"] .card > form.pagesize { width: auto; max-width: none; margin: 0; padding: 10px 16px; border: 0; border-radius: 0; background: none; }
+/* the "Patch now" strip: same tile look as the verdict tiles, same card padding */
+:root[data-skin="panel"] .tiers { gap: 12px; padding: 14px 18px; border-top: 0; }
+:root[data-skin="panel"] .tier { border: 1px solid var(--line); border-radius: var(--rad-s); background: var(--bg); padding: 12px 14px; }
+/* summary cards in a row have equal height */
+:root[data-skin="panel"] .funnel { align-items: stretch; }
+/* sub navigation: tabs on a baseline, no outer box */
+:root[data-skin="panel"] .seg.subnav { display: flex; width: 100%; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; overflow-x: auto; }
+:root[data-skin="panel"] .seg.subnav a { background: none; border-left: 0; }
+:root[data-skin="panel"] .seg.subnav a:hover { background: var(--accbg); }
+:root[data-skin="panel"] .seg.subnav a.on { background: none; color: var(--acc); font-weight: 600; box-shadow: inset 0 -2px 0 var(--acc); }
+/* top bar: labels and user text stay readable (AA) in both themes */
+:root[data-skin="panel"] .mast .theme a, :root[data-skin="panel"] .mast .palette a, :root[data-skin="panel"] .mast .skin a { opacity: 1; }
+:root[data-skin="panel"] .mast .palette .plabel, :root[data-skin="panel"] .mast .skin .plabel { opacity: 1; color: var(--mut); }
+:root[data-skin="panel"] .mast .who { color: var(--fg); }
+:root[data-skin="panel"] .mast .role { opacity: 1; color: var(--mut); }
+/* warning notes: a thicker accent so it shows on dark cards too */
+:root[data-skin="panel"] .note.warn, :root[data-skin="panel"] p.warn { border-left-width: 4px; }
+
+/* ===== Crypto verdict tiles and vulns summary cards: the KPI look of the host page ===== */
+/* the tile keeps its verdict colour as a left accent edge (same 4px edge as .kpi.crit/.kpi.warn) */
+:root[data-skin="panel"] section[aria-label="Endpoints by verdict"] .tile { border-left-width: 4px; padding: 10px 14px; gap: 0; }
+:root[data-skin="panel"] section[aria-label="Endpoints by verdict"] .tile:has(.chip-crit) { border-left-color: var(--s1); }
+:root[data-skin="panel"] section[aria-label="Endpoints by verdict"] .tile:has(.chip-high) { border-left-color: var(--s2); }
+:root[data-skin="panel"] section[aria-label="Endpoints by verdict"] .tile:has(.chip-med) { border-left-color: var(--s3); }
+:root[data-skin="panel"] section[aria-label="Endpoints by verdict"] .tile:has(.chip-low) { border-left-color: var(--s4); }
+:root[data-skin="panel"] section[aria-label="Endpoints by verdict"] .tile:has(.chip-unk) { border-left-color: var(--mut); }
+:root[data-skin="panel"] section[aria-label="Endpoints by verdict"] .tile:has(.chip-info) { border-left-color: var(--gry); }
+/* the verdict label is the same plain small caption on every tile; the edge carries the colour */
+:root[data-skin="panel"] section[aria-label="Endpoints by verdict"] .tile .tl .chip { padding: 0; border: 0; background: none; box-shadow: none; color: var(--mut); font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; line-height: 1.4; }
+:root[data-skin="panel"] section[aria-label="Endpoints by verdict"] .tile .tl { font-size: 12px; line-height: 1.35; }
+/* vulns summary cards: accent edge by tier, like the host KPI cards */
+:root[data-skin="panel"] .funnel .kpi { border-left-width: 4px; }
+:root[data-skin="panel"] .funnel .kpi#do-now { border-left-color: var(--s1); }
+:root[data-skin="panel"] .funnel .kpi#matters { border-left-color: var(--s2); }
+:root[data-skin="panel"] .funnel .kpi#background { border-left-color: var(--s4); }
+:root[data-skin="panel"] .funnel .kpi > .l { text-transform: uppercase; letter-spacing: .05em; font-size: 11px; font-weight: 600; }
+:root[data-skin="panel"] .funnel .kpi > .v { font-size: 34px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+:root[data-skin="panel"] .funnel .kpi > .v .of { display: block; margin-top: 2px; font-size: 13px; font-weight: 400; letter-spacing: 0; }
+/* compact tiles: each is as tall as its own content, no empty space under the label */
+:root[data-skin="panel"] section[aria-label="Endpoints by verdict"] .tiles { align-items: start; }

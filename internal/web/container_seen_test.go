@@ -38,7 +38,7 @@ func TestContainerFirstSeenShown(t *testing.T) {
 			t.Fatalf("%s: no container row (CVE shown: %v) %.300s", path, strings.Contains(b, "CVE-2099-1"), b)
 		}
 		row := b[i : i+strings.Index(b[i:], "</tr>")]
-		if strings.Contains(row, ">unknown<") || !strings.Contains(row, "since recording started") {
+		if strings.Contains(row, ">unknown<") || !strings.Contains(row, "already running when recording started") {
 			t.Errorf("%s: first seen not shown as a lower bound: %s", path, row)
 		}
 	}

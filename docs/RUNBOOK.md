@@ -68,6 +68,7 @@ All containers start from one compose file. [Docker Compose](GLOSSARY.md#compose
 | `patchsight` | built from `Dockerfile` | `backend` | none | The app. It uses **unix sockets only**. It has no TCP listener. |
 | `status-bridge` | `alpine/socat:1.8.0.3` | shares the network namespace of Traefik | none | Traefik cannot use a [unix socket](GLOSSARY.md#unix-socket) as target. `socat` forwards `127.0.0.1:8081` to the status socket. |
 | `volume-init` | `busybox:1.38.0` | none | none | A one-shot job. It gives the volumes to uid 65532 at every `up`. |
+| `trivy-db-init` | the PatchSight image | `backend` | none | A one-shot job at every `up`. It downloads the Trivy database only when the data volume has none. A failed download does not stop the start. |
 | `trivy-db` | the PatchSight image | `backend` | none | A manual job (profile `tools`). It downloads the Trivy database. |
 
 A unix socket is a file that two programs on the same computer use to talk to each other. It is not reachable over the network.
@@ -707,10 +708,15 @@ Why: Zabbix needs PatchSight's numbers to raise alarms.
 3. On that host, set these macros (a macro is a named setting in Zabbix):
    - `{$PW.STATUS.URL}` = `https://<PW_HOST>/api/v1/status`
    - `{$PW.STATUS.USER}` = `pw-status` (default)
+   - `{$PW.URL}` = `https://<PW_HOST>` (the web address of PatchSight, used for the host page link in alerts)
    - `{$PW.STATUS.PASSWORD}` as **secret text**: the password from section 8.
    - Defaults that you can keep: `{$PW.STATUS.INTERVAL}` = `5m`, `{$PW.SCAN.MAXAGE}` = `129600` (36 h).
 4. Make the Zabbix **server** trust the step-ca root. The HTTP agent item runs on the server or on a proxy, so it is that machine that must trust it. TODO(admin): add the root to the trust store of the server, or set `SSLCALocation` on the server or proxy. Not verified.
-5. The template delivers these triggers (a trigger raises an alarm): critical findings; scan failed or stale; rollout failed; coverage unknown (per host); and the six health triggers of section 9.3. "Rollout failed" cannot occur in V1, because nothing is started.
+5. The template delivers these triggers (a trigger raises an alarm): findings to patch now (priority High); critical findings (priority Information); scan failed or stale; rollout failed; coverage unknown (per host); and the six health triggers of section 9.3. "Rollout failed" cannot occur in V1, because nothing is started.
+
+The trigger "has N findings to patch now" follows `findings.act_now`. A finding counts when a fix is available and at least one of these is true: the CVE is on the CISA KEV list, its EPSS score is at or above the floor of the act-now tier of `/vulns`, or its severity is critical. A finding with a valid not-affected assessment does not count. A planned update that nobody installed still counts. The next step is to install the updates. If the risk is accepted, record an assessment on the host page. The trigger then clears. The trigger "has critical findings" follows `findings.critical`. That count includes findings without a fix, so its priority is Information.
+
+The `fleet` object counts the same findings once for the whole install. `act_now_cves` counts each CVE once, not once per host. The template has one trigger for it, container images to patch now (Average). It uses `min()` over 1 hour, so it does not flap. The other numbers have no trigger: the per-host High trigger already covers act-now CVEs, and some host always has updates pending. `null` is unknown and is never read as 0. See docs/ZABBIX-KEYS.md.
 
 Expected answer: `{"version":1,"generated_at":"...","hosts":[...]}`. The value `null` means unknown.
 
@@ -1114,7 +1120,7 @@ A failed check has three signs:
 
 To run all three checks by hand, for example from an operator playbook, use:
 
-    docker compose -f deploy/compose.yaml --env-file deploy/.env exec patchsight patchsight -verify
+    docker compose -f deploy/compose.yaml --env-file deploy/.env exec patchsight /patchsight -verify
 
 The command reads the default config file (`-config` names another one). With `-db <file>` it checks that database file and reads no config file (the default history windows apply): `patchsight -verify -db /data/patchsight.db`. It opens the database read-only and writes nothing to it. It prints one block per check and the violations, and it returns exit code 0 if all checks pass, 1 if a check found a violation, and 2 if a check could not run. The `aggregates` check needs a private copy: with `-verify-dir <directory>` you choose where it is made (default: the directory of the database). On a violation, ask the developers before you change anything. The derived tables can be rebuilt: stop PatchSight, and set the row `vulns` of `summary_state` to `stale` or restore a backup (section 12).
 
@@ -1423,7 +1429,7 @@ Why: this section tells you what you must still check yourself.
 
 ## 18. Migrating from patchwarden
 
-Why: PatchSight was called `patchwarden` before V1. An install that still uses the old names keeps working after you update the image. PatchSight reads every old name below as a fallback. Move to the new names when it suits you, in the order below. The code marks every fallback "legacy name, remove after migration". A later release removes them.
+Why: PatchSight was called `patchwarden` before V1. The old names are no longer read. Move to the new names BEFORE you update the image, in the order below. Where the program finds only an old name (config path `/etc/patchwarden/config.toml`, database `data/patchwarden.db` with no `db_path`, playbook header `# patchwarden:`, `/etc/patchwarden/docker-host` on an agent) it stops with an error that names the new place. Hosts that only report the old `patchwarden.*` Zabbix items show up as not inventoried.
 
 **Step 1. Back up, then move the data volume.**
 
@@ -1468,7 +1474,7 @@ Rules:
 
 **Step 4. Zabbix.**
 
-1. On each agent, install `lab/agent/patchsight.conf` and the scripts in `/usr/local/lib/patchsight`. The new file defines `patchsight.*` and the old `patchwarden.*` keys with the same commands.
+1. On each agent, install `lab/agent/patchsight.conf` and the scripts in `/usr/local/lib/patchsight`. The new file defines the `patchsight.*` keys only.
 2. Remove the old `patchwarden.conf` file from the agent config folder (`/etc/zabbix/zabbix_agent2.d/`). Why: a key that is defined twice stops the agent. (The "agent" here is Zabbix agent 2.)
 3. Import `lab/zabbix/patchsight-template.yaml` (template `PatchSight`). Link it to each host next to the old template.
 4. Then, for each host, unlink the old template and delete it. (To unlink means to remove the link between a host and a template.)

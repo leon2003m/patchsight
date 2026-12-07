@@ -28,16 +28,17 @@ const (
 )
 
 var (
-	appRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]{0,63}$`)
-	repoRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
-	branchRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$`)
-	dirRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,4}$`)
-	fileNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
-	shaRe      = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
-	keyRe      = regexp.MustCompile(`^[a-z_]{1,20}$`)
-	// headerStart also accepts the old "# patchwarden:" header of playbooks that were written
-	// before the rename (legacy name, remove after migration).
-	headerStart = regexp.MustCompile(`^\s*#\s*(?:patchsight|patchwarden):`)
+	appRe       = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]{0,63}$`)
+	repoRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+	branchRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$`)
+	dirRe       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,4}$`)
+	fileNameRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+	shaRe       = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
+	keyRe       = regexp.MustCompile(`^[a-z_]{1,20}$`)
+	headerStart = regexp.MustCompile(`^\s*#\s*patchsight:`)
+	// legacyHeader is the pre-rename header: no longer read, but reported so it is not mistaken for
+	// "no header".
+	legacyHeader = regexp.MustCompile(`^\s*#\s*patchwarden:`)
 )
 
 // ValidRepo reports whether s is an acceptable "owner/name".
@@ -77,6 +78,9 @@ func ParseHeader(text string) (m Meta, found bool, err error) {
 	line := ""
 	for _, l := range lines {
 		l = strings.TrimRight(l, "\r")
+		if legacyHeader.MatchString(l) {
+			return Meta{}, true, errors.New(`legacy "# patchwarden:" header: rename it to "# patchsight:"`)
+		}
 		if !headerStart.MatchString(l) {
 			continue
 		}
@@ -94,7 +98,7 @@ func ParseHeader(text string) (m Meta, found bool, err error) {
 	if !utf8.ValidString(line) {
 		return Meta{}, true, errors.New("header is not valid UTF-8")
 	}
-	rest := line[strings.Index(line, ":")+1:] // after "patchsight:" or the legacy "patchwarden:"
+	rest := line[strings.Index(line, ":")+1:] // after "patchsight:"
 	seen := map[string]bool{}
 	for {
 		rest = strings.TrimLeft(rest, " \t;")

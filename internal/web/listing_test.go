@@ -56,7 +56,7 @@ func packageFleet(t *testing.T, e *env, n int) {
 	}
 }
 
-var firstPkg = regexp.MustCompile(`<td class="pkgname"><a href="/packages\?q=(p\d+)&`)
+var firstPkg = regexp.MustCompile(`<td class="pkgname"><a href="/package\?name=(p\d+)&`)
 
 func firstPackage(b string) string {
 	if m := firstPkg.FindStringSubmatch(b); m != nil {
@@ -69,7 +69,7 @@ func firstPackage(b string) string {
 // the default order would put it on a later page.
 func TestPackagesServerSideSortAllPages(t *testing.T) {
 	e := setup(t, false)
-	packageFleet(t, e, 130) // 130 packages: two pages of 100
+	packageFleet(t, e, 130) // 130 packages: six pages of 25
 	get := func(q string) string { return do(e, "GET", "/packages"+q, viewer, nil).Body.String() }
 
 	if got := firstPackage(get("")); got != "p007" { // default: most hosts (2) first
@@ -88,12 +88,12 @@ func TestPackagesServerSideSortAllPages(t *testing.T) {
 		t.Errorf("versions asc: first %q", got)
 	}
 	// page 2 continues the same global order
-	if got := firstPackage(get("?sort=name&dir=desc&page=2")); got != "p029" {
+	if got := firstPackage(get("?sort=name&dir=desc&page=2")); got != "p104" {
 		t.Errorf("name desc page 2: first %q", got)
 	}
 
 	// per= changes the row count; an invalid value falls back to the default
-	rows := func(b string) int { return strings.Count(b, `<td class="pkgname"><a href="/packages?q=`) }
+	rows := func(b string) int { return strings.Count(b, `<td class="pkgname"><a href="/package?name=`) }
 	if n := rows(get("?per=25")); n != 25 {
 		t.Errorf("per=25: %d rows", n)
 	}
@@ -101,19 +101,19 @@ func TestPackagesServerSideSortAllPages(t *testing.T) {
 		t.Errorf("per=500: %d rows", n)
 	}
 	for _, bad := range []string{"?per=7", "?per=abc", "?per=-5", "?per=100000"} {
-		if n := rows(get(bad)); n != 100 {
-			t.Errorf("%s: %d rows, want the default 100", bad, n)
+		if n := rows(get(bad)); n != 25 {
+			t.Errorf("%s: %d rows, want the default 25", bad, n)
 		}
 	}
 
 	// sort, dir, per and filters survive in the pager links
-	b := get("?sort=name&dir=desc&per=25&kind=dpkg")
+	b := get("?sort=name&dir=desc&per=50&kind=dpkg")
 	i := strings.Index(b, `rel="next"`)
 	if i < 0 {
 		t.Fatal("no next link")
 	}
 	next := b[strings.LastIndex(b[:i], `href="`):i]
-	for _, want := range []string{"sort=name", "dir=desc", "per=25", "kind=dpkg", "page=2"} {
+	for _, want := range []string{"sort=name", "dir=desc", "per=50", "kind=dpkg", "page=2"} {
 		if !strings.Contains(next, want) {
 			t.Errorf("next link lacks %q: %s", want, next)
 		}
@@ -121,7 +121,7 @@ func TestPackagesServerSideSortAllPages(t *testing.T) {
 	if !strings.Contains(b, `aria-sort="descending"`) || !strings.Contains(b, "▼") {
 		t.Error("active sort not shown in the header")
 	}
-	if !strings.Contains(b, `name="per"`) || !strings.Contains(b, `<option value="25" selected>`) {
+	if !strings.Contains(b, `name="per"`) || !strings.Contains(b, `<option value="50" selected>`) {
 		t.Error("items-per-page select missing or wrong selection")
 	}
 	// the page-size form keeps the sort and the filter

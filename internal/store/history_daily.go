@@ -359,6 +359,10 @@ var histInvariants = []histInvariant{
 		WHERE x.to_at IS NULL AND NOT EXISTS (SELECT 1 FROM containers c WHERE c.host = h.name AND c.name = x.container)`},
 	{name: "hist_digests marked retired while a container deployment is open", query: `SELECT COUNT(*) FROM hist_digests d WHERE d.retired_at IS NOT NULL
 		AND EXISTS (SELECT 1 FROM container_deploy x WHERE x.digest_id = d.id AND x.to_at IS NULL)`},
+	{name: "image_life.run differs from the open container deployments of its digest", needs: "image_life",
+		query: `SELECT (SELECT COUNT(*) FROM image_life l INDEXED BY il_run WHERE l.run = 1
+		AND NOT EXISTS (SELECT 1 FROM container_deploy x WHERE x.digest_id = l.digest_id AND x.to_at IS NULL))
+		+ (SELECT COUNT(*) FROM image_life l WHERE l.run = 0 AND l.digest_id IN (SELECT digest_id FROM container_deploy WHERE to_at IS NULL))`},
 	{name: "image_transitions: negative counts or same digest", query: `SELECT COUNT(*) FROM image_transitions WHERE fixed < 0 OR introduced < 0 OR from_digest_id = to_digest_id`},
 	{name: "digest_gaps: unknown digest, until before from, or two open gaps", query: `SELECT
 		(SELECT COUNT(*) FROM digest_gaps WHERE digest_id NOT IN (SELECT id FROM hist_digests) OR (until_at IS NOT NULL AND until_at < from_at) OR kind NOT IN ('failed', 'limits'))

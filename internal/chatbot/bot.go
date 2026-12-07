@@ -42,6 +42,15 @@ const (
 	maxSyncBytes      = 8 << 20
 	maxBackoffWait    = 5 * time.Minute
 	defaultSyncWait   = 30 * time.Second
+	syncTimelineLimit = 100
+	maxGapPages       = 3 // /messages pages fetched back for one limited room
+	gapPageSize       = 100
+	maxRetryWait      = 60 * time.Second // longest wait on a 429 hint
+	sendAttempts      = 4
+	syncAttempts      = 3
+	noticeWindow      = time.Minute
+	maxNoticeSenders  = 1000
+	seenIDs           = 1024
 	answerTimeout     = 90 * time.Second
 )
 
@@ -91,6 +100,8 @@ type Options struct {
 	Timeout time.Duration
 	// SyncWait is the long-poll time (default 30s); Backoff the first retry wait (default 2s).
 	SyncWait, Backoff time.Duration
+	// Sleep waits between retries of a rate-limited request (default: a real timer).
+	Sleep func(ctx context.Context, d time.Duration) error
 	// RoomGap is the least time between two replies in one room (default 3s),
 	// PerMinute the most replies per minute overall (default 20).
 	RoomGap   time.Duration
@@ -105,11 +116,15 @@ type Bot struct {
 	rooms   map[string]Room
 	senders map[string]bool
 	self    string
-	start   time.Time
 	link    notify.LinkPolicy
 
 	roomLast map[string]time.Time
 	sent     []time.Time
+	noticed  map[string]time.Time // sender -> last "rate limited" notice
+
+	lastTS  map[string]int64 // room -> newest handled origin_server_ts (homeserver clock only)
+	seen    map[string]bool
+	seenOrd []string
 }
 
 // New validates the options.
@@ -146,7 +161,7 @@ func New(o Options) (*Bot, error) {
 		o.PerMinute = 20
 	}
 	b := &Bot{o: o, base: strings.TrimRight(o.Homeserver, "/"), rooms: map[string]Room{}, senders: map[string]bool{},
-		roomLast: map[string]time.Time{}, link: notify.LinkPolicy{PublicURL: o.PublicURL, AllowHTTP: o.AllowHTTP}}
+		roomLast: map[string]time.Time{}, noticed: map[string]time.Time{}, lastTS: map[string]int64{}, seen: map[string]bool{}, link: notify.LinkPolicy{PublicURL: o.PublicURL, AllowHTTP: o.AllowHTTP}}
 	b.client = notify.NewHTTPClient(o.SyncWait + o.Timeout)
 	for _, r := range o.Rooms {
 		if !notify.ValidRoomID.MatchString(r.ID) {
@@ -165,7 +180,8 @@ func (b *Bot) header() map[string]string {
 }
 
 func (b *Bot) get(ctx context.Context, path string, limit int64) ([]byte, error) {
-	return notify.Do(ctx, b.client, time.Second, limit, http.MethodGet, b.base+path, b.header(), nil, b.o.Token.Reveal())
+	rp := notify.RetryPolicy{Backoff: time.Second, Attempts: syncAttempts, MaxWait: maxRetryWait, Sleep: b.o.Sleep}
+	return notify.DoRetry(ctx, b.client, rp, limit, http.MethodGet, b.base+path, b.header(), nil, b.o.Token.Reveal())
 }
 
 // setup learns the bot's own user id and drops the rooms it cannot read.
@@ -216,7 +232,7 @@ func (b *Bot) filter() string {
 		"account_data": map[string]any{"types": []string{}},
 		"room": map[string]any{
 			"rooms":        ids,
-			"timeline":     map[string]any{"types": []string{"m.room.message"}, "limit": 50},
+			"timeline":     map[string]any{"types": []string{"m.room.message"}, "limit": syncTimelineLimit},
 			"state":        map[string]any{"types": []string{}},
 			"ephemeral":    map[string]any{"types": []string{}},
 			"account_data": map[string]any{"types": []string{}},
@@ -249,7 +265,9 @@ type syncResp struct {
 	Rooms     struct {
 		Join map[string]struct {
 			Timeline struct {
-				Events []syncEvent `json:"events"`
+				Events    []syncEvent `json:"events"`
+				Limited   bool        `json:"limited"`
+				PrevBatch string      `json:"prev_batch"`
 			} `json:"timeline"`
 		} `json:"join"`
 	} `json:"rooms"`
@@ -273,10 +291,63 @@ func (b *Bot) sync(ctx context.Context, since string, wait time.Duration) (*sync
 	return &r, nil
 }
 
+// gap returns the events that a limited sync left out, oldest first. It pages
+// back with /messages from prev_batch, at most maxGapPages pages. It stops at
+// the newest event the bot has already handled in this room (homeserver
+// timestamps only, never the local clock) and at events it has seen.
+func (b *Bot) gap(ctx context.Context, roomID, from string, first []syncEvent) []syncEvent {
+	floor := b.lastTS[roomID]
+	if floor == 0 || from == "" {
+		return nil // nothing handled yet in this run: no safe place to stop
+	}
+	inFirst := map[string]bool{}
+	for _, e := range first {
+		inFirst[e.EventID] = true
+	}
+	var out []syncEvent
+	for page := 0; page < maxGapPages && from != ""; page++ {
+		q := url.Values{}
+		q.Set("dir", "b")
+		q.Set("from", from)
+		q.Set("limit", strconv.Itoa(gapPageSize))
+		q.Set("filter", `{"types":["m.room.message"]}`)
+		raw, err := b.get(ctx, "/_matrix/client/v3/rooms/"+url.PathEscape(roomID)+"/messages?"+q.Encode(), maxSyncBytes)
+		if err != nil {
+			b.o.Log.Warn("cannot read the gap of a limited sync", "room", roomID, "err", err)
+			break
+		}
+		var r struct {
+			Chunk []syncEvent `json:"chunk"`
+			End   string      `json:"end"`
+		}
+		if json.Unmarshal(raw, &r) != nil || len(r.Chunk) == 0 {
+			break
+		}
+		done := false
+		for _, e := range r.Chunk { // newest first
+			if e.TS <= floor {
+				done = true
+				break
+			}
+			if !b.seen[e.EventID] && !inFirst[e.EventID] {
+				out = append(out, e)
+			}
+		}
+		if done {
+			break
+		}
+		from = r.End
+	}
+	slices.Reverse(out)
+	if len(out) > 0 {
+		b.o.Log.Info("limited sync: answering questions from the gap", "room", roomID, "events", len(out))
+	}
+	return out
+}
+
 // Run syncs until ctx ends. It returns nil on a cancelled context and an error
 // only when no room is usable at all.
 func (b *Bot) Run(ctx context.Context) error {
-	b.start = b.o.Now()
 	fails := 0
 	wait := func() bool {
 		d := b.o.Backoff << min(fails, 20)
@@ -365,7 +436,12 @@ func (b *Bot) Run(ctx context.Context) error {
 			if !ok {
 				continue
 			}
-			for _, ev := range jr.Timeline.Events {
+			evs := jr.Timeline.Events
+			if jr.Timeline.Limited {
+				b.o.Log.Warn("sync timeline was limited, reading the gap", "room", roomID)
+				evs = append(b.gap(ctx, roomID, jr.Timeline.PrevBatch, evs), evs...)
+			}
+			for _, ev := range evs {
 				b.handle(ctx, room, ev)
 			}
 		}
@@ -432,10 +508,14 @@ func (b *Bot) handle(ctx context.Context, room Room, ev syncEvent) {
 	case ev.Content.RelatesTo.RelType == "m.replace":
 		skip("edit")
 		return
-	case ev.EventID == "" || ev.TS < b.start.UnixMilli():
-		skip("older than the bot's start")
+	case ev.EventID == "" || b.seen[ev.EventID]:
+		skip("no id or already handled")
 		return
 	}
+	// The first sync of a start only stores its position (nothing from history
+	// is answered), so no wall-clock check is needed: a homeserver clock that
+	// runs fast or slow cannot drop a fresh question.
+	b.markSeen(room.ID, ev)
 	body := ev.Content.Body
 	if ev.Content.RelatesTo.InReplyTo.EventID != "" {
 		body = stripReplyFallback(body)
@@ -443,19 +523,32 @@ func (b *Bot) handle(ctx context.Context, room Room, ev syncEvent) {
 	if r := []rune(body); len(r) > maxBodyRunes {
 		body = string(r[:maxBodyRunes])
 	}
-	cves := extractCVEs(body, maxCVEsPerMessage)
-	urls := ExtractURLs(body, maxArticleURLs) // links are always answered, with or without the LLM
+	cves := extractCVEs(body, 1000)
+	urls := ExtractURLs(body, 1000) // links are always answered, with or without the LLM
 	if len(cves) == 0 && len(urls) == 0 {
 		skip("nothing to look up")
 		return
 	}
-	if !b.allowReply(room.ID) {
+	// Say what is left out, so that nobody reads the reply as complete.
+	var limits []*line
+	if len(cves) > maxCVEsPerMessage {
+		limits = append(limits, newLine().T("Note: only the first "+strconv.Itoa(maxCVEsPerMessage)+" of "+strconv.Itoa(len(cves))+
+			" CVE ids were looked up. Ask for the others in another message."))
+		cves = cves[:maxCVEsPerMessage]
+	}
+	if len(urls) > maxArticleURLs {
+		limits = append(limits, newLine().T("Note: only the first "+strconv.Itoa(maxArticleURLs)+" of "+strconv.Itoa(len(urls))+
+			" links were read. Send the others in another message."))
+		urls = urls[:maxArticleURLs]
+	}
+	if ok, wait := b.allowReply(room.ID); !ok {
 		b.o.Log.Warn("chatbot rate limit: reply dropped", "room", room.ID)
+		b.notifyLimited(ctx, room.ID, ev, wait)
 		return
 	}
 	actx, cancel := context.WithTimeout(ctx, answerTimeout)
 	defer cancel()
-	rp := b.compose(actx, room, cves, urls)
+	rp := b.compose(actx, room, cves, urls, limits)
 	if rp == nil {
 		return
 	}
@@ -464,11 +557,25 @@ func (b *Bot) handle(ctx context.Context, room Room, ev syncEvent) {
 	}
 }
 
+// markSeen remembers a handled event (bounded) and the newest timestamp of its room.
+func (b *Bot) markSeen(roomID string, ev syncEvent) {
+	b.seen[ev.EventID] = true
+	b.seenOrd = append(b.seenOrd, ev.EventID)
+	if len(b.seenOrd) > seenIDs {
+		delete(b.seen, b.seenOrd[0])
+		b.seenOrd = b.seenOrd[1:]
+	}
+	if ev.TS > b.lastTS[roomID] {
+		b.lastTS[roomID] = ev.TS
+	}
+}
+
 // allowReply applies the limits: one reply per RoomGap per room, PerMinute overall.
-func (b *Bot) allowReply(roomID string) bool {
+// When it says no, wait is the time until a reply is possible.
+func (b *Bot) allowReply(roomID string) (ok bool, wait time.Duration) {
 	now := b.o.Now()
 	if t, ok := b.roomLast[roomID]; ok && now.Sub(t) < b.o.RoomGap {
-		return false
+		return false, b.o.RoomGap - now.Sub(t)
 	}
 	keep := b.sent[:0]
 	for _, t := range b.sent {
@@ -478,11 +585,35 @@ func (b *Bot) allowReply(roomID string) bool {
 	}
 	b.sent = keep
 	if len(b.sent) >= b.o.PerMinute {
-		return false
+		return false, time.Minute - now.Sub(b.sent[0])
 	}
 	b.sent = append(b.sent, now)
 	b.roomLast[roomID] = now
-	return true
+	return true, 0
+}
+
+// notifyLimited tells a sender that the question was dropped, at most once
+// for each sender and noticeWindow, so the notice cannot be used to flood.
+func (b *Bot) notifyLimited(ctx context.Context, roomID string, ev syncEvent, wait time.Duration) {
+	now := b.o.Now()
+	if t, ok := b.noticed[ev.Sender]; ok && now.Sub(t) < noticeWindow {
+		return
+	}
+	if len(b.noticed) >= maxNoticeSenders {
+		for k, t := range b.noticed {
+			if now.Sub(t) >= noticeWindow {
+				delete(b.noticed, k)
+			}
+		}
+	}
+	b.noticed[ev.Sender] = now
+	secs := int((wait + time.Second - 1) / time.Second)
+	secs = max(secs, 1)
+	rp := &reply{}
+	rp.add(newLine().T("Rate limited: I did not look this up. Please ask again in " + strconv.Itoa(secs) + " s."))
+	if err := b.send(ctx, roomID, ev.EventID, rp); err != nil {
+		b.o.Log.Warn("chatbot rate limit notice failed", "room", roomID, "err", err)
+	}
 }
 
 type replyEvent struct {
@@ -507,6 +638,8 @@ func (b *Bot) send(ctx context.Context, roomID, replyTo string, rp *reply) error
 		return errors.New("no random txn id")
 	}
 	target := b.base + "/_matrix/client/v3/rooms/" + url.PathEscape(roomID) + "/send/m.room.message/pwbot-" + hex.EncodeToString(id[:])
-	_, err = notify.Do(ctx, b.client, time.Second, 64<<10, http.MethodPut, target, b.header(), body, b.o.Token.Reveal())
+	// Same txn id on every try, so a retry after a lost answer cannot post twice.
+	rp2 := notify.RetryPolicy{Backoff: time.Second, Attempts: sendAttempts, MaxWait: maxRetryWait, Sleep: b.o.Sleep}
+	_, err = notify.DoRetry(ctx, b.client, rp2, 64<<10, http.MethodPut, target, b.header(), body, b.o.Token.Reveal())
 	return err
 }

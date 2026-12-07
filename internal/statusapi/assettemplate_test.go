@@ -12,7 +12,6 @@ import (
 func TestStatusTemplateHasAssetItemsAndTriggers(t *testing.T) {
 	for _, tc := range []struct{ file, tmpl, prefix string }{
 		{"patchsight-status-template.yaml", "PatchSight status", "patchsight"},
-		{"patchwarden-status-template.yaml", "patchwarden status", "patchwarden"}, // legacy name, remove after migration
 	} {
 		t.Run(tc.prefix, func(t *testing.T) { checkAssetTemplate(t, tc.file, tc.tmpl, tc.prefix) })
 	}

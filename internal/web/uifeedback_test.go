@@ -64,7 +64,7 @@ func TestContainersPageShortensDigests(t *testing.T) {
 	if !strings.Contains(b, `title="`+d1+`"`) || !strings.Contains(b, "sha256:cccccccccccc…") {
 		t.Error("digest not shortened with the full value in title")
 	}
-	if strings.Contains(strings.ReplaceAll(b, `title="`+d1+`"`, ""), d1) {
+	if strings.Contains(strings.ReplaceAll(strings.ReplaceAll(b, `title="`+d1+`"`, ""), `/images/`+d1, ""), d1) {
 		t.Error("full digest still rendered in the page text")
 	}
 }

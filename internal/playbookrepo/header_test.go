@@ -159,14 +159,3 @@ func TestConfigValidators(t *testing.T) {
 		}
 	}
 }
-
-// Playbooks written before the rename carry "# patchwarden:" (legacy name, remove after migration).
-func TestParseHeaderLegacyName(t *testing.T) {
-	m, found, err := ParseHeader("---\n# patchwarden: fixes=os_update; description=old header\n")
-	if err != nil || !found || len(m.Fixes) != 1 || m.Description != "old header" {
-		t.Fatalf("legacy header: %+v %v %v", m, found, err)
-	}
-	if _, _, err := ParseHeader("# patchwarden: fixes=os_update\n# patchsight: fixes=reboot\n"); err == nil {
-		t.Error("a legacy and a new header together must count as two header lines")
-	}
-}

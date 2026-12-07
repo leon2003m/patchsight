@@ -167,13 +167,25 @@ func (s *Store) FeedbackCounts(ctx context.Context) (map[string]int, error) {
 // (state "" = every state): newest first by proposal id, the order of the
 // /proposals page. It also returns the number of matching proposals.
 func (s *Store) ListProposalsPageScoped(ctx context.Context, sc Scope, state string, limit, offset int) ([]Proposal, int, error) {
-	const from = ` FROM proposals WHERE (?1='' OR state=?1) AND `
+	return s.proposalsPage(ctx, proposalsInState, state, sc, limit, offset)
+}
+
+// proposalsInState and proposalsNotInState are the FROM/WHERE parts of the two paged proposal lists
+// (?1 is the state argument, the scope condition follows).
+const (
+	proposalsInState    = ` FROM proposals WHERE (?1='' OR state=?1) AND `
+	proposalsNotInState = ` FROM proposals WHERE state<>?1 AND `
+)
+
+// proposalsPage returns one page (newest first by id) of the proposals selected by from with the
+// state argument arg, and the number of matching proposals.
+func (s *Store) proposalsPage(ctx context.Context, from, arg string, sc Scope, limit, offset int) ([]Proposal, int, error) {
 	scope := hostScopeSQL("host", "?2")
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+from+scope, state, sc.json()).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+from+scope, arg, sc.json()).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	ps, err := queryAll(ctx, s.db, `SELECT `+proposalCols+from+scope+` ORDER BY id DESC LIMIT ?3 OFFSET ?4`,
-		func(r *sql.Rows, p *Proposal) error { return scanProposal(r, p) }, state, sc.json(), limit, offset)
+		func(r *sql.Rows, p *Proposal) error { return scanProposal(r, p) }, arg, sc.json(), limit, offset)
 	return ps, total, err
 }

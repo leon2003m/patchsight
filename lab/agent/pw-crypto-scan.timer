@@ -1,0 +1,11 @@
+[Unit]
+Description=PatchSight: daily crypto inventory of this host
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+RandomizedDelaySec=2h
+OnBootSec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

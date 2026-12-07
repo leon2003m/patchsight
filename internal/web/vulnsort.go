@@ -11,16 +11,19 @@ import (
 // (listing.go), not the client-side script, which would sort severities
 // alphabetically.
 
-var vulnCVESpec = listSpec{Path: "/vulns", DefPer: 100, Cols: []listCol{
+var vulnCVESpec = listSpec{Path: "/vulns", DefPer: 25, Cols: []listCol{
 	{Key: "id", Label: "CVE"}, {Key: "priority", Label: "Priority"}, {Key: "severity", Label: "Severity", DescFirst: true},
 	{Key: "whynow", Label: "Why now"}, {Key: "hosts", Label: "Hosts", DescFirst: true}, {Key: "findings", Label: "Findings", DescFirst: true},
 	{Key: "pkgs", Label: "Packages"}, {Key: "fix", Label: "Fix available"}, {Key: "vendor", Label: "Vendor says"},
 }}
 
-var vulnFindSpec = listSpec{Path: "/vulns", DefPer: 100, Cols: []listCol{
+var vulnFindSpec = listSpec{Path: "/vulns", DefPer: 25, Cols: []listCol{
 	{Key: "id", Label: "CVE"}, {Key: "priority", Label: "Priority"}, {Key: "severity", Label: "Severity", DescFirst: true},
-	{Key: "host", Label: "Host and location"}, {Key: "package", Label: "Package"}, {Key: "fix", Label: "Fixed in"}, {Key: "whynow", Label: "Why now"},
-	{Key: "attack", Label: "Attack path"}, {Key: "vex", Label: "Vendor and VEX"}, {Key: "seen", Label: "First seen"}, {Key: "status", Label: "Status"}, {Label: "Action", NoSort: true},
+	{Key: "host", Label: "Host and location"}, {Key: "package", Label: "Package"}, {Key: "fix", Label: "Fixed in"},
+	{Key: "seen", Label: "First seen"}, {Label: "Details", NoSort: true},
+	// the detail fields sit in the closed "details" of a row: their sort keys are in the "Also sort by" bar
+	{Key: "whynow", Label: "Why now", BarOnly: true}, {Key: "attack", Label: "Attack path", BarOnly: true},
+	{Key: "vex", Label: "Vendor and VEX", BarOnly: true}, {Key: "status", Label: "Status", BarOnly: true},
 }}
 
 // sortKey is the store sort key of the request ("" = the urgency order).

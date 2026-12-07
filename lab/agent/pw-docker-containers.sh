@@ -104,9 +104,9 @@ if [ -n "${PW_DOCKER_HOST:-}" ]; then
 elif [ -r /etc/patchsight/docker-host ]; then
   DOCKER_HOST=$(head -n1 /etc/patchsight/docker-host)
   export DOCKER_HOST
-elif [ -r /etc/patchwarden/docker-host ]; then # legacy name, remove after migration
-  DOCKER_HOST=$(head -n1 /etc/patchwarden/docker-host)
-  export DOCKER_HOST
+elif [ -r /etc/patchwarden/docker-host ]; then
+  echo "/etc/patchwarden/docker-host is no longer read: move it to /etc/patchsight/docker-host" >&2
+  exit 1
 fi
 
 # Plain assignment so a failing docker call aborts the script (set -e); a

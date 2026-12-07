@@ -39,8 +39,12 @@ What `make check` does:
 3. `staticcheck` is a code linter (a style and bug checker). `make check` skips it with a hint if it is not installed.
 4. The security scans `gosec` (finds unsafe code patterns) and `govulncheck` (finds known holes in your dependencies) run.
    `make check` fails if they are missing. This is because `make check` runs `make sec`.
+5. `make dupl` runs the clone gate. It uses `dupl` to find copy-paste in product Go code (files that are not `_test.go`, under `cmd/` and `internal/`, but not the test-only helpers in `internal/testsupport/`).
+   A clone is a run of 50 or more tokens that appears again with the same shape. A new clone group fails the gate.
+   Merge the copies into one helper. The known groups are in `ci/dupl.baseline`. The baseline does not hold line numbers, so an unrelated edit does not change it.
+   If you have to keep a clone, run `sh scripts/dupl-check.sh --update` and explain the reason in the commit message.
 
-Install the last two scan tools with `make sec-tools`. This command needs network access, because it downloads them with `go install`.
+Install the scan tools (`gosec`, `govulncheck`, `deadcode`, `dupl`) with `make sec-tools`. This command needs network access, because it downloads them with `go install`.
 
 If your system temp directory is small or read-only, point Go at another folder. Make the folder first:
 
@@ -77,6 +81,10 @@ See [docs/QUICKSTART.md](docs/QUICKSTART.md). It is opt-in (you start it yoursel
 
 ### Rules that are easy to break
 
+- All data about a host comes from Zabbix. PatchSight does not scan hosts and does not manage hosts.
+  To get new data from a host, add an item to the Zabbix template (an agent item or a `UserParameter`).
+  Do not add network probes or other collectors in PatchSight that connect to hosts. Changes on hosts
+  (updates, fixes) go through Ansible, not through PatchSight.
 - Every web route is declared in `internal/web/routes.go` with a role (a route is a web address that PatchSight serves,
   and a role is `viewer` or `admin`). A test fails if a route has no role. Run it with `make test`.
 - Every table in the UI must be sortable.

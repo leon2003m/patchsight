@@ -17,11 +17,11 @@
 {{if .PkgQuery}}
 {{if gt .Pkgs.Total 1}}{{template "sortbar" .List}}{{end}}
 {{range .Pkgs.Groups}}
-<h2>{{.Name}} <small>{{.Kind}}</small>{{if gt (len .Versions) 1}} <small>{{len .Versions}}{{if .MoreVersions}}+{{end}} versions</small>{{end}}</h2>
+<h2><a href="/package?name={{.Name | urlquery}}&amp;kind={{.Kind | urlquery}}">{{.Name}}</a> <small>{{.Kind}}</small>{{if gt (len .Versions) 1}} <small>{{len .Versions}}{{if .MoreVersions}}+{{end}} versions</small>{{end}}</h2>
 {{$n := index $.PkgOpenVulns .Name}}<p class="pkgnote">{{if $n}}<a href="/vulns?q={{.Name | urlquery}}"><strong>{{$n}} open vulnerabilit{{if eq $n 1}}y{{else}}ies{{end}}</strong></a> in this package: see the list{{else}}<small><a href="/vulns?q={{.Name | urlquery}}">vulnerabilities for this name</a></small>{{end}}</p>
 <div class="card tw"><table class="compact pkgtable">
 <tr><th>Version</th><th class="num">Hosts</th><th>Host names</th></tr>
-{{range .Versions}}<tr><td class="txt ver">{{.Version}}</td><td class="num">{{.Hosts}}</td><td class="hostlist">{{range $i, $h := .HostNames}}{{if $i}}, {{end}}<a href="/hosts/{{$h}}">{{$h}}</a>{{end}}{{if gt .Hosts (len .HostNames)}} and {{sub .Hosts (len .HostNames)}} more{{end}}</td></tr>
+{{range .Versions}}<tr><td class="txt ver">{{.Version}}</td><td class="num">{{.Hosts}}</td><td class="hostlist">{{$fold := gt .Hosts 8}}{{range $i, $h := .HostNames}}{{if or (not $fold) (lt $i 6)}}{{if $i}}, {{end}}<a href="/hosts/{{$h}}">{{$h}}</a>{{end}}{{end}}{{if $fold}}<details class="more"><summary>+{{sub .Hosts 6}} more</summary>{{range $i, $h := .HostNames}}{{if ge $i 6}}{{if gt $i 6}}, {{end}}<a href="/hosts/{{$h}}">{{$h}}</a>{{end}}{{end}}{{if gt .Hosts (len .HostNames)}}, and {{sub .Hosts (len .HostNames)}} more not listed{{end}}</details>{{else if gt .Hosts (len .HostNames)}} and {{sub .Hosts (len .HostNames)}} more{{end}}</td></tr>
 {{end}}</table></div>
 {{if .MoreVersions}}<p><small>and {{.MoreVersions}} more version(s) not listed</small></p>{{end}}
 {{end}}
@@ -29,7 +29,7 @@
 {{if .PkgHideVersions}}<p><small>Every package on this page has one version, so the Versions column is not shown.</small></p>{{end}}
 <div class="card tw"><table class="compact pkgtable" data-serversort>
 <tr>{{template "sorthead" .List}}</tr>
-{{range .Pkgs.Rows}}<tr><td class="pkgname"><a href="/packages?q={{.Name | urlquery}}&amp;kind={{.Kind | urlquery}}">{{.Name}}</a></td><td>{{.Kind}}</td>{{if not $.PkgHideVersions}}<td class="num">{{.Versions}}</td>{{end}}<td class="num">{{.Hosts}}</td><td class="num" data-label="Open CVEs">{{if .OpenCVEs}}<a href="/vulns?q={{.Name | urlquery}}" title="Open CVEs of this package: list on /vulns">{{.OpenCVEs}}</a>{{else}}0{{end}}{{if .HostKernelCVEs}}<br><small class="mut" title="The kernel CVEs of a system container (lxc) are counted apart: the running kernel is the one of its host. They are not in the number above.">+ {{.HostKernelCVEs}} in the host kernel</small>{{end}}</td><td data-label="Worst severity">{{if .OpenCVEs}}<span class="sev-{{sevname .Worst}}">{{sevname .Worst}}</span>{{else}}<span class="mut">none</span>{{end}}</td></tr>
+{{range .Pkgs.Rows}}<tr><td class="pkgname"><a href="/package?name={{.Name | urlquery}}&amp;kind={{.Kind | urlquery}}">{{.Name}}</a></td><td>{{.Kind}}</td>{{if not $.PkgHideVersions}}<td class="num">{{.Versions}}</td>{{end}}<td class="num">{{.Hosts}}</td><td class="num" data-label="Open CVEs">{{if .OpenCVEs}}<a href="/vulns?q={{.Name | urlquery}}" title="Open CVEs of this package: list on /vulns">{{.OpenCVEs}}</a>{{else}}0{{end}}{{if .HostKernelCVEs}}<br><small class="mut" title="The kernel CVEs of a system container (lxc) are counted apart: the running kernel is the one of its host. They are not in the number above.">+ {{.HostKernelCVEs}} in the host kernel</small>{{end}}</td><td data-label="Worst severity">{{if .OpenCVEs}}<span class="sev-{{sevname .Worst}}">{{sevname .Worst}}</span>{{else}}<span class="mut">none</span>{{end}}</td></tr>
 {{end}}</table></div>
 {{end}}
 {{template "pager" .List}}

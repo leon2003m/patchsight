@@ -68,14 +68,7 @@ func (l *Loop) deliverAssessments(ctx context.Context, t Target) bool {
 		}
 	}
 	advance := func(last int64) bool {
-		if last == cur {
-			return true
-		}
-		if err := src.AdvanceAssessmentCursor(ctx, t.Name, last); err != nil {
-			l.fail(ctx, b, t.Name, "store assessment cursor", err)
-			return false
-		}
-		return true
+		return l.advanceWith(ctx, b, t.Name, "store assessment cursor", src.AdvanceAssessmentCursor, cur, last)
 	}
 	last, skipped := cur, 0
 	for i := 0; i < len(evs); {

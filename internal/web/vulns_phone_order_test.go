@@ -34,7 +34,7 @@ func TestVulnsDoNowSaysReboot(t *testing.T) {
 	e.srv.vulnDB = func() vuln.DBStatus { return vuln.DBStatus{Present: true, UpdatedAt: time.Now()} }
 	e.h = e.srv.Handler()
 	body := vulnsBody(e, "/vulns")
-	if !strings.Contains(body, "Reboot to activate 1 fixed CVE") {
+	if !strings.Contains(body, `<td>Reboot needed</td><td class="num"><a href="/vulns?kernel=reboot">1</a></td>`) {
 		t.Errorf("Do now does not ask for the reboot")
 	}
 }

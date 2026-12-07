@@ -51,7 +51,7 @@ func TestMaintainerVEXLabelEscapedAndFindingStaysListed(t *testing.T) {
 	e := newVEXEnv(t)
 	for _, path := range []string{"/vulns?view=findings", "/hosts/alpha-web/vulns"} {
 		body := do(e, "GET", path, hdr("g@x", "patchsight-viewer"), nil).Body.String()
-		if strings.HasPrefix(path, "/vulns") && !strings.Contains(plainHeads(body), "<th>Vendor and VEX</th>") {
+		if strings.HasPrefix(path, "/vulns") && !strings.Contains(body, "sort=vex") {
 			t.Errorf("%s: no VEX header", path)
 		}
 		if strings.Contains(body, "<script>alert") || strings.Contains(body, "OpenVEX <b>") {

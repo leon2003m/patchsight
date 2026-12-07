@@ -479,19 +479,23 @@ type listHostsIn struct {
 
 // HostItem is one host.
 type HostItem struct {
-	Name           string   `json:"name"`
-	OS             string   `json:"os"`
-	IPs            []string `json:"ips"`
-	RebootRequired *bool    `json:"reboot_required,omitempty"`
-	Packages       int      `json:"packages"`
-	Upgradable     int      `json:"upgradable"`
-	Containers     int      `json:"containers"`
-	Scanned        bool     `json:"scanned" jsonschema:"false until a CVE scan succeeded: then the vuln counts mean nothing"`
-	VulnTotal      int      `json:"vuln_total"`
-	VulnCritical   int      `json:"vuln_critical"`
-	VulnHigh       int      `json:"vuln_high"`
-	VulnNoFix      int      `json:"vuln_no_fix"`
-	UpdatedAt      string   `json:"updated_at"`
+	Name              string   `json:"name"`
+	OS                string   `json:"os"`
+	IPs               []string `json:"ips"`
+	RebootRequired    *bool    `json:"reboot_required,omitempty"`
+	Packages          int      `json:"packages"`
+	Upgradable        int      `json:"upgradable"`
+	Containers        int      `json:"containers"`
+	Scanned           bool     `json:"scanned" jsonschema:"false until a CVE scan succeeded: then the vuln counts mean nothing"`
+	VulnTotal         int      `json:"vuln_total" jsonschema:"open findings of the host's OS packages only (not container images: see image_vuln_*)"`
+	VulnCritical      int      `json:"vuln_critical" jsonschema:"critical findings of the host's OS packages only (not container images)"`
+	VulnHigh          int      `json:"vuln_high" jsonschema:"high findings of the host's OS packages only (not container images)"`
+	VulnNoFix         int      `json:"vuln_no_fix" jsonschema:"findings of the host's OS packages only that have no fix yet. Container image findings are not counted here: see image_vuln_fixable and list_fix_actions"`
+	ImageVulnTotal    int      `json:"image_vuln_total" jsonschema:"open findings in the images of the containers that run on the host, one per container and finding, not_affected assessments taken out. Not part of vuln_total"`
+	ImageVulnCritical int      `json:"image_vuln_critical" jsonschema:"critical findings counted in image_vuln_total"`
+	ImageVulnHigh     int      `json:"image_vuln_high" jsonschema:"high findings counted in image_vuln_total"`
+	ImageVulnFixable  int      `json:"image_vuln_fixable" jsonschema:"findings counted in image_vuln_total (without not_affected ones) that have a fixed version, i.e. a newer image fixes them. Details: list_fix_actions"`
+	LastReportAt      string   `json:"last_report_at" jsonschema:"newest Zabbix time of any item of the host, i.e. when Zabbix last received data from it (not when PatchSight synced); empty = unknown"`
 }
 
 // ListHostsOut is the answer of list_hosts.
@@ -523,7 +527,8 @@ func (s *server) listHosts(c Caller) func(context.Context, *mcp.CallToolRequest,
 			}
 			out.Hosts = append(out.Hosts, HostItem{Name: h.Name, OS: plain(h.OS.Pretty, 120), IPs: ips, RebootRequired: h.RebootRequired,
 				Packages: h.Packages, Upgradable: h.Upgradable, Containers: h.Containers, Scanned: h.Scanned,
-				VulnTotal: h.VulnTotal, VulnCritical: h.VulnCritical, VulnHigh: h.VulnHigh, VulnNoFix: h.VulnNoFix, UpdatedAt: h.UpdatedAt})
+				VulnTotal: h.VulnTotal, VulnCritical: h.VulnCritical, VulnHigh: h.VulnHigh, VulnNoFix: h.VulnNoFix,
+				ImageVulnTotal: h.ImageTotal, ImageVulnCritical: h.ImageCritical, ImageVulnHigh: h.ImageHigh, ImageVulnFixable: h.ImageFixable, LastReportAt: h.ReportedAt})
 		}
 		return nil, out, nil
 	}
@@ -767,6 +772,7 @@ func (s *server) newServer(c Caller) *mcp.Server {
 		}), true, s.listVulns(c))
 	tool(srv, s, c, "list_fix_actions",
 		"List what can be fixed now on the hosts of the caller's tenants: one row is one thing to do on one host. A host_package row is an upgradable package (action upgrade, kernel or remove, with fix_clear and reboot_needed). "+
+			"A host_language_package row is a pypi, npm, composer or other language package found on the host (action manual_update, ecosystem, never fix_clear): no apt action exists, a person updates it. stale_data on a row means the host's last scan failed or the container list is old: the row is still real. "+
 			"A container row is a container whose image has findings with a fixed version: a pull only helps if the image was rebuilt upstream. "+
 			"The rows are the open findings of /vulns that have a fix (assessed, parked and VEX-lowered findings are not in it). bucket is the box of /vulns: do_now (\"Package updates to install now\"), matters (critical, high or unknown severity) or background. "+
 			"Default: bucket do_now and matters, every tier. Order: host, location, name. Page with next_cursor until it is absent; there is no offset and no cap on the whole list. "+
@@ -775,7 +781,7 @@ func (s *server) newServer(c Caller) *mcp.Server {
 			"tier":     map[string]any{"type": "array", "description": "only these tiers (default: all)", "items": map[string]any{"type": "string", "enum": store.Tiers}, "maxItems": len(store.Tiers)},
 			"bucket":   map[string]any{"type": "array", "description": "only these buckets (default: do_now and matters)", "items": map[string]any{"type": "string", "enum": []string{BucketDoNow, BucketMatters, BucketBackground}}, "maxItems": 3},
 			"host":     hostProp,
-			"location": enumProp("only host packages or only containers (default: both)", LocHostPackage, LocContainer),
+			"location": enumProp("only host rows (apt packages and language packages: the location of a row says which) or only containers (default: both)", LocHostPackage, LocContainer),
 			"limit":    intProp(fmt.Sprintf("page size (default %d)", DefaultFixLimit), 1, MaxFixLimit),
 			"cursor":   cursorProp,
 		}), true, s.listFixActions(c))

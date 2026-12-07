@@ -370,10 +370,16 @@ func (s *Store) histTouchDigest(ctx context.Context, tx *sql.Tx, digest, ref str
 
 // histHostID is the hist_hosts id of a host name (0 = none).
 func histHostID(ctx context.Context, tx *sql.Tx, name string) (int64, error) {
-	var id int64
-	err := tx.QueryRowContext(ctx, `SELECT id FROM hist_hosts WHERE name=?`, name).Scan(&id)
+	return scalarOrZero[int64](ctx, tx, `SELECT id FROM hist_hosts WHERE name=?`, name)
+}
+
+// scalarOrZero runs a query that selects one value; no row gives the zero value.
+func scalarOrZero[T any](ctx context.Context, tx *sql.Tx, q string, args ...any) (T, error) {
+	var v T
+	err := tx.QueryRowContext(ctx, q, args...).Scan(&v)
 	if err == sql.ErrNoRows {
-		return 0, nil
+		var zero T
+		return zero, nil
 	}
-	return id, err
+	return v, err
 }

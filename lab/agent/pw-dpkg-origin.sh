@@ -1,7 +1,9 @@
 #!/bin/bash
 # patchsight.dpkg.origin  -- ZABBIX-KEYS "dpkg-origin" v1
 #   @distro\tknown|unknown
-#   <name>\t<version>\t<origin>          (only packages NOT from a Debian/Ubuntu archive)
+#   <name>\t<version>\t<origin>\t<label>\t<repo>   (only packages NOT from a Debian/Ubuntu archive)
+#   origin = Release o=, label = Release l= (may be empty), repo = "host/path suite" of the apt source
+#   (no scheme, no user info, no query; may be empty). Servers before this change reject these rows: update the server first.
 #
 # Which installed packages did NOT come from Debian or Ubuntu? Trivy only knows
 # distro packages, so for these a CVE scan result of "0" means "not covered".
@@ -12,7 +14,9 @@
 # archive has o=Debian or o=Ubuntu. Then, for the INSTALLED version of each
 # package, the sources are looked at:
 #   * any source with o=Debian / o=Ubuntu   -> distro package, not reported
-#   * else the first other source's o= value -> reported with that origin
+#   * else the first other source's o= value -> reported with that origin, its l= label and its
+#     repository (host and path of the URL, and the suite n= or a=): repositories built with aptly,
+#     reprepro or freight have placeholder origins, the address tells them apart
 #   * else only /var/lib/dpkg/status         -> reported as "dpkg-status"
 #     (locally installed .deb, or a version no archive carries any more)
 # If no Debian/Ubuntu archive is configured, or apt's lists are missing, the
@@ -48,6 +52,21 @@ pols=$(<"$tmp/pols")
 printf '#pw-v1 dpkg-origin\n'
 printf '%s\n@@SPLIT\n%s\n' "$files" "$pols" | awk '
   BEGIN { OFS = "\t" }
+  function rf(line, k,   v) {                # value of one Release field, e.g. o= or l=
+    if (match(line, "(^|[ ,])" k "=[^,]*")) { v = substr(line, RSTART, RLENGTH); sub("^[ ,]?" k "=", "", v); return v }
+    return ""
+  }
+  function repoid(key, suite,   u, n, kf) {  # "host/path suite" from "URL suite/component arch Packages"
+    n = split(key, kf, " "); u = kf[1]
+    if (u !~ /^[A-Za-z][A-Za-z0-9+.-]*:\/\//) return ""   # file:, cdrom: and the like carry no address
+    sub(/^[^:]*:\/\//, "", u)
+    sub(/[?#].*$/, "", u)
+    if (match(u, /^[^\/]*@/)) u = substr(u, RLENGTH + 1)    # never keep user:password@
+    sub(/\/+$/, "", u)
+    if (suite == "" && n >= 2) { suite = kf[2]; sub(/\/.*$/, "", suite) }
+    if (suite == "." || suite == "./") suite = ""
+    return (suite == "" ? u : u " " suite)
+  }
   /^@@SPLIT$/ { phase = 2; next }
   phase != 2 {                               # "Package files:" section
     if ($0 ~ /^Package files:/)   { inpf = 1; next }
@@ -57,6 +76,9 @@ printf '%s\n@@SPLIT\n%s\n' "$files" "$pols" | awk '
       o = ""
       if (match($0, /(^|[ ,])o=[^,]*/)) { o = substr($0, RSTART, RLENGTH); sub(/^[ ,]?o=/, "", o) }
       org[key] = o
+      lab[key] = rf($0, "l")
+      st = rf($0, "n"); if (st == "") st = rf($0, "a")
+      repo[key] = repoid(key, st)
       if (o == "Debian" || o == "Ubuntu") known = 1
     }
     next
@@ -72,7 +94,7 @@ printf '%s\n@@SPLIT\n%s\n' "$files" "$pols" | awk '
     if (src == "/var/lib/dpkg/status") next
     o = (src in org) ? org[src] : ""
     if (o == "Debian" || o == "Ubuntu") { distro[pkg] = 1; next }
-    if (!(pkg in other)) other[pkg] = (o == "" ? "unlabeled" : o)
+    if (!(pkg in other)) { other[pkg] = (o == "" ? "unlabeled" : o); olab[pkg] = lab[src]; orepo[pkg] = repo[src] }
   }
   END {
     print "@distro", (known ? "known" : "unknown")
@@ -84,7 +106,10 @@ printf '%s\n@@SPLIT\n%s\n' "$files" "$pols" | awk '
       if (name in done) continue
       done[name] = 1
       o = (p in other) ? other[p] : "dpkg-status"
+      l = olab[p]; r = orepo[p]
       gsub(/[^A-Za-z0-9._+-]/, "_", o); o = substr(o, 1, 64)
-      print name, ver[p], o
+      gsub(/[^A-Za-z0-9._+-]/, "_", l); l = substr(l, 1, 64)
+      gsub(/[^A-Za-z0-9._+\/: ~-]/, "_", r); r = substr(r, 1, 200)
+      print name, ver[p], o, l, r
     }
   }'

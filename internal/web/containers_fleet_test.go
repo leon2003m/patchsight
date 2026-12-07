@@ -36,7 +36,7 @@ func TestContainersFleetPage(t *testing.T) {
 		}
 	}
 	// row expand: single-host count links to the host, rows carry the toggle markup
-	for _, want := range []string{`<td class="num"><a href="/hosts/web1">1</a></td>`, `data-expand`, `data-toggle aria-expanded="false"`, `<tr class="usesrow" hidden><td colspan="6">`} {
+	for _, want := range []string{`<td class="num"><a href="/hosts/web1">1</a></td>`, `data-expand`, `data-toggle aria-expanded="false"`, `<tr class="usesrow" hidden><td colspan="8">`} {
 		if !strings.Contains(b, want) {
 			t.Errorf("page lacks row-expand markup %q", want)
 		}

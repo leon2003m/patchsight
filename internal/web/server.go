@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"patchsight/internal/advisory"
+	"patchsight/internal/cryptolibs"
 	"patchsight/internal/exploit"
 	"patchsight/internal/inventory"
 	"patchsight/internal/playbook"
@@ -44,6 +45,7 @@ const maxBodyBytes = 64 << 10
 // refresh state (counters are masked per scope in refreshBanner) and the audit
 // write.
 type webStore interface {
+	cryptoReads // crypto exposure pages (crypto.go)
 	AuditKeyed() bool
 	AuditVerifiedOK() bool
 	CheckProblems() []store.CheckProblem
@@ -61,6 +63,14 @@ type webStore interface {
 	OverviewScoped(ctx context.Context, sc store.Scope) (store.Overview, error)
 	ListHostNamesScoped(ctx context.Context, sc store.Scope) ([]store.HostSummary, error)
 	HostsPageScoped(ctx context.Context, sc store.Scope) (store.HostsPage, error)
+	StartPageScoped(ctx context.Context, sc store.Scope) (store.StartPage, error)
+	// The SLA clock (sla.go, sla_image.go, sla_list.go).
+	OverdueScoped(ctx context.Context, sc store.Scope, days [store.SLATiers]int, limit int) (store.Overdue, error)
+	OverdueImagesScoped(ctx context.Context, sc store.Scope, days [store.SLATiers]int) (store.Overdue, error)
+	OverdueListScoped(ctx context.Context, sc store.Scope, days [store.SLATiers]int, f store.OverdueFilter) ([]store.OverdueRow, error)
+	HostOverdue(ctx context.Context, sc store.Scope, host string, days [store.SLATiers]int) (store.Overdue, error)
+	HostOverdueImages(ctx context.Context, sc store.Scope, host string, days [store.SLATiers]int) (store.Overdue, error)
+	ImageOverdue(ctx context.Context, sc store.Scope, digest string, days [store.SLATiers]int) (store.Overdue, error)
 	ListAssetsScoped(ctx context.Context, sc store.Scope) ([]store.AssetRow, error)
 	ListAssetFindingsScoped(ctx context.Context, sc store.Scope) ([]store.AssetFinding, error)
 	AssetFeedStates(ctx context.Context, sc store.Scope) (map[string]store.FeedState, error)
@@ -92,8 +102,22 @@ type webStore interface {
 	HistoryEvents(ctx context.Context, sc store.Scope, host string, from, to time.Time, l store.HistList) (store.HistEvents, error)
 	HistoryHostCVE(ctx context.Context, sc store.Scope, host, vuln string) (*store.HistHostCVE, error)
 	PackageInventoryScoped(ctx context.Context, sc store.Scope, f store.PackageFilter) (store.PackageInventory, error)
+	HostActNowVulnsScoped(ctx context.Context, sc store.Scope, host string) (map[string]bool, error)
+	PackageHostsScoped(ctx context.Context, sc store.Scope, kind, name, sortKey string, desc bool, limit, offset int) (store.PackageHostsPage, error)
+	CryptoLibrariesScoped(ctx context.Context, sc store.Scope, set *cryptolibs.Set, f store.CryptoLibFilter) (store.CryptoLibPage, error)
+	CryptoLibraryUsersScoped(ctx context.Context, sc store.Scope, set *cryptolibs.Set, lib store.CryptoLibKey, f store.CryptoUsersFilter) (store.CryptoUsersPage, error)
+	ListFirmware(ctx context.Context, sc store.Scope, f store.FirmwareFilter, so store.FirmwareSort, pg store.CryptoPage) (store.CryptoRowsPage[store.FirmwareRow], error)
+	FirmwareCoverage(ctx context.Context, sc store.Scope) (store.FirmwareCover, error)
+	FirmwareNotCovered(ctx context.Context, sc store.Scope, limit int) ([]store.FirmwareGapRow, error)
+	FirmwareChanges(ctx context.Context, sc store.Scope, host string, limit int) ([]store.FirmwareChange, error)
+	FirmwareHostDetail(ctx context.Context, sc store.Scope, host string) (store.FirmwareHost, []store.FirmwareRow, bool, error)
+	FirmwareInUse(ctx context.Context, sc store.Scope) (bool, error)
 	OpenGroupsByPackageScoped(ctx context.Context, sc store.Scope, query string, names []string) (map[string]int, error)
 	ContainerInventoryScoped(ctx context.Context, sc store.Scope, f store.ContainerFilter) (store.ContainerInventory, error)
+	ContainerListScoped(ctx context.Context, sc store.Scope, f store.ContainerListFilter) (store.ContainerList, error)
+	ImageDetailScoped(ctx context.Context, sc store.Scope, digest, sort string, desc bool, offset, limit int) (store.ImageDetail, error)
+	SourcesScoped(ctx context.Context, sc store.Scope, f store.SourceFilter) (store.SourceList, error)
+	SourceDetailScoped(ctx context.Context, sc store.Scope, origin, tab, sort string, desc bool, offset, limit int) (store.SourceDetail, error)
 	// Patch history reads of the CVE timeline and day pages (history_cve.go).
 	HistoryAsOf(ctx context.Context, sc store.Scope, q store.HistAsOfQuery) (*store.HistAsOf, error)
 	HistoryCVE(ctx context.Context, sc store.Scope, vuln string, mode store.HistMode) (*store.HistCVE, error)
@@ -109,6 +133,7 @@ type webStore interface {
 	HistorySevSeries(ctx context.Context, sc store.Scope, host string, from, to int64) ([]store.HistSevDay, error)
 	HistoryRuleDays(ctx context.Context) ([]store.RuleDay, error)
 	HistoryOpenCVEsOnDay(ctx context.Context, sc store.Scope, end int64, sortKey string, desc bool, limit, offset int) ([]store.HistOpenCVE, int, error)
+	EnsureHistOpen(ctx context.Context, sc store.Scope, end int64) error
 	HistoryHostOpenOnDay(ctx context.Context, sc store.Scope, host string, end, now int64, sortKey string, desc bool, limit, offset int) ([]store.HistLife, int, error)
 	HistoryPackageLives(ctx context.Context, sc store.Scope, pkg string, now int64, sortKey string, desc bool, limit, offset int) ([]store.HistLife, int, error)
 	HistoryHostCoverage(ctx context.Context, sc store.Scope, host string, end int64) (store.HistState, string, error)
@@ -186,6 +211,11 @@ type Options struct {
 	// History shows the History nav entry (history.enabled). The history pages
 	// stay reachable either way; without capture they show what was recorded.
 	History bool
+	// SLA are the SLA limits in days (act-now, high, rest) of [sla]; nil = the clock is off and the UI
+	// shows no overdue part.
+	SLA *[store.SLATiers]int
+	// CryptoLibs is the crypto library list of /crypto/libraries (nil = the built-in list).
+	CryptoLibs *cryptolibs.Set
 	// AssetsNVD says an NVD feed is configured (nvd.url); without it the NVD
 	// part of every non-SaaS asset shows as missing.
 	AssetsNVD bool
@@ -247,6 +277,8 @@ type Server struct {
 	approvals    bool
 	assets       bool
 	history      bool
+	sla          *[store.SLATiers]int
+	cryptoLibs   *cryptolibs.Set
 	assetsNVD    bool
 	assetsCSAF   map[string]bool
 	semaphoreURL string
@@ -273,7 +305,7 @@ func New(o Options) (*Server, error) {
 		store: o.Store, tenants: o.Tenants, runner: o.Runner, log: o.Log,
 		adminGroup: o.AdminGroup, viewerGroup: o.ViewerGroup,
 		cookieSecure: o.CookieSecure, logoutURL: cmp.Or(o.LogoutURL, "/oauth2/sign_out"), vulnDB: o.VulnDB, refreshMax: o.RefreshMaxAge, started: time.Now(), csrfKey: newKey(32),
-		assets: o.Assets, history: o.History, assetsNVD: o.AssetsNVD, assetsCSAF: nameSet(o.AssetsCSAF), approvals: o.Approvals, semaphoreURL: o.SemaphoreURL, playbook: o.Playbook, playbookRepo: o.PlaybookRepo, updateCover: o.UpdateCover, assessExpiry: o.AssessExpiry,
+		assets: o.Assets, history: o.History, sla: o.SLA, cryptoLibs: cmp.Or(o.CryptoLibs, cryptolibs.Default()), assetsNVD: o.AssetsNVD, assetsCSAF: nameSet(o.AssetsCSAF), approvals: o.Approvals, semaphoreURL: o.SemaphoreURL, playbook: o.Playbook, playbookRepo: o.PlaybookRepo, updateCover: o.UpdateCover, assessExpiry: o.AssessExpiry,
 		repoDetect: o.RepoDetect, updateCheck: o.UpdateCheck, aiSuggest: o.AISuggest, rank: o.Rank, rankStatus: o.RankStatus, pages: map[string]*template.Template{},
 	}
 	if o.ReadStore != nil {
@@ -286,8 +318,8 @@ func New(o Options) (*Server, error) {
 		}
 		s.publicOrigin = u.Scheme + "://" + u.Host
 	}
-	for _, name := range []string{"hosts", "host", "approvals", "vulns", "cve", "proposals", "proposal", "assess", "assess_bulk", "assets", "asset", "packages", "containers", "host_vulns", "host_software", "host_containers", "host_facts", "history_host", "history_cve", "history_day", "history_changes", "history_trends", "history_overview", "history_package", "error"} {
-		t, err := template.New(name).Funcs(template.FuncMap{"lower": strings.ToLower, "deref": func(b *bool) bool { return *b }, "sub": func(a, b int) int { return a - b }, "add": func(a, b int) int { return a + b }, "mul": func(a, b int) int { return a * b }, "ts": tsLabel, "shortdigest": shortDigest, "wbr": wbr, "refsOf": refsOf, "ctrrow": ctrrow, "mod": func(a, b int) int { return a % b }, "min": func(a, b int) int { return min(a, b) },
+	for _, name := range []string{"start", "hosts", "host", "approvals", "vulns", "cve", "proposals", "proposal", "assess", "assess_bulk", "assets", "asset", "packages", "package", "crypto_libs", "crypto_lib", "crypto", "crypto_endpoint", "firmware", "containers", "image", "overdue", "sources", "source", "host_vulns", "host_software", "host_containers", "host_facts", "history_host", "history_cve", "history_day", "history_changes", "history_trends", "history_overview", "history_package", "error"} {
+		t, err := template.New(name).Funcs(template.FuncMap{"lower": strings.ToLower, "pathesc": url.PathEscape, "deref": func(b *bool) bool { return *b }, "sub": func(a, b int) int { return a - b }, "add": func(a, b int) int { return a + b }, "mul": func(a, b int) int { return a * b }, "ts": tsLabel, "shortdigest": shortDigest, "wbr": wbr, "refsOf": refsOf, "ctrrow": ctrrow, "mod": func(a, b int) int { return a % b }, "min": func(a, b int) int { return min(a, b) },
 			"pct": func(f float64) string { return strconv.FormatFloat(f*100, 'f', 1, 64) + "%" },
 			// limittext: the fixed sentence for a scan limit code (never text from Trivy)
 			"limittext": store.LimitText,
@@ -331,7 +363,12 @@ func New(o Options) (*Server, error) {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range s.Routes() {
-		mux.Handle(rt.Method+" "+rt.Path, s.guard(rt))
+		pattern := rt.Method + " " + rt.Path
+		h := s.guard(rt)
+		if RouteWrap != nil {
+			h = RouteWrap(pattern, h)
+		}
+		mux.Handle(pattern, h)
 	}
 	return securityHeaders(mux)
 }
@@ -386,7 +423,7 @@ func (s *Server) guard(rt Route) http.Handler {
 			return
 		}
 		sess := s.session(w, r, id)
-		w = &pageCtx{ResponseWriter: w, theme: themeValue(r), palette: paletteValue(r)}
+		w = &pageCtx{ResponseWriter: w, theme: themeValue(r), palette: paletteValue(r), skin: skinValue(r)}
 		if rt.Method == http.MethodGet {
 			markPhoneRequest(w, r)
 		}
@@ -418,6 +455,7 @@ func (s *Server) render(w http.ResponseWriter, status int, page string, data pag
 	if p, ok := w.(*pageCtx); ok {
 		data.Theme = p.theme
 		data.Palette = p.palette
+		data.Skin = p.skin
 	}
 	data.KillSwitch = s.approvals && s.runner.KillSwitchActive()
 	data.ApprovalsOn = s.approvals
@@ -469,7 +507,17 @@ func navFor(page string) string {
 		return "proposals"
 	case "asset":
 		return "assets"
-	case "packages", "containers", "assets", "approvals":
+	case "source":
+		return "sources"
+	case "image":
+		return "containers"
+	case "overdue":
+		return "vulns"
+	case "package":
+		return "packages"
+	case "crypto", "crypto_endpoint", "crypto_libs", "crypto_lib":
+		return "crypto"
+	case "start", "packages", "containers", "sources", "assets", "approvals", "firmware":
 		return page
 	}
 	return ""

@@ -76,7 +76,7 @@ func OpenReadPool(w *Store, conns int) (*Store, error) {
 	}
 	r := &Store{
 		db: db, now: w.now, path: w.path, analysisOnly: w.analysisOnly, advisories: w.advisories,
-		auditKey: w.auditKey, auditFailed: w.auditFailed, histCheck: w.histCheck, assessExpiry: w.assessExpiry, vexOn: w.vexOn, vexEPSS: w.vexEPSS, parkDays: w.parkDays, thirdOn: w.thirdOn, hist: w.hist, funnelWait: w.funnelWait,
+		auditKey: w.auditKey, auditFailed: w.auditFailed, histCheck: w.histCheck, assessExpiry: w.assessExpiry, vexOn: w.vexOn, vexEPSS: w.vexEPSS, parkDays: w.parkDays, fakeClock: w.fakeClock, thirdOn: w.thirdOn, hist: w.hist, funnelWait: w.funnelWait,
 	}
 	w.reader = r
 	return r, nil

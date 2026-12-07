@@ -178,6 +178,48 @@ homeserver = ""                 # e.g. "https://matrix.example"; empty = off
 room_id = ""                    # internal room ID like "!abc:matrix.example", not the alias
 token_file = ""                 # bot access token, e.g. "secrets/matrix_token"
 
+# Email (SMTP). Same events and text as the chat targets. Off while host is empty.
+# Always encrypted, certificate always verified (system roots plus optional ca_file);
+# there is no option to skip that. STARTTLS is required with tls = "starttls".
+[notify.email]
+host = ""                       # e.g. "mail.example.org"; empty = off
+port = 0                        # 0 = 587 (starttls) or 465 (implicit)
+tls = "starttls"                # starttls | implicit
+ca_file = ""                    # optional extra CA (PEM), e.g. "secrets/internal-ca.pem"
+username = ""                   # optional SMTP AUTH PLAIN (only over TLS)
+password_file = ""              # e.g. "secrets/smtp_password"; needed with username
+from = ""                       # e.g. "patchsight@example.org"
+to = []                         # e.g. ["ops@example.org"]
+
+# Weekly digest: one summary mail per week to the [notify.email] recipients. Off by default.
+# Needs [notify] enabled and [notify.email]. The time is UTC. See docs/CONFIG.md.
+[notify.digest]
+enabled = false
+weekday = "monday"              # monday ... sunday
+hour = 8                        # 0-23, UTC
+top = 10                        # length of the top lists, 1-50
+
+# SLA clock: measures how long findings with a fix stay open, and adds an "overdue" part to the
+# weekly digest. Measurement only. Off by default. Needs [history] enabled. See docs/CONFIG.md.
+[sla]
+enabled = false
+act_now_days = 7                # days to fix: tier "now" or on KEV
+high_days = 30                  # tier "soon"
+rest_days = 90                  # all other tiers
+
+# Crypto library inventory (/crypto/libraries, docs/CRYPTO-LIBRARIES.md). On by default: it only reads
+# the inventory that PatchSight already has. The built-in list of package names can be changed:
+# "disable" drops built-in families; a [[crypto_libs.family]] block adds a family or, with the name of a
+# built-in one, replaces it. A pattern is a package name or a prefix with one * at the end (any case).
+# Lists: os (dpkg of a host, OS packages of an image), pypi, npm, composer; golang, java, cargo, nuget
+# are matched in container images only.
+# [crypto_libs]
+# disable = ["Botan"]
+# [[crypto_libs.family]]
+# name = "Company crypto"
+# os = ["libcompany-crypto*"]
+# pypi = ["company-crypto"]
+
 # Matrix chat bot (docs/REFERENCE.md "Chat questions (Matrix)"): answers a message with a CVE id
 # (and, with article_domains, a link to an advisory) in the Matrix rooms of
 # [notify]. It runs as its OWN process (`patchsight chatbot -config ...`), opens the
@@ -220,7 +262,7 @@ redirect_domains = ["share.google", "t.co", "bit.ly", "lnkd.in", "goo.gl", "news
 #
 # [[notify.target]]
 # name = "rocketchat:acme"
-# kind = "rocketchat"                    # rocketchat | matrix
+# kind = "rocketchat"                    # rocketchat | matrix | email
 # webhook_file = "secrets/acme_rocketchat_webhook"
 #
 # [[notify.target]]
@@ -229,6 +271,13 @@ redirect_domains = ["share.google", "t.co", "bit.ly", "lnkd.in", "goo.gl", "news
 # homeserver = "https://matrix.example"
 # room_id = "!acme:matrix.example"
 # token_file = "secrets/acme_matrix_token"
+#
+# [[notify.target]]
+# name = "email:acme"
+# kind = "email"                         # keys as in [notify.email]
+# host = "mail.example.org"
+# from = "patchsight@example.org"
+# to = ["acme-ops@example.org"]
 
 [semaphore]
 # false (V1, default): analysis only. No approve route or UI, nothing is started, no
@@ -389,6 +438,44 @@ epss_url = ""                   # e.g. "https://epss.empiricalsecurity.com/epss_
 refresh = "24h"                 # 1h..168h; a feed counts as stale after 3 x this long
 # allow_http = false            # lab only
 
+# Crypto inventory (docs/CRYPTO-EXPOSURE.md): which crypto algorithms the fleet offers (TLS, STARTTLS,
+# SSH, certificates, openssl.cnf), and a flag for every weak or quantum-vulnerable one. The data comes
+# from the Zabbix item patchsight.crypto.host: each host tests its own TLS ports with its own openssl and
+# reads its sshd settings (docs/ZABBIX-KEYS.md, "crypto"). PatchSight connects to no host for this.
+# A host without a current scan is UNKNOWN (not covered), never "clean". Off by default.
+[crypto]
+enabled = false
+# agent_max_age = "72h"         # 24h..720h; a host scan older than this makes the host not covered
+# network_probe = true          # Not set = the PatchSight network probe still runs (old behaviour) and a warning is logged.
+                                # Set false after the Zabbix agent rollout (hosts then send their own data). true = on.
+                                # The keys below (tls_ports ... exclude, and targets) only apply to this probe;
+                                # targets with network_probe = false is an error.
+# tls_ports = [443, 8443, 636, 993, 995, 465, 5986, 3269, 8006, 8007]   # TLS at once
+# starttls_ports = ["25=smtp", "587=smtp", "143=imap", "110=pop3", "21=ftp", "389=ldap", "5432=postgres", "5222=xmpp", "3389=rdp"]
+# ssh_ports = [22]
+# targets = ["pve1=192.0.2.10:8006", "mail=mail.example.test:25/smtp", "gw=192.0.2.20"]   # name=host[:port][/proto]; no port = all ports above
+# deep = true                   # enumerate every accepted protocol, cipher and group (many handshakes); false = negotiated values only
+# concurrency = 16              # 1..256 parallel connections
+# timeout = "5s"                # 1s..60s per connection
+# interval = "24h"              # 1h..168h between runs
+# jitter = "10m"                # random extra delay per run
+# probe_public = false          # public addresses are skipped (UNKNOWN "public, not opted in") unless true
+# public_include = ["host-b.example.test", "203.0.113.0/24"]   # public names or CIDRs that may be probed anyway
+# exclude = ["host-c.example.test", "198.51.100.0/24"]         # never probed
+# replace_default_rules = false # true = only the rules below, not the shipped ones
+# Policy rules (checked before the shipped rules, first match wins). Changing a rule re-rates
+# the stored observations at the next start, without a new scan.
+# [[crypto.rule]]
+# id        = "p256-high"
+# category  = "pubkey"          # pubkey signature kex cipher mac hash protocol compression port
+# algorithm = "ecdsa"           # glob; empty = any
+# param     = "P-256"           # glob on key size or curve; empty = any
+# min_bits  = 0                 # 0 = no bound; a bound matches only a known size
+# max_bits  = 0
+# severity  = "HIGH"            # HIGH MEDIUM LOW INFO
+# reason    = "owner decision"
+# tags      = ["quantum-vulnerable"]
+
 # Vendor verdicts (docs/VENDOR-VERDICTS.md): what the distribution itself says about a CVE
 # (will not fix, fix deferred, minor issue), shown as "Vendor says" next to findings. Display
 # only: a verdict never hides or re-counts a finding. Each source is an outbound HTTPS
@@ -451,3 +538,10 @@ enabled = false
 listen = "unix:/run/patchsight/mcp.sock"   # must differ from listen and status_listen
 allow_nonloopback = false
 allowed_origins = []            # browser origins allowed to call it; MCP clients send no Origin
+
+# Firmware inventory from the hosts (docs/FIRMWARE.md): system BIOS/UEFI, BMC, NICs, disks and fwupd devices,
+# delivered by the Zabbix item patchsight.firmware. PatchSight connects to no host for this. A host without
+# a current scan is not covered, never "up to date". Off by default.
+[firmware]
+enabled = false
+# agent_max_age = "72h"         # 24h..720h; a host scan older than this makes the host not covered

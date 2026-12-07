@@ -43,7 +43,8 @@ Check each item before you start. Each item has a reason.
 - **A reverse proxy with TLS in front.**
   - The compose stack in `deploy/` includes [Traefik](GLOSSARY.md#traefik) with ACME certificates.
     ACME is a standard for automatic certificates. Point Traefik at your own ACME CA (certificate authority) or at a public one.
-  - If you use another proxy, you must give it the same rules as `deploy/traefik-dynamic.yaml`:
+  - If you use another proxy (nginx, Caddy, HAProxy), use the mode "bring your own proxy" (section 6.5).
+    The bundled Traefik does not run in this mode. Give your proxy the same rules as `deploy/traefik-dynamic.yaml`:
     1. Send the UI to oauth2-proxy.
     2. Put `GET /api/v1/status` behind Basic Auth.
     3. Allow nothing else.
@@ -67,11 +68,59 @@ PatchSight gets all host data from Zabbix. This section prepares Zabbix.
 
 The template tells Zabbix which data to collect. The agent scripts collect the data on each host.
 
+The command `patchsight setup-zabbix` (section 2.2) does steps 1 and 2. You can also do them by hand. Step 3 is always necessary.
+
 1. In the Zabbix web UI, open Data collection, Templates, Import.
    Import `lab/zabbix/patchsight-template.yaml`.
 2. Link the template to every host that you want to analyse.
-3. On each of those hosts, install the agent scripts from `lab/agent/`.
-   Do these steps as the root user. Replace `<repo>` with the path of your PatchSight checkout.
+3. Install the agent scripts and set up the agent on each of those hosts. The hosts must have `zabbix-agent2`
+   installed. Use one of the three ways below.
+
+**Way 1, the Ansible playbook (the main way).** One command sets up the whole fleet.
+The playbook is `playbooks/agent-install.yml`. It uses only `ansible.builtin` modules and works on Debian, Ubuntu and
+the RHEL family. Run it from a PatchSight checkout, with your own inventory:
+
+    ansible-playbook -i inventory.ini playbooks/agent-install.yml -e pw_zabbix_server=proxy.example.com
+
+The playbook does these steps on each host:
+
+- It copies the scripts to `/usr/local/lib/patchsight/` as root-owned files (mode 0755) and `patchsight.conf` to
+  `/etc/zabbix/zabbix_agent2.d/` (mode 0644).
+- It deletes the old `patchwarden.conf`.
+- It sets `ServerActive=` and `Timeout=30` in `zabbix_agent2.conf`.
+- It does not change an existing `Server=` line. Existing passive checks keep working. The PatchSight items are
+  active items, so they do not need a change there.
+- It does not change an existing active `Hostname=` line, so the host keeps its name in Zabbix.
+  A host with no active `Hostname=` line gets the inventory host name.
+- It restarts `zabbix-agent2` only when it changed something.
+
+A second run changes nothing. Add `--check` to see what would change, without a change.
+These variables change the behavior:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `pw_zabbix_server` | none (required) | The Zabbix server or proxy for `ServerActive=`. |
+| `pw_zabbix_hostname` | not set | The host name in Zabbix (`Hostname=`). When set, it replaces an existing `Hostname=` line. When not set, an existing active line stays, and a host with none gets the inventory host name. |
+| `pw_active_only` | `false` | `true` deletes the `Server=` line. This turns passive checks off. Use it only when no other check on the host is passive. |
+| `pw_lang_scan` | `false` | `true` also installs and enables the language scan timer (step 4 below). |
+| `pw_crypto_scan` | `false` | `true` also installs and enables the daily crypto scan timer (for the crypto inventory; see [ZABBIX-KEYS.md](ZABBIX-KEYS.md), step 3b). |
+| `pw_hosts` | `all` | An inventory host or group. Use it to start with a few hosts. |
+| `pw_agent_src` | `lab/agent` of the checkout | The folder with the agent files. |
+
+Set `pw_zabbix_hostname` per host in the inventory only when you must change the Zabbix name of a host.
+
+**Way 2, the install script (no Ansible).** Copy the `lab/agent/` folder to the host. Run the script there as root:
+
+    sh install.sh --server proxy.example.com [--hostname NAME] [--active-only] [--lang-scan] [--crypto-scan]
+
+The script does the same steps as the playbook for this one host. `--hostname` replaces an existing `Hostname=` line. Without it, an existing active `Hostname=` line stays,
+and a host with none gets the output of `hostname`. `--active-only` deletes the `Server=` line (passive checks off).
+Without it, `Server=` stays.
+`--lang-scan` installs the language scan timer. `--crypto-scan` installs the daily crypto scan timer. `--no-restart` stops the agent restart. A second run changes nothing.
+Do not pipe the script from the network into a shell. Copy the folder and read the script first.
+
+**Way 3, by hand.** Use this way to see what the other ways do.
+Do these steps as the root user on each host. Replace `<repo>` with the path of your PatchSight checkout.
 
         install -d -m 0755 -o root -g root /usr/local/lib/patchsight
         install -m 0755 -o root -g root <repo>/lab/agent/pw-*.sh /usr/local/lib/patchsight/
@@ -83,19 +132,21 @@ The template tells Zabbix which data to collect. The agent scripts collect the d
    If you have the old `patchwarden.conf` on the host, delete it now. A key that is defined twice stops the agent.
 4. Optional, on hosts with Python, npm or composer packages: enable the language scan timer.
    A systemd timer runs the scan on a schedule.
-   The unit files `pw-lang-scan.service` and `pw-lang-scan.timer` are in `lab/agent/`.
-   Copy both to `/etc/systemd/system/` first (unverified: the repository does not document this copy step).
+   The playbook (`pw_lang_scan=true`) and the install script (`--lang-scan`) do this step for you.
+   By hand: the unit files `pw-lang-scan.service` and `pw-lang-scan.timer` are in `lab/agent/`.
+   Copy both to `/etc/systemd/system/` first, then run:
 
         systemctl daemon-reload
         systemctl enable --now pw-lang-scan.timer
 
-5. Open `zabbix_agent2.conf` on each host. Its usual path is `/etc/zabbix/zabbix_agent2.conf`.
+5. By hand only: open `zabbix_agent2.conf` on each host. Its usual path is `/etc/zabbix/zabbix_agent2.conf`.
    Use active checks only:
    - Set `ServerActive=` to your Zabbix server or proxy.
-   - Delete the `Server=` line, or comment it out with `#`. A `Server=` line turns on passive checks.
-   - Set `Hostname` to the host name in Zabbix.
+   - Optional: delete the `Server=` line, or comment it out with `#`. A `Server=` line turns on passive checks.
+     Do this only when no other check on the host is passive.
+   - Check that `Hostname` is the host name in Zabbix. Do not change a name that Zabbix already uses.
    - Set `Timeout=30`.
-6. Restart the agent: `systemctl restart zabbix-agent2`.
+6. By hand only: restart the agent: `systemctl restart zabbix-agent2`.
 
 A missing item shows as "unknown" in PatchSight. It never shows as "clean".
 Item formats are in [ZABBIX-KEYS.md](ZABBIX-KEYS.md).
@@ -107,6 +158,49 @@ PatchSight marks a host as "not covered" when a value is cut, damaged or older t
 PatchSight calls exactly three API methods: `host.get`, `item.get` and `history.get`.
 The API is the web interface that programs use. A token is a secret key that proves who the caller is.
 
+The command `patchsight setup-zabbix` does sections 2.2 and 2.3 and steps 1 and 2 of section 2.1 in one run.
+It uses the API of Zabbix 7.0 or 8.0. It needs a one-time admin token and the status password.
+
+1. In Zabbix, make a temporary API token for a user with the Super admin role.
+   Save it to a file, and delete the file and the token after the run:
+
+       printf '%s' 'PASTE-THE-ADMIN-TOKEN-HERE' > /tmp/zabbix_admin_token
+       chmod 600 /tmp/zabbix_admin_token
+
+2. Make the status password file (clear text). Section 4 explains the password. Use the same value there:
+
+       openssl rand -hex 24 | tr -d '\n' > /tmp/status_password
+       chmod 600 /tmp/status_password
+
+3. Run the command from your PatchSight checkout. Add `-dry-run` first: it prints the planned API calls and changes nothing.
+   Replace the values in `< >`:
+
+       patchsight setup-zabbix \
+         -url https://<zabbix host>/api_jsonrpc.php \
+         -admin-token-file /tmp/zabbix_admin_token \
+         -host-group "<host group 1>,<host group 2>" \
+         -patchsight-url https://<patchsight host> \
+         -status-password-file /tmp/status_password \
+         -token-out secrets/zabbix_token
+
+The command does these things. It finds each object by name, so you can run it again. A second run changes nothing.
+
+- It imports the two templates, unless they exist. The flag `-update-templates` imports them again.
+  On a Zabbix 7.0 server it changes the format line of the file from 8.0 to 7.0 first.
+- It makes the role "PatchSight read-only" (API allow list with exactly the three methods; every action and module denied; Zabbix demands one UI element, so only the dashboard stays allowed, and the user group switches the frontend off),
+  the user group "PatchSight read-only" (read permission on your host groups), the user `patchsight-ro` and one API token.
+  The group switches the web interface off for the user, so the user has no password.
+- It writes the token to `-token-out` (mode 0640). It never prints a token or a password.
+  Zabbix shows a token only once. If the token exists and the file is lost, add `-rotate-token` to make a new token.
+- It links the inventory template to every host in the host groups. Add `-no-template-link` to skip this.
+- It makes the host `patchsight-app` (a host cannot have the name of a template, so not `PatchSight`) with the status template and the four macros of section 2.3.
+  An existing secret macro stays as it is. Add `-update-password` to write it again.
+
+A host group that does not exist is an error, and nothing changes. An admin token without rights is an error too.
+Use `-status-host`, `-status-user`, `-inventory-template` and `-status-template` to change the defaults.
+
+By hand:
+
 1. In Zabbix, create a user role. Switch UI access off. Allow only those three API methods (the API allowlist).
 2. Create a user group with read permission on the host groups that PatchSight must see.
    Create a user in that group with the role.
@@ -116,6 +210,7 @@ The API is the web interface that programs use. A token is a secret key that pro
 ### 2.3 Status template
 
 The status template lets Zabbix read the health of PatchSight and raise alerts.
+The command in section 2.2 does steps 1 to 3. To do them by hand:
 
 1. In Zabbix, import `lab/zabbix/patchsight-status-template.yaml`.
 2. Link it to one host that represents PatchSight. A host without agent items is enough. The items are HTTP agent
@@ -123,6 +218,7 @@ The status template lets Zabbix read the health of PatchSight and raise alerts.
 3. On that host, set these macros (Zabbix variables):
    - `{$PW.STATUS.URL}` = `https://patchsight.example.com/api/v1/status`
    - `{$PW.STATUS.USER}` = `pw-status` (default)
+   - `{$PW.URL}` = `https://patchsight.example.com` (the web address of PatchSight, used for the host page link in alerts)
    - `{$PW.STATUS.PASSWORD}` as type "Secret text": the password that you create in section 4.
 4. Make sure the Zabbix server (or proxy) trusts the certificate of your PatchSight host.
    If a private CA made the certificate, add the root certificate of that CA to the trust store of the Zabbix server
@@ -130,23 +226,83 @@ The status template lets Zabbix read the health of PatchSight and raise alerts.
 
 The template delivers triggers (alert rules) for these events:
 
-- critical findings,
+- findings to patch now (a fix is available and the finding is critical, on the CISA KEV list or has a high EPSS score; priority High),
+- critical findings (information only: the count includes findings without a fix),
 - failed or stale scans,
 - coverage unknown,
 - PatchSight health problems: a stale Trivy database, a failing inventory refresh, no data, or a drop in the host count.
 
-## 3. Get the image and the files
+## 3. Get the source and run the setup script
 
-An image is the packaged program that Docker runs. You can build it from the source or pull a ready image.
-Follow the steps in this order.
+The setup script `deploy/init.sh` prepares everything that the stack needs. Section 4 and section 6 describe what it
+makes. You can skip the manual steps in sections 3 to 6 when you use the script.
 
-1. Get the source. Replace `<repository url>` with the address of the PatchSight git repository.
+1. Get the source. Replace `<repository url>` with the address of the PatchSight repository.
 
         git clone <repository url> /opt/patchsight/src
         cd /opt/patchsight/src
-        git checkout v0.1.0                        # use a release tag
+        git checkout v0.2.0                        # use a release tag
 
-2. Get the image. Choose option A or option B.
+2. Get your Zabbix API token (section 2.2) and your OIDC client secret (section 5). Have them ready.
+3. Run the script as the root user. The script needs `docker` and `openssl`.
+
+        sudo sh deploy/init.sh
+
+   The script asks for these values:
+   - the public DNS name of PatchSight,
+   - the Zabbix API address,
+   - the OIDC issuer address and the client ID,
+   - how you get certificates: `letsencrypt` (default), `acme` (your own ACME CA) or `proxy` (your own reverse proxy),
+   - the base folder (default `/opt/patchsight`),
+   - the Zabbix token and the OIDC client secret. The script does not show what you type.
+
+   The script does these things:
+   - It makes the folders with the correct modes.
+   - It makes the audit key, the cookie secret and the status password hash.
+   - It writes `deploy/.env` and `/opt/patchsight/config.toml` from the templates.
+   - It prints the status password **once**. Put it into the Zabbix macro `{$PW.STATUS.PASSWORD}` (section 2.3).
+   - It prints the command for the next step.
+
+4. To run the script without questions, give each value as a flag. `sh deploy/init.sh --help` lists all flags.
+   Each flag has an environment variable with the prefix `PW_INIT_`.
+
+        sudo sh deploy/init.sh --host patchsight.example.com \
+          --zabbix-url https://zabbix.example.com/api_jsonrpc.php \
+          --oidc-issuer https://keycloak.example.com/realms/main \
+          --zabbix-token-file /root/zabbix.token --oidc-secret-file /root/oidc.secret
+
+   The script is safe to run again. It never overwrites a secret, `deploy/.env` or `config.toml`.
+   It prints `kept` for each file that it does not change.
+   To change a value, edit the file, or delete the file and run the script again.
+
+5. Check the CA file.
+   - The script puts a CA file at `/opt/patchsight/ca/root_ca.crt`.
+   - With `letsencrypt` it copies the CA bundle of the host.
+   - With `acme` it copies the file that you give with `--ca-root-file`.
+   - If your OIDC provider uses a private CA, add the root certificate of that CA to this file.
+
+With the mode `proxy` the bundled Traefik does not run. The script prints a compose command with the extra file
+`deploy/compose.byo-proxy.yaml`. Use that command. Section 6.5 shows how to connect your own reverse proxy.
+
+### The image
+
+By default, `deploy/.env` names the release image `ghcr.io/<owner>/patchsight:latest`. `docker compose up` pulls it.
+Use `--image` to set a fixed tag, for example `ghcr.io/<owner>/patchsight:0.2.0`. A fixed tag is better for production.
+A release tag `vX.Y.Z` publishes the image tags `X.Y.Z` (no `v`) and `latest` (linux/amd64). The `main` branch publishes no image.
+
+To build the image on the host instead, run the script with `--build`. It sets `PW_IMAGE` to `patchsight:local`.
+Then run this command once before the first start:
+
+    docker compose -f deploy/compose.yaml --env-file deploy/.env build patchsight
+
+The build needs network access only for the Trivy download. The build checks the sha256 fingerprint of the
+download. The Go modules are vendored (copied into the repository).
+
+### Or by hand
+
+If you do not use the script, do these steps instead of step 3 to step 5 above.
+
+1. Get the image. Choose option A or option B.
    - **Option A (recommended): build.** `deploy/compose.yaml` names the image `patchsight:local` and has a build
      entry. This command builds it:
 
@@ -158,14 +314,14 @@ Follow the steps in this order.
    - **Option B: pull.** A release tag `vX.Y.Z` publishes the image tags `X.Y.Z` (no `v`) and `latest` (linux/amd64). The `main` branch publishes no image.
      Replace `<owner>` with the name of the GitHub account that owns the repository.
 
-         docker pull ghcr.io/<owner>/patchsight:0.1.0
+         docker pull ghcr.io/<owner>/patchsight:0.2.0
 
-     Then set `PW_IMAGE` in `deploy/.env` to `ghcr.io/<owner>/patchsight:0.1.0`.
+     Then set `PW_IMAGE` in `deploy/.env` to `ghcr.io/<owner>/patchsight:0.2.0`.
 
-   The compose file uses `pull_policy: never`. Compose never pulls an image by itself. The image must exist on the host first.
+   The compose file pulls a registry image when it is not on the host. It never pulls `patchsight:local`. Build that image first.
    If you build, you do not need to change `PW_IMAGE`. Its default is `patchsight:local`.
 
-Prepare the host files. This table explains each command first.
+Then prepare the host files. This table explains each command first.
 
 | Command | Effect |
 |---|---|
@@ -192,9 +348,13 @@ accepted. Set `PW_OIDC_USE_SYSTEM_TRUST=true` in `deploy/.env`.
 ## 4. Secrets
 
 A secret is a password or key. All secrets are files.
+The script `deploy/init.sh` (section 3) makes all of them.
+The rest of this section is for a manual install. It shows what the script does.
 The containers run as user ID 65532 and group ID 65532. The secret files must be readable by this user and group.
 Create them with `umask 077` (new files are private) or fix the modes afterwards.
 Keep them out of git and out of unencrypted backups.
+
+### Or by hand
 
 Go to the secrets folder first. The commands below write into the current folder.
 
@@ -266,6 +426,9 @@ It limits a login to 8 hours and checks the groups again every 15 minutes.
 ## 6. Configuration
 
 This section sets the values that make the stack fit your network.
+The script `deploy/init.sh` (section 3) fills `deploy/.env` and `config.toml` from your answers.
+Read sections 6.1 and 6.2 to change a value later, or when you install by hand.
+Sections 6.3 and 6.4 apply in both cases.
 
 ### 6.1 The settings file `deploy/.env`
 
@@ -275,6 +438,9 @@ Edit `deploy/.env`. This table gives the meaning of each value and an example.
 |---|---|---|
 | `PW_HOST` | The DNS name of PatchSight. | `patchsight.example.com` |
 | `PW_BIND_IP` | The address that the host uses for ports 443 and 80. `0.0.0.0` means all addresses. | `0.0.0.0` |
+| `PW_BYO_BIND_IP` | Only with `compose.byo-proxy.yaml` (section 6.5). The address for the UI port and the status port. | `127.0.0.1` |
+| `PW_BYO_UI_PORT` | Only with `compose.byo-proxy.yaml`. The port of oauth2-proxy. | `4180` |
+| `PW_BYO_STATUS_PORT` | Only with `compose.byo-proxy.yaml`. The port of the status bridge. It has no login. | `8081` |
 | `PW_OIDC_ISSUER` | The issuer address of your OIDC realm. It must equal the `issuer` field at `<issuer>/.well-known/openid-configuration`. | `https://keycloak.example.com/realms/main` |
 | `PW_OIDC_CLIENT_ID` | The client ID from section 5. | `patchsight` |
 | `PW_ACME_CA_SERVER` | The ACME directory address of your CA. | `https://ca.example.com/acme/acme/directory` |
@@ -352,35 +518,85 @@ Optional chat notifications and the chat bot have their own override files:
 To use one, add `-f deploy/compose.notify.yaml` after `-f deploy/compose.yaml` in every compose command.
 Rocket.Chat notifications, the bot and multi-tenancy are experimental.
 
+### 6.5 Bring your own proxy
+
+Use this mode when you already run a reverse proxy (nginx, Caddy, HAProxy or your own Traefik).
+The bundled Traefik does not run in this mode. Your proxy does the TLS and the routing.
+
+Auth stays the same. oauth2-proxy does the OIDC login. PatchSight trusts the headers of oauth2-proxy.
+**Point your proxy at oauth2-proxy. Never point it at PatchSight.** PatchSight has no TCP port. It listens on a
+unix socket that only oauth2-proxy and the status bridge can reach.
+
+1. Run `sh deploy/init.sh --tls proxy`. Or add the extra file to every compose command yourself:
+
+        docker compose -f deploy/compose.yaml -f deploy/compose.byo-proxy.yaml --env-file deploy/.env up -d
+
+   This mode needs Docker Compose 2.24 or newer.
+
+2. The extra file publishes two ports. The default bind address is `127.0.0.1`.
+
+   | Service | Default address | What your proxy sends to it |
+   |---|---|---|
+   | `oauth2-proxy` | `127.0.0.1:4180` | Everything, except the status path. |
+   | `status-bridge` | `127.0.0.1:8081` | Only `GET /api/v1/status`, after Basic Auth. |
+
+   To change them, set `PW_BYO_BIND_IP`, `PW_BYO_UI_PORT` and `PW_BYO_STATUS_PORT` in `deploy/.env`.
+   Use another bind address only when your proxy runs on another host. Then protect the path with a firewall.
+
+3. Configure your proxy with these rules:
+   - Send `GET /api/v1/status` to the status port. Require HTTP Basic Auth. Use the user `pw-status` and the
+     password hash from `status_htpasswd` (section 4). The status port has **no login of its own**.
+   - Send all other requests to the UI port.
+   - Keep the `Host` header. PatchSight checks the `Origin` of every form against `public_url` in `config.toml`.
+   - Set `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`.
+     oauth2-proxy ignores them (`--reverse-proxy=false`), so a client cannot fake them. They help your own logs.
+   - Use TLS. The login cookie has the `Secure` flag. Redirect port 80 to port 443.
+   - You do not need websocket settings. PatchSight does not use websockets.
+   - Set `PW_HOST` to the public name. oauth2-proxy builds the redirect address `https://<PW_HOST>/oauth2/callback` from it.
+     Register this address in the OIDC client (section 5).
+
+4. Use an example file. Replace the name `patchsight.example.com` in it.
+   - nginx: `deploy/byo-proxy/nginx.conf`
+   - Caddy: `deploy/byo-proxy/Caddyfile`
+
+   Both files were tested with a real oauth2-proxy and the status bridge.
+   A request to `/` returned a redirect to the OIDC login. `GET /api/v1/status` without a password returned 401.
+   A `POST` to the status path returned 403.
+
+5. Check that only your proxy can reach the ports. Run `docker ps --format '{{.Names}} {{.Ports}}'`.
+   Only `oauth2-proxy` and `status-bridge` may show a port. The bind address must be the one that you chose.
+
+For HAProxy or another proxy, copy the rules in step 3. They are the same as in `deploy/traefik-dynamic.yaml`.
+
 ## 7. Start
 
-Type these commands in `/opt/patchsight/src`. Step 3 shows the first start. Run the commands one at a time.
+Type the command in `/opt/patchsight/src`. If you built the image (`--build`), run the build command from section 3 first.
 
-1. Go to the source folder.
+    docker compose -f deploy/compose.yaml --env-file deploy/.env up -d
 
-        cd /opt/patchsight/src
+This one command does all of these things:
 
-2. Check the compose file. Exit code 0 means that the files are consistent. Check with `echo $?`.
+- It pulls the image, if `PW_IMAGE` names a registry image and the image is not on the host.
+- It gives the volumes to the container user.
+- It loads the Trivy database when the data volume has none (the job `trivy-db-init`). The first download is large
+  (the vulnerability database and the Java database, about 1 GB). Wait until the job ends.
+- It starts PatchSight, oauth2-proxy and Traefik. (With your own proxy, Traefik does not start. See section 6.5.)
 
-        docker compose -f deploy/compose.yaml --env-file deploy/.env config --quiet
+If the download fails, the stack still starts. The UI shows a banner that the database is missing.
+The log of the job shows the reason. Fix the network, then run the manual refresh below.
+The job does nothing when a database exists. PatchSight itself never downloads a database. The scans stay offline.
 
-3. Build the image if you chose option A in section 3.
+List all containers, also stopped ones (`ps -a`). `volume-init` and `trivy-db-init` exit with code 0. This is normal.
 
-        docker compose -f deploy/compose.yaml --env-file deploy/.env build patchsight
+    docker compose -f deploy/compose.yaml --env-file deploy/.env ps -a
 
-4. Start the stack.
+### Refresh the Trivy database
 
-        docker compose -f deploy/compose.yaml --env-file deploy/.env up -d
+The database gets old. Run the refresh job by hand, or every 6 hours:
 
-5. List all containers, also stopped ones (`ps -a`).
+    docker compose -f deploy/compose.yaml --env-file deploy/.env run --rm trivy-db
 
-        docker compose -f deploy/compose.yaml --env-file deploy/.env ps -a
-
-6. Load the Trivy database. Without it no scan runs, and the UI shows a banner.
-
-        docker compose -f deploy/compose.yaml --env-file deploy/.env run --rm trivy-db
-
-The last command runs `patchsight trivy-db-refresh`. It does these things:
+The job runs `patchsight trivy-db-refresh`. It does these things:
 
 - It downloads the database into a temporary folder.
 - It checks the database.
@@ -388,11 +604,17 @@ The last command runs `patchsight trivy-db-refresh`. It does these things:
 - It also refreshes the Java database (the list of known holes in Java libraries).
 
 Behind a mirror, pass `-java-db-repository` and `-- --db-repository`. The comments in `deploy/compose.yaml` show how.
+Use the same arguments in the service `trivy-db-init` if the first start also needs the mirror.
 
-Run the refresh every 6 hours. For example, use a systemd timer that runs the command above.
-Set up the timer like any systemd timer: write a `.service` file with the command and a `.timer` file with
+Set up the 6 hour run like any systemd timer: write a `.service` file with the command and a `.timer` file with
 `OnCalendar=*-*-* 00/6:00:00`.
 The UI warns when the database is older than 48 hours.
+
+### Or by hand: check the compose file first
+
+Exit code 0 means that the files are consistent. Check with `echo $?`.
+
+    docker compose -f deploy/compose.yaml --env-file deploy/.env config --quiet
 
 ## 8. First login
 
@@ -403,6 +625,30 @@ The UI warns when the database is older than 48 hours.
 3. Wait one poll interval. It is the time between two inventory reads from Zabbix. The default is 5 minutes.
    Then the hosts appear.
 4. After the first scan, the page `/vulns` lists findings. A finding is one CVE on one package on one host.
+
+### Check the install: patchsight doctor
+
+After the first start, run the doctor. It tells you if the install works and what to do next.
+
+    docker compose -f deploy/compose.yaml --env-file deploy/.env exec patchsight /patchsight doctor
+
+The doctor prints one line for each check. Each line starts with OK, WARN or FAIL, then the fact.
+A WARN or FAIL line also names the next step and the section of this guide that explains it.
+
+The doctor makes these checks:
+
+- The config file loads.
+- The database opens (read-only). The line shows the migration level.
+- The Zabbix API answers and the token can read hosts.
+- Zabbix shows hosts, and some of them sent a package inventory. The line shows the time of the newest inventory.
+- A scan finished. In the first minutes after the first start, a WARN here is normal.
+- The Trivy database exists. A WARN means that it is older than 12 hours.
+- The status listener is set.
+- The optional parts (LLM, chat, mail) are configured or not. The doctor sends no message and makes no LLM call.
+
+The exit code is 0 when all checks are OK, 1 when there is a WARN, and 2 when there is a FAIL.
+Add `-json` for machine output. The doctor writes nothing to the database or to Zabbix.
+It never prints a secret. It prints only "token set".
 
 ## 9. Health and status endpoints
 

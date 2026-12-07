@@ -196,3 +196,23 @@ func TestParseCPELowerCase(t *testing.T) {
 		t.Fatalf("%q %q %v", v, p, err)
 	}
 }
+
+func TestAssetsHardwareCPE(t *testing.T) {
+	asset := func(cpe, hw string) string {
+		return "[[asset]]\nid = \"a1\"\nname = \"A\"\nkind = \"saas\"\ncpe = \"" + cpe + "\"\nhardware_cpe = \"" + hw + "\"\n"
+	}
+	const fw, hw = "cpe:2.3:o:acme:gw_firmware:*:*:*:*:*:*:*:*", "cpe:2.3:h:acme:gw-200:-:*:*:*:*:*:*:*"
+	c, err := Load(writeAssets(t, "", asset(fw, hw)))
+	if err != nil || c.Assets[0].HWVendor != "acme" || c.Assets[0].HWProduct != "gw-200" {
+		t.Fatalf("valid hardware_cpe: %v", err)
+	}
+	for name, tc := range map[string]struct{ in, want string }{
+		"not hardware":        {asset(fw, "cpe:2.3:a:acme:tool:*:*:*:*:*:*:*:*"), "must be a hardware CPE"},
+		"on a hardware asset": {asset(hw, hw), "only allowed when"},
+		"no model":            {asset(fw, "cpe:2.3:h:acme:*:*:*:*:*:*:*:*:*"), "hardware_cpe"},
+	} {
+		if _, err := Load(writeAssets(t, "", tc.in)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		}
+	}
+}

@@ -290,9 +290,7 @@ type baseSource struct {
 
 // anyParked reports whether any group is parked at the cutoff.
 func (s *Store) anyParked(ctx context.Context, cutoff string) (bool, error) {
-	var n int
-	err := s.q().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM finding_groups g WHERE g.fixed_version='' AND g.first_seen<?1)`, cutoff).Scan(&n)
-	return n == 1, err
+	return s.queryPositive(ctx, `SELECT EXISTS (SELECT 1 FROM finding_groups g WHERE g.fixed_version='' AND g.first_seen<?1)`, cutoff)
 }
 
 // sourceFor picks the cve_agg rows that answer the filter, or none.
@@ -356,19 +354,21 @@ func (s *Store) baseRowCounts(ctx context.Context, f CombinedFilter, pairs [][2]
 	for i, p := range pairs {
 		ps[i] = pk{p[0], p[1]}
 	}
-	slices.SortFunc(ps, func(a, b pk) int { return cmp.Or(strings.Compare(a.V, b.V), strings.Compare(a.H, b.H)) })
+	slices.SortFunc(ps, func(a, b pk) int {
+		if a.V != b.V { // cmp.Or would compare the hosts of every pair too
+			return strings.Compare(a.V, b.V)
+		}
+		return strings.Compare(a.H, b.H)
+	})
 	pj, _ := json.Marshal(ps)
 	// the page rows and the headline ask for the same pairs: once per request
 	memo := f.Priority + "\x00" + string(pj)
-	if f.cache != nil && f.cache.pairs[memo] != nil {
-		return f.cache.pairs[memo], nil
+	if m := f.cache.getPairs(memo); m != nil {
+		return m, nil
 	}
 	defer func() {
-		if f.cache != nil && err == nil {
-			if f.cache.pairs == nil {
-				f.cache.pairs = map[string]map[[2]string]int{}
-			}
-			f.cache.pairs[memo] = out
+		if err == nil {
+			f.cache.setPairs(memo, out)
 		}
 	}()
 	where, args := f.groupWhere()
@@ -387,7 +387,24 @@ func (s *Store) baseRowCounts(ctx context.Context, f CombinedFilter, pairs [][2]
 	if f.Location != LocContainer {
 		// CROSS JOIN pins the order: the pairs drive and g is looked up by (vuln_id, host). With a plain
 		// JOIN the planner can drive from the search subquery and rescan the pairs for every group row.
-		rs, err := queryAll(ctx, s.q(), `SELECT g.vuln_id,g.host,COUNT(*) FROM json_each(?11) j CROSS JOIN finding_groups g ON g.host=json_extract(j.value,'$.H') AND g.vuln_id=json_extract(j.value,'$.V')`+where+hc+` GROUP BY 1,2`, scan, args...)
+		pq := `SELECT g.vuln_id,g.host,COUNT(*) FROM json_each(?11) j CROSS JOIN finding_groups g ON g.host=json_extract(j.value,'$.H') AND g.vuln_id=json_extract(j.value,'$.V')` + where + hc
+		rs, err := queryAllMemoHost(ctx, s, pq+` GROUP BY 1,2`, "finding_groups",
+			func(x *struct {
+				v, h string
+				n    int
+			}) string {
+				return x.h
+			}, scan, func(hosts []string) (string, []any) {
+				hs := hostSetOf(hosts)
+				var sub []pk // the pairs of these hosts drive the read
+				for _, p := range ps {
+					if hs[p.H] {
+						sub = append(sub, p)
+					}
+				}
+				sj, _ := json.Marshal(sub)
+				return withoutPrefilterAny(pq, "g", f.Query) + ` GROUP BY 1,2`, rowArgs(args, 11, string(sj))
+			}, args...)
 		if err != nil {
 			return nil, err
 		}

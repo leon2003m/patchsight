@@ -1,0 +1,260 @@
+---
+# patchsight: description=Install the PatchSight Zabbix agent scripts and set up zabbix_agent2.conf on a fleet (optional language scan timer)
+# Install the PatchSight agent side on every host of the inventory (or of one group). Run it again at any time: a
+# second run changes nothing. It works in --check mode.
+# Variables (set with -e, in the inventory or in group_vars):
+#   pw_zabbix_server   - required. The Zabbix server or proxy for ServerActive= (host, host:port, comma list,
+#                        or a semicolon list for a Zabbix cluster).
+#   pw_hosts           - optional, default all. The inventory host or group that the play runs on.
+#   pw_zabbix_hostname - optional. The host name in Zabbix (Hostname=). When set, it replaces an existing Hostname= line.
+#                        When not set, an existing active Hostname= line is kept; only a host with no active
+#                        Hostname= line gets inventory_hostname.
+#   pw_active_only     - optional, default false. true deletes the Server= line (turns passive checks off).
+#                        The default leaves Server= alone, so existing passive checks keep working.
+#   pw_lang_scan       - optional, default false. true installs and enables the language scan timer.
+#   pw_crypto_scan     - optional, default false. true installs and enables the crypto inventory timer
+#                        (daily; local TLS tests, sshd -T and openssl.cnf, read-only; docs/CRYPTO-EXPOSURE.md).
+#   pw_firmware_scan   - optional, default false. true installs and enables the firmware inventory timer
+#                        (daily; BIOS/UEFI, BMC, NICs, disks, fwupd; read-only; docs/FIRMWARE.md).
+#   pw_agent_src       - optional, default ../lab/agent next to this directory. The folder with the agent files.
+#   pw_agent_conf      - optional, default /etc/zabbix/zabbix_agent2.conf.
+#   pw_agent_conf_dir  - optional, default /etc/zabbix/zabbix_agent2.d (the folder that the Include= line reads).
+# Prerequisite: zabbix-agent2 is installed. This playbook does not install it.
+# Example: ansible-playbook -i inventory.ini playbooks/agent-install.yml -e pw_zabbix_server=proxy.example.com
+
+- name: Validate inputs (local, runs before any host is contacted)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: The Zabbix server must be set and must be a plain host list
+      ansible.builtin.assert:
+        that:
+          - pw_zabbix_server is defined
+          - pw_zabbix_server is string
+          - pw_zabbix_server is match('^[A-Za-z0-9._:,;\[\]-]+$')
+        fail_msg: "refusing: set pw_zabbix_server to your Zabbix server or proxy (letters, digits and . _ : , ; [ ] - only)"
+        quiet: true
+
+    - name: The switches and the host selector must be valid
+      ansible.builtin.assert:
+        that:
+          - (pw_lang_scan | default(false) | string | lower) in ['true', 'false']
+          - (pw_crypto_scan | default(false) | string | lower) in ['true', 'false']
+          - (pw_firmware_scan | default(false) | string | lower) in ['true', 'false']
+          - (pw_active_only | default(false) | string | lower) in ['true', 'false']
+          - pw_hosts | default('all') is string
+          - pw_hosts | default('all') is match('^[A-Za-z0-9._:,&!*-]+$')
+        fail_msg: "refusing: pw_lang_scan, pw_crypto_scan, pw_firmware_scan and pw_active_only must be true or false, and pw_hosts must be an inventory host or group"
+        quiet: true
+
+    - name: The agent files must exist on the control machine
+      ansible.builtin.stat:
+        path: "{{ pw_agent_src | default(playbook_dir ~ '/../lab/agent') }}/patchsight.conf"
+      register: pw_src_conf
+
+    - name: Stop when the agent files are missing
+      ansible.builtin.assert:
+        that:
+          - pw_src_conf.stat.exists
+          - query('ansible.builtin.fileglob', (pw_agent_src | default(playbook_dir ~ '/../lab/agent')) ~ '/pw-*.sh') | length > 0
+        fail_msg: "refusing: patchsight.conf or pw-*.sh not found. Set pw_agent_src to the lab/agent folder of PatchSight."
+        quiet: true
+
+- name: Install the PatchSight agent scripts
+  hosts: "{{ pw_hosts | default('all') }}"
+  become: true
+  gather_facts: false
+  force_handlers: true  # a later failure must not lose the restart that a finished change needs
+  vars:
+    pw_src: "{{ pw_agent_src | default(playbook_dir ~ '/../lab/agent') }}"
+    pw_conf: "{{ pw_agent_conf | default('/etc/zabbix/zabbix_agent2.conf') }}"
+    pw_conf_dir: "{{ pw_agent_conf_dir | default('/etc/zabbix/zabbix_agent2.d') }}"
+    pw_name: "{{ pw_zabbix_hostname | default(inventory_hostname) }}"
+    pw_name_given: "{{ pw_zabbix_hostname is defined }}"
+  tasks:
+    - name: The Zabbix host name must be plain text
+      ansible.builtin.assert:
+        that:
+          - pw_name is string
+          - pw_name is match('^[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}$')
+        fail_msg: "refusing: pw_zabbix_hostname is not a valid Zabbix host name"
+        quiet: true
+
+    - name: Look for the agent configuration file
+      ansible.builtin.stat:
+        path: "{{ pw_conf }}"
+      register: pw_conf_stat
+
+    - name: Stop when zabbix-agent2 is not installed
+      ansible.builtin.assert:
+        that: pw_conf_stat.stat.exists
+        fail_msg: "refusing: {{ pw_conf }} not found. Install zabbix-agent2 on this host first."
+        quiet: true
+
+    - name: Make the script folder
+      ansible.builtin.file:
+        path: /usr/local/lib/patchsight
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Make the UserParameter folder
+      ansible.builtin.file:
+        path: "{{ pw_conf_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Copy the scripts, root-owned and not writable by others
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: /usr/local/lib/patchsight/{{ item | basename }}
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ query('ansible.builtin.fileglob', pw_src ~ '/pw-*.sh') | sort }}"
+      notify: Restart zabbix-agent2
+
+    - name: Copy the UserParameter file
+      ansible.builtin.copy:
+        src: "{{ pw_src }}/patchsight.conf"
+        dest: "{{ pw_conf_dir }}/patchsight.conf"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart zabbix-agent2
+
+    - name: Delete the old patchwarden.conf (a key that is defined twice stops the agent)
+      ansible.builtin.file:
+        path: "{{ pw_conf_dir }}/patchwarden.conf"
+        state: absent
+      notify: Restart zabbix-agent2
+
+    - name: Set ServerActive (active checks only)
+      ansible.builtin.lineinfile:
+        path: "{{ pw_conf }}"
+        regexp: '^ServerActive='
+        insertafter: '^# ServerActive='
+        line: "ServerActive={{ pw_zabbix_server }}"
+      notify: Restart zabbix-agent2
+
+    - name: Delete the Server line (opt-in; it turns off passive checks)
+      ansible.builtin.lineinfile:
+        path: "{{ pw_conf }}"
+        regexp: '^Server='
+        state: absent
+      when: (pw_active_only | default(false) | bool)
+      notify: Restart zabbix-agent2
+
+    - name: Read the agent configuration to look for an active Hostname line
+      ansible.builtin.slurp:
+        src: "{{ pw_conf }}"
+      register: pw_conf_content
+
+    - name: Set Hostname (always when given; else only when no active line exists)
+      ansible.builtin.lineinfile:
+        path: "{{ pw_conf }}"
+        regexp: '^Hostname='
+        insertafter: '^# Hostname='
+        line: "Hostname={{ pw_name }}"
+      when: pw_name_given | bool or not (pw_conf_content.content | b64decode is search('(?m)^Hostname='))
+      notify: Restart zabbix-agent2
+
+    - name: Set Timeout to 30 (the apt simulation needs more than the default)
+      ansible.builtin.lineinfile:
+        path: "{{ pw_conf }}"
+        regexp: '^Timeout='
+        insertafter: '^# Timeout='
+        line: "Timeout=30"
+      notify: Restart zabbix-agent2
+
+    - name: Language scan timer (opt-in)
+      when: (pw_lang_scan | default(false) | bool)
+      block:
+        - name: Copy the language scan unit files
+          ansible.builtin.copy:
+            src: "{{ pw_src }}/{{ item }}"
+            dest: /etc/systemd/system/{{ item }}
+            owner: root
+            group: root
+            mode: "0644"
+          loop:
+            - pw-lang-scan.service
+            - pw-lang-scan.timer
+          register: pw_lang_units
+          notify: Reload systemd
+
+        - name: Run the systemd reload before the timer is enabled
+          ansible.builtin.meta: flush_handlers
+
+        - name: Enable and start the language scan timer
+          ansible.builtin.systemd_service:
+            name: pw-lang-scan.timer
+            enabled: true
+            state: started
+          when: not (ansible_check_mode and pw_lang_units is changed)
+
+    - name: Crypto inventory timer (opt-in)
+      when: (pw_crypto_scan | default(false) | bool)
+      block:
+        - name: Copy the crypto scan unit files
+          ansible.builtin.copy:
+            src: "{{ pw_src }}/{{ item }}"
+            dest: /etc/systemd/system/{{ item }}
+            owner: root
+            group: root
+            mode: "0644"
+          loop:
+            - pw-crypto-scan.service
+            - pw-crypto-scan.timer
+          register: pw_crypto_units
+          notify: Reload systemd
+
+        - name: Run the systemd reload before the timer is enabled
+          ansible.builtin.meta: flush_handlers
+
+        - name: Enable and start the crypto scan timer
+          ansible.builtin.systemd_service:
+            name: pw-crypto-scan.timer
+            enabled: true
+            state: started
+          when: not (ansible_check_mode and pw_crypto_units is changed)
+
+    - name: Firmware inventory timer (opt-in)
+      when: (pw_firmware_scan | default(false) | bool)
+      block:
+        - name: Copy the firmware scan unit files
+          ansible.builtin.copy:
+            src: "{{ pw_src }}/{{ item }}"
+            dest: /etc/systemd/system/{{ item }}
+            owner: root
+            group: root
+            mode: "0644"
+          loop:
+            - pw-firmware-scan.service
+            - pw-firmware-scan.timer
+          register: pw_firmware_units
+          notify: Reload systemd
+
+        - name: Run the systemd reload before the timer is enabled
+          ansible.builtin.meta: flush_handlers
+
+        - name: Enable and start the firmware scan timer
+          ansible.builtin.systemd_service:
+            name: pw-firmware-scan.timer
+            enabled: true
+            state: started
+          when: not (ansible_check_mode and pw_firmware_units is changed)
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Restart zabbix-agent2
+      ansible.builtin.systemd_service:
+        name: zabbix-agent2
+        state: restarted

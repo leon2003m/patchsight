@@ -18,6 +18,8 @@ type AssetRow struct {
 	// CPEPart is the CPE part (a, o or h). KEVVendor and KEVProduct override
 	// the names matched in the KEV catalogue ("" = use the CPE names).
 	CPEPart, KEVVendor, KEVProduct string
+	// HWVendor and HWProduct name the hardware model of a firmware asset ("" = not named).
+	HWVendor, HWProduct string
 	// Zabbix version source (kind zabbix): VersionSeen is the last version
 	// parsed from the item. VersionClock is the time Zabbix recorded that
 	// value, VersionProblem why the last read gave no usable version,
@@ -68,14 +70,14 @@ func (s *Store) SyncAssets(ctx context.Context, rows []AssetRow) error {
 		keep = append(keep, a.ID)
 		// version_seen is not touched: a later step fills it.
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO assets(id, tenant_id, kind, name, cpe_vendor, cpe_product, version, version_source, owner, review_days, cpe_part, kev_vendor, kev_product, version_max_age, csaf, csaf_products)
-VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+INSERT INTO assets(id, tenant_id, kind, name, cpe_vendor, cpe_product, version, version_source, owner, review_days, cpe_part, kev_vendor, kev_product, version_max_age, csaf, csaf_products, hw_vendor, hw_product)
+VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
 ON CONFLICT(id) DO UPDATE SET tenant_id=excluded.tenant_id, kind=excluded.kind, name=excluded.name,
   cpe_vendor=excluded.cpe_vendor, cpe_product=excluded.cpe_product, version=excluded.version,
   version_source=excluded.version_source, owner=excluded.owner, review_days=excluded.review_days,
   cpe_part=excluded.cpe_part, kev_vendor=excluded.kev_vendor, kev_product=excluded.kev_product,
-  version_max_age=excluded.version_max_age, csaf=excluded.csaf, csaf_products=excluded.csaf_products`,
-			a.ID, a.TenantID, a.Kind, a.Name, a.CPEVendor, a.CPEProduct, a.Version, a.VersionSource, a.Owner, a.ReviewDays, a.part(), a.KEVVendor, a.KEVProduct, int64(a.VersionMaxAge/time.Second), jsonList(a.CSAF), jsonList(a.CSAFProducts)); err != nil {
+  version_max_age=excluded.version_max_age, csaf=excluded.csaf, csaf_products=excluded.csaf_products, hw_vendor=excluded.hw_vendor, hw_product=excluded.hw_product`,
+			a.ID, a.TenantID, a.Kind, a.Name, a.CPEVendor, a.CPEProduct, a.Version, a.VersionSource, a.Owner, a.ReviewDays, a.part(), a.KEVVendor, a.KEVProduct, int64(a.VersionMaxAge/time.Second), jsonList(a.CSAF), jsonList(a.CSAFProducts), a.HWVendor, a.HWProduct); err != nil {
 			return err
 		}
 	}
@@ -117,7 +119,7 @@ ON CONFLICT(id) DO UPDATE SET tenant_id=excluded.tenant_id, kind=excluded.kind, 
 func (s *Store) ListAssetsScoped(ctx context.Context, sc Scope) ([]AssetRow, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, tenant_id, kind, name, cpe_vendor, cpe_product, version, version_source, version_seen, owner, review_days, cpe_part, kev_vendor, kev_product,
-  version_clock, version_problem, version_checked, version_max_age, csaf, csaf_products
+  version_clock, version_problem, version_checked, version_max_age, csaf, csaf_products, hw_vendor, hw_product
 FROM assets
 WHERE (?1='`+allJSON+`' OR tenant_id IN (SELECT value FROM json_each(?1)))
 ORDER BY name, id`, sc.json())
@@ -131,7 +133,7 @@ ORDER BY name, id`, sc.json())
 		var maxAge int64
 		var csaf, csafProducts string
 		if err := rows.Scan(&a.ID, &a.TenantID, &a.Kind, &a.Name, &a.CPEVendor, &a.CPEProduct, &a.Version, &a.VersionSource, &a.VersionSeen, &a.Owner, &a.ReviewDays, &a.CPEPart, &a.KEVVendor, &a.KEVProduct,
-			&a.VersionClock, &a.VersionProblem, &a.VersionChecked, &maxAge, &csaf, &csafProducts); err != nil {
+			&a.VersionClock, &a.VersionProblem, &a.VersionChecked, &maxAge, &csaf, &csafProducts, &a.HWVendor, &a.HWProduct); err != nil {
 			return nil, err
 		}
 		a.VersionMaxAge = time.Duration(maxAge) * time.Second

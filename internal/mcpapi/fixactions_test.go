@@ -191,7 +191,7 @@ func TestListFixActionsRows(t *testing.T) {
 	for _, h := range out.Hosts {
 		hosts[h.Name] = h
 	}
-	if h := hosts["fx-deb"]; h.LastScanAt == "" || !h.LastScanOK || h.InventoryUpdated == "" {
+	if h := hosts["fx-deb"]; h.LastScanAt == "" || !h.LastScanOK || h.LastReportAt != "" /* no Zabbix clock in the fixture: unknown, not the sync time */ {
 		t.Errorf("host info: %+v", h)
 	}
 	// stable ids: the same call gives the same ids

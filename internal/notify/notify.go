@@ -193,13 +193,20 @@ func cleanText(s string, multiline bool) string {
 			b.WriteRune(r)
 		case r == '\n' || r == '\r' || r == '\t':
 			b.WriteRune(' ')
-		case unicode.IsControl(r) || r == '\u202e' || r == '\u2028' || r == '\u2029':
-			// dropped (bidi override, control characters)
+		case unicode.IsControl(r) || isBidiControl(r) || r == '\u2028' || r == '\u2029':
+			// dropped (bidi controls, control characters)
 		default:
 			b.WriteRune(r)
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// isBidiControl reports the characters that change the text direction: marks,
+// embeddings, overrides and isolates. They can reorder a line so that it reads
+// differently from what it is.
+func isBidiControl(r rune) bool {
+	return r == '\u061c' || r == '\u200e' || r == '\u200f' || r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069'
 }
 
 func truncate(s string, max int) string {

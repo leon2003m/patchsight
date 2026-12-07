@@ -24,7 +24,7 @@ func TestVulnsFunnelLevels(t *testing.T) {
 	b := vulnsBody(e, "/vulns")
 	// no package update is urgent (no KEV, the host findings are LOW and local); the fixable critical finding of the image is one image update
 	for _, want := range []string{`aria-label="What to do first"`, ">Do now<", ">Matters<", ">Background<",
-		`<a href="#do-now-list">0 package updates</a> on 0 hosts`, `<a href="#do-now-images">1 image update</a> for 1 container on 1 host`} {
+		`<td>Packages</td><td class="num">0</td>`, `<td>Images</td><td class="num"><a href="#do-now-images">1</a> <span class="of">in 1 container</span></td>`} {
 		if !strings.Contains(b, want) {
 			t.Errorf("lacks %q", want)
 		}
@@ -62,7 +62,7 @@ func TestVulnsFunnelUpdateList(t *testing.T) {
 	}
 	b := vulnsBody(e, "/vulns")
 	for _, want := range []string{
-		`<a href="#do-now-list">1 package update</a> on 1 host`,
+		`<td>Packages</td><td class="num"><a href="#do-now-list">1</a></td>`,
 		`id="do-now-list"`,
 		`<a href="/hosts/web1">web1</a>`,
 		`<code>bash</code>`,

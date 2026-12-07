@@ -1,0 +1,84 @@
+---
+# patchsight: fixes=os_update; description=Install all pending OS updates on one host (Debian, RHEL family, SUSE, Alpine); optional security_only
+# Install all pending operating system updates on exactly ONE host (fix kind: os_update).
+# Extra vars:
+#   target_hosts   - must be a single inventory hostname.
+#   security_only  - optional, default false. true installs security updates only. It is
+#                    supported on the RedHat family and on SUSE Leap and SLES. Everywhere else
+#                    the play fails: it never falls back to a full upgrade.
+# Supported: Debian family, RedHat family (8 and newer, Fedora, Amazon Linux 2023), SUSE family, Alpine.
+# PatchSight only passes selection values, never commands/paths/URLs; this playbook re-validates
+# everything before it touches a host.
+
+- name: Validate inputs (local, runs before any host is contacted)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Target_hosts must be one plain hostname from the inventory
+      ansible.builtin.assert:
+        that:
+          - target_hosts is defined
+          - target_hosts is string
+          - target_hosts is match('^[a-z0-9][a-z0-9-]{0,62}$')
+          - target_hosts in groups['all']
+          - target_hosts != 'localhost'
+        fail_msg: "refusing: target_hosts is not a single host from the inventory"
+        quiet: true
+
+    - name: Security_only must be true or false
+      ansible.builtin.assert:
+        that:
+          - (security_only | default(false) | string | lower) in ['true', 'false']
+        fail_msg: "refusing: security_only must be true or false"
+        quiet: true
+
+- name: Install operating system updates
+  hosts: "{{ target_hosts }}"
+  become: true
+  gather_facts: false
+  serial: 1
+  tasks:
+    - name: Double check the play really targets only the requested host
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == target_hosts
+          - ansible_play_hosts_all | length == 1
+        quiet: true
+
+    - name: Security_only must be true or false (host play)
+      ansible.builtin.assert:
+        that:
+          - (security_only | default(false) | string | lower) in ['true', 'false']
+        fail_msg: "refusing: security_only must be true or false"
+        quiet: true
+
+    - name: Gather facts
+      ansible.builtin.setup:
+        gather_subset: [min]
+
+    - name: Check the distribution is supported
+      ansible.builtin.include_tasks: tasks/support.yml
+
+    - name: Remember the security_only choice as a boolean
+      ansible.builtin.set_fact:
+        pw_security_only: "{{ (security_only | default(false)) | bool }}"
+
+    - name: Snapshot the packages before the update
+      ansible.builtin.include_tasks: tasks/snapshot.yml
+
+    - name: Remember the packages before the update
+      ansible.builtin.set_fact:
+        pw_before: "{{ pw_snapshot }}"
+
+    - name: Update with the package manager of the family
+      ansible.builtin.include_tasks: "tasks/{{ pw_family }}/os-update.yml"
+
+    - name: Snapshot the packages after the update
+      ansible.builtin.include_tasks: tasks/snapshot.yml
+
+    - name: Report the changed packages
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: changed_packages={{ pw_snapshot | difference(pw_before) | map('regex_replace', '=.*$', '') | unique | list | length }}
+          [{{ pw_snapshot | difference(pw_before) | map('regex_replace', '=.*$', '') | unique | sort | join(' ') }}]

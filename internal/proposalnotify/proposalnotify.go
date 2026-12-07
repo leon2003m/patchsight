@@ -366,11 +366,16 @@ func (l *Loop) recovered(ctx context.Context, b *backoff, name string) {
 // advance stores the cursor if it moved; on a store error it backs off (the
 // next tick resends at most the events since the last stored cursor).
 func (l *Loop) advance(ctx context.Context, b *backoff, name string, cur, last int64) bool {
+	return l.advanceWith(ctx, b, name, "store cursor", l.Store.AdvanceNotifyCursor, cur, last)
+}
+
+// advanceWith is advance for a stream with its own cursor store call; what names the failed step.
+func (l *Loop) advanceWith(ctx context.Context, b *backoff, name, what string, store func(context.Context, string, int64) error, cur, last int64) bool {
 	if last == cur {
 		return true
 	}
-	if err := l.Store.AdvanceNotifyCursor(ctx, name, last); err != nil {
-		l.fail(ctx, b, name, "store cursor", err)
+	if err := store(ctx, name, last); err != nil {
+		l.fail(ctx, b, name, what, err)
 		return false
 	}
 	return true

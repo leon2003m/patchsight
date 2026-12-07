@@ -1,0 +1,32 @@
+---
+# Sets pw_reboot_needed (true or false). Reads fixed registry paths only, no scripts.
+- name: Read the component servicing marker
+  ansible.windows.win_reg_stat:
+    path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending
+  register: pw_reg_cbs
+
+- name: Read the Windows Update marker
+  ansible.windows.win_reg_stat:
+    path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired
+  register: pw_reg_wu
+
+- name: Read the pending file renames
+  ansible.windows.win_reg_stat:
+    path: HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager
+    name: PendingFileRenameOperations
+  register: pw_reg_rename
+
+- name: Read the update exe marker
+  ansible.windows.win_reg_stat:
+    path: HKLM:\SOFTWARE\Microsoft\Updates
+    name: UpdateExeVolatile
+  register: pw_reg_exe
+
+- name: Decide whether a reboot is needed
+  ansible.builtin.set_fact:
+    pw_reboot_needed: >-
+      {{ (ansible_facts['reboot_pending'] | default(false)) | bool
+      or pw_reg_cbs.exists | default(false) | bool
+      or pw_reg_wu.exists | default(false) | bool
+      or (pw_reg_rename.exists | default(false) | bool and (pw_reg_rename.value | default([]) | length > 0))
+      or (pw_reg_exe.exists | default(false) | bool and (pw_reg_exe.value | default(0) | int != 0)) }}

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"time"
 
 	"patchsight/internal/inventory"
@@ -23,7 +24,7 @@ func (s *Store) carryStaleContainers(ctx context.Context, tx *sql.Tx, hosts []Ho
 	var out []HostSnapshot // allocated when the first host needs a copy: the caller's slice is not changed
 	now := s.ts()
 	for i, h := range hosts {
-		if h.ContainersKnown && !hasItem(h.Stale, keyDocker) { // a current list
+		if h.ContainersKnown && !slices.Contains(h.Stale, keyDocker) { // a current list
 			continue
 		}
 		if len(h.Containers) > 0 { // containers given without a known list: they are not a current list either

@@ -60,7 +60,7 @@ func TestVulnsFindingsViewLinksAndChips(t *testing.T) {
 			t.Errorf("the CVE id is not a link: %.120s", r[1])
 		}
 	}
-	if !strings.Contains(b, `<ul class="whychips"><li>`) || !strings.Contains(b, "<th>Why now</th>") {
+	if !strings.Contains(b, `<ul class="whychips"><li>`) || !strings.Contains(b, "sort=whynow") {
 		t.Error("no why-now chips")
 	}
 	for _, bad := range []string{"Sofort", "Bald /", "Planen", "Immediate", "Level 1", "P1 "} {

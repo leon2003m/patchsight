@@ -94,8 +94,8 @@ func (s *Store) refreshSeenHosts(ctx context.Context, tx *sql.Tx, hosts []string
 
 // digestContainersSQL selects the containers that run the digest ?1 or ran it: the date of a
 // finding follows the chain of the container's earlier deployments.
-const digestContainersSQL = `(c.image_digest=?1 OR EXISTS (SELECT 1 FROM container_deploy d JOIN hist_hosts hh ON hh.id=d.host_id JOIN hist_digests hd ON hd.id=d.digest_id
- WHERE hh.name=c.host AND d.container=c.name AND hd.digest=?1))`
+const digestContainersSQL = `((c.host, c.name) IN (SELECT c2.host, c2.name FROM containers c2 WHERE c2.image_digest=?1
+ UNION SELECT hh.name, d.container FROM hist_digests hd JOIN container_deploy d ON d.digest_id=hd.id JOIN hist_hosts hh ON hh.id=d.host_id WHERE hd.digest=?1))`
 
 // refreshSeenDigest rewrites the rows of the containers that run or ran the digest, for the
 // CVEs in vulns (all when vulns is nil), after the findings of the digest changed.
@@ -108,7 +108,7 @@ func (s *Store) refreshSeenDigest(ctx context.Context, tx *sql.Tx, digest string
 		j, _ := json.Marshal(vulns)
 		vdel, vpair, vargs = ` AND vuln_id IN (SELECT value FROM json_each(?2))`, ` AND i.vuln_id IN (SELECT value FROM json_each(?2))`, append(vargs, string(j))
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM container_seen WHERE EXISTS (SELECT 1 FROM containers c WHERE c.host=container_seen.host AND c.name=container_seen.cont AND `+digestContainersSQL+`)`+vdel, vargs...); err != nil { // #nosec G202 -- constant fragments
+	if _, err := tx.ExecContext(ctx, `DELETE FROM container_seen WHERE (host, cont) IN (SELECT c.host, c.name FROM containers c WHERE `+digestContainersSQL+`)`+vdel, vargs...); err != nil { // #nosec G202 -- constant fragments
 		return err
 	}
 	return s.writeContainerSeen(ctx, tx, containerPairsSQL(` AND `+digestContainersSQL+vpair), vargs...)
@@ -202,15 +202,7 @@ JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1
 JOIN image_findings i ON i.digest=c.image_digest AND i.vuln_id=cs.vuln_id AND i.pkg=cs.pkg
 WHERE (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND ` + hostScopeSQL("c.host", "?9") + cs.rowSQL() +
 		` ORDER BY cs.seen` + d + `,i.tier_rank,i.sevrank,i.remote_unauth DESC,i.impact_rank,c.host,i.pkg,i.vuln_id,c.name,i.installed LIMIT ` + itoa(k+len(cs.ex)) // #nosec G202 -- fixed expressions
-	rs, err := queryAll(ctx, cs.s.q(), q, func(r *sql.Rows, p *pageRow) error {
-		var rem int
-		p.src = 1
-		if err := r.Scan(&p.host, &p.cont, &p.ifid, &p.pkg, &p.vuln, &p.installed, &p.tier, &p.sev, &rem, &p.imp, &p.seen); err != nil {
-			return err
-		}
-		p.remote = rem == 1
-		return nil
-	}, cs.rowArgs(args)...)
+	rs, err := queryAll(ctx, cs.s.q(), q, scanContRowSeen, cs.rowArgs(args)...)
 	if err != nil {
 		return nil, err
 	}
@@ -231,15 +223,7 @@ FROM image_findings i CROSS JOIN image_scans s ON s.digest=i.digest AND s.ok=1 C
 WHERE (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND ` + hostScopeSQL("c.host", "?9") + cs.rowSQL() +
 		` AND NOT EXISTS (SELECT 1 FROM container_seen cs WHERE cs.host=c.host AND cs.cont=c.name AND cs.vuln_id=i.vuln_id AND cs.pkg=i.pkg)
 ORDER BY i.tier_rank,i.sevrank,i.remote_unauth DESC,i.impact_rank,c.host,i.pkg,i.vuln_id,c.name,i.installed LIMIT ` + itoa(k+len(cs.ex)) // #nosec G202 -- fixed expressions
-	rs, err := queryAll(ctx, cs.s.q(), q, func(r *sql.Rows, p *pageRow) error {
-		var rem int
-		p.src = 1
-		if err := r.Scan(&p.host, &p.cont, &p.ifid, &p.pkg, &p.vuln, &p.installed, &p.tier, &p.sev, &rem, &p.imp); err != nil {
-			return err
-		}
-		p.remote = rem == 1
-		return nil
-	}, cs.rowArgs(args)...)
+	rs, err := queryAll(ctx, cs.s.q(), q, scanContRow, cs.rowArgs(args)...)
 	if err != nil {
 		return nil, err
 	}

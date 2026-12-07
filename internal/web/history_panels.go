@@ -67,14 +67,7 @@ func buildTierBlock(days []store.HistTrendDay) *histSevBlock {
 		sev[i] = store.HistSevDay{Day: d.Day}
 		copy(sev[i].Sev[:4], d.Tier[:])
 	}
-	b := &histSevBlock{NDays: len(days), Draw: len(days) >= histMinPoints}
-	if n := len(days); n > 0 {
-		b.Last, b.LastDay = days[n-1].Total(), histDayStr(days[n-1].Day)
-		b.Range = histDayStr(days[0].Day) + " to " + histDayStr(days[n-1].Day)
-		if n > 1 {
-			b.Prev = histDayStr(days[n-2].Day)
-		}
-	}
+	b := newHistSevBlock(days, func(d store.HistTrendDay) int64 { return d.Day })
 	names := [5]string{tierNames[0], tierNames[1], tierNames[2], tierNames[3], ""}
 	href := func(day string) template.URL { return histDayLink(day, "") }
 	for k := 0; k < 4; k++ {

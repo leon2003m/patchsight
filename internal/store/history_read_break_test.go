@@ -184,8 +184,8 @@ func TestHistoryBreakdownPlans(t *testing.T) {
 		t.Errorf("package lives need both package indexes: %s", p)
 	}
 	check("host open on day", `SELECT COUNT(*)`+histHostOpenWhere, "fl_host_opened", []string{"l", "finding_life"}, 1, 5, 0, 1)
-	check("fleet open on day", histOpenFleetCTE+`SELECT COUNT(DISTINCT vuln_id) FROM d`, "", []string{"l", "finding_life"}, 5, 0, json)
-	p := writePlan(t, e.s, histOpenFleetCTE+`SELECT COUNT(DISTINCT vuln_id) FROM d`, 5, 0, json)
+	check("fleet open on day", histOpenGroup+`SELECT COUNT(*) FROM g`, "", []string{"l", "finding_life"}, 5, 0, json)
+	p := writePlan(t, e.s, histOpenGroup+`SELECT COUNT(*) FROM g`, 5, 0, json)
 	if !strings.Contains(p, "fl_open") || !strings.Contains(p, "fl_closed") {
 		t.Errorf("fleet open on day must read fl_open and fl_closed only: %s", p)
 	}

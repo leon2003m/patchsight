@@ -8,12 +8,12 @@ import (
 )
 
 // The containers of a host whose container list is not reported are from the last known list: their
-// findings are real, but no action is offered for them. They are counted in skipped.stale_container_list.
-func TestListFixActionsSkipsStaleContainerList(t *testing.T) {
+// findings are real, and the page counts them. The tool lists them with stale_data true.
+func TestListFixActionsKeepsStaleContainerList(t *testing.T) {
 	f := fxFixture(t)
 	before := f.fix(t, uAll, map[string]any{"bucket": allBuckets, "limit": 200})
-	if _, ok := rowsBy(before)["fx-dock/web"]; !ok || before.Skipped.StaleContainerList != 0 {
-		t.Fatalf("before: container row %v, skipped %+v", ok, before.Skipped)
+	if r, ok := rowsBy(before)["fx-dock/web"]; !ok || r.StaleData {
+		t.Fatalf("before: container row %v, stale_data %v", ok, r.StaleData)
 	}
 	var snaps []store.HostSnapshot
 	for _, h := range fxHosts() {
@@ -28,13 +28,9 @@ func TestListFixActionsSkipsStaleContainerList(t *testing.T) {
 	}
 	after := f.fix(t, uAll, map[string]any{"bucket": allBuckets, "limit": 200, "host": "fx-dock"}) // another filter: not the cached answer of the first call
 	by := rowsBy(after)
-	if _, ok := by["fx-dock/web"]; ok {
-		t.Error("an action is offered for a container of a stale list")
-	}
-	if _, ok := by["fx-dock/web2"]; ok {
-		t.Error("an action is offered for a container of a stale list")
-	}
-	if after.Skipped.StaleContainerList == 0 {
-		t.Errorf("the findings of the stale containers are not counted as skipped: %+v", after.Skipped)
+	for _, n := range []string{"fx-dock/web", "fx-dock/web2"} {
+		if r, ok := by[n]; !ok || !r.StaleData {
+			t.Errorf("%s: row %v, stale_data %v: want a row with stale_data true", n, ok, r.StaleData)
+		}
 	}
 }

@@ -8,6 +8,7 @@ package assetfeed
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"patchsight/internal/advisory"
@@ -25,6 +26,13 @@ type Range struct {
 	EndIncl   string `json:"ei,omitempty"`
 	EndExcl   string `json:"ee,omitempty"`
 	Bad       bool   `json:"bad,omitempty"`
+	// Via names the firmware or software node ("o:vendor:product") of an NVD
+	// configuration that a hardware asset matched through. HW lists the
+	// hardware products ("vendor:product", comma separated) of the same configuration; a
+	// firmware asset that names its hardware can drop the range when its
+	// model is not in the list.
+	Via string `json:"via,omitempty"`
+	HW  string `json:"hw,omitempty"`
 }
 
 // Candidate is one CVE that may concern an asset.
@@ -38,6 +46,10 @@ type Candidate struct {
 	Ranges []Range
 	// Fuzzy: the product was matched by similar name only (KEV), not exactly.
 	Fuzzy bool
+	// Hardware is the asset's own hardware model ("vendor:product", "" =
+	// not named). A range whose configuration lists other hardware only is
+	// skipped.
+	Hardware string
 }
 
 // Result is the decision for one candidate.
@@ -104,11 +116,17 @@ func Decide(version string, c Candidate) (res Result, listed bool) {
 	}
 	undecided := false
 	for _, rg := range c.Ranges {
+		if rg.otherHardware(c.Hardware) {
+			continue // this configuration is for another hardware model
+		}
 		in, err := rg.contains(v)
 		switch {
 		case err != nil:
 			undecided = true
 		case in:
+			if rg.Via != "" {
+				return r(store.AssetAffected, "firmware version "+version+" is in a vulnerable range of "+rg.Via+" (NVD: that firmware running on this hardware)")
+			}
 			return r(store.AssetAffected, "version "+version+" is in a vulnerable range")
 		}
 	}
@@ -116,6 +134,13 @@ func Decide(version string, c Candidate) (res Result, listed bool) {
 		return r(store.AssetAssess, "a version range cannot be compared")
 	}
 	return Result{State: "", Severity: sev}, false
+}
+
+// otherHardware reports whether the range comes from a configuration that
+// names hardware models and the asset's model (hw, "" = unknown) is none of
+// them. Without data on either side it is false: the range stays.
+func (rg Range) otherHardware(hw string) bool {
+	return hw != "" && rg.HW != "" && !slices.Contains(strings.Split(rg.HW, ","), hw)
 }
 
 // contains reports whether v lies in the range. An error means "cannot tell".

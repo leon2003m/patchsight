@@ -72,6 +72,14 @@ func pct(d []time.Duration, p float64) time.Duration {
 	return s[max(0, min(i, len(s)-1))]
 }
 
+// benchOnly matches PW_SCALE_ONLY: "=text" is an exact page name, else a substring.
+func benchOnly(only, name string) bool {
+	if exact, ok := strings.CutPrefix(only, "="); ok {
+		return name == exact
+	}
+	return strings.Contains(name, only)
+}
+
 func ms(d time.Duration) string { return fmt.Sprintf("%.1f", float64(d.Microseconds())/1000) }
 
 func TestScaleBench(t *testing.T) {
@@ -178,6 +186,11 @@ func TestScaleBench(t *testing.T) {
 		{"/vulns?cve=<common CVE>", "/vulns?cve=" + meta.CommonCVE},
 		{"/vulns?q=<common pkg>", "/vulns?q=" + meta.CommonPkg},
 		{"/vulns?q=<mid pkg>", "/vulns?q=" + meta.MidPkg},
+		{"/vulns?q=lib", "/vulns?q=lib"},
+		{"/vulns?q=linux", "/vulns?q=linux"},
+		{"/vulns?q=python", "/vulns?q=python"},
+		{"/vulns?q=CVE-2024", "/vulns?q=CVE-2024"},
+		{"/vulns?q=lib&view=findings", "/vulns?view=findings&q=lib"},
 		{"/vulns?q=<common pkg>&view=findings", "/vulns?view=findings&q=" + meta.CommonPkg},
 		{"/vulns?severity=CRITICAL", "/vulns?severity=CRITICAL"},
 		{"/vulns?fix=none", "/vulns?fix=none"},
@@ -201,6 +214,12 @@ func TestScaleBench(t *testing.T) {
 		{"/packages?q=<mid pkg>", "/packages?q=" + meta.MidPkg},
 		{"/containers", "/containers"},
 		{"/containers?page=20", "/containers?page=20"},
+		{"/images/<biggest image>", "/images/" + meta.BigImage},
+		{"/sources", "/sources"},
+		{"/sources?sort=hosts&dir=desc", "/sources?sort=hosts&dir=desc"},
+		{"/sources/<origin> (hosts)", "/sources/vendor3"},
+		{"/sources/<origin> (packages)", "/sources/vendor3?tab=packages"},
+		{"/sources/dpkg-status (packages)", "/sources/dpkg-status?tab=packages"},
 		{"/proposals", "/proposals"},
 		{"/proposals?page=5", "/proposals?page=5"},
 		{"/proposals/<first>", "/proposals/1"},
@@ -230,7 +249,7 @@ func TestScaleBench(t *testing.T) {
 	profDir := os.Getenv("PW_SCALE_PROF")
 	only := os.Getenv("PW_SCALE_ONLY")
 	for _, c := range cases {
-		if only != "" && !strings.Contains(c.name, only) {
+		if only != "" && !benchOnly(only, c.name) {
 			continue
 		}
 		for _, ro := range roles {
@@ -291,6 +310,16 @@ func TestScaleBench(t *testing.T) {
 		}
 		say("")
 		say("Status poll (HostStatusScoped, all hosts): p50 %s ms, p95 %s ms, max %s ms", ms(pct(ds, 0.5)), ms(pct(ds, 0.95)), ms(pct(ds, 1)))
+		// the distinct act-now CVE and image counts of the status "fleet" object
+		ds = ds[:0]
+		for i := 0; i < runs; i++ {
+			t0 := time.Now()
+			if _, err := rp.ActNowFleetScoped(context.Background(), store.AllScope); err != nil {
+				t.Fatal(err)
+			}
+			ds = append(ds, time.Since(t0))
+		}
+		say("Status fleet counts (ActNowFleetScoped): p50 %s ms, p95 %s ms, max %s ms", ms(pct(ds, 0.5)), ms(pct(ds, 0.95)), ms(pct(ds, 1)))
 	}
 	if only == "" || only == "concurrent" {
 		// several users on the heaviest page at once: wall time and peak memory
@@ -407,7 +436,7 @@ func scaleBenchHistory(t *testing.T, st *store.Store, say func(string, ...any), 
 	say("History reads (store.HistoryAsOf at random dates; widest CVE `%s`, widest image CVE `%s`, biggest host `%s`)", tg.Vuln, tg.ImageVuln, tg.Host)
 	say("| read | p50 ms | p95 ms | max ms | rows |")
 	say("|---|---|---|---|---|")
-	rows, err := scalegen.BenchHistory(ctx, st, max(runs, 15), nil)
+	rows, err := benchHistory(ctx, st, max(runs, 15), nil)
 	if err != nil {
 		say("| history reads | ERROR %v | | | |", err)
 	}

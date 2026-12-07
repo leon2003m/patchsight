@@ -1,0 +1,30 @@
+{{define "content"}}{{with .Firmware}}
+<p>The firmware versions that the hosts report: system BIOS/UEFI, management controller (BMC), network cards, disks and fwupd devices. Search by vendor, model or version before a CVE exists. Virtual machines have no firmware and are not listed. Each host reports this itself in the Zabbix item <code>patchsight.firmware</code>.</p>
+{{if .Empty}}<div class="card empty"><p>No firmware data yet.</p><p>No host has sent the firmware item. Nothing is recorded, so nothing is known: this is not a result that says "up to date".</p></div>{{end}}
+<form method="get" action="/firmware" class="filter inline">
+<label>Host <input name="host" value="{{.Filter.Host}}" maxlength="100" size="14" placeholder="host-a"></label>
+<label>Component <select name="kind"><option value="">all</option>{{range .Kinds}}<option value="{{.Value}}"{{if eq .Value $.Firmware.Filter.Kind}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+<label>Vendor <input name="vendor" value="{{.Filter.Vendor}}" maxlength="100" size="14" placeholder="Dell"></label>
+<label>Model <input name="model" value="{{.Filter.Model}}" maxlength="100" size="14" placeholder="R740"></label>
+<label>Version <input name="version" value="{{.Filter.Version}}" maxlength="100" size="12" placeholder="2.18"></label>
+{{range .List.Sticky}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+<button type="submit">Filter</button>
+</form>
+{{if .Cover.NotCovered}}<div class="note warn"><strong>{{thousands .Cover.NotCovered}} host{{if ne .Cover.NotCovered 1}}s are{{else}} is{{end}} not covered</strong>: no current firmware data. Their firmware is unknown, it is not up to date. <a href="#notcovered">See the hosts</a>.</div>{{end}}
+<div class="card" id="firmware"><div class="ch"><h2>Firmware</h2><span class="cnt">{{thousands .List.Total}} component{{if ne .List.Total 1}}s{{end}} on {{thousands .Cover.Reporting}} host{{if ne .Cover.Reporting 1}}s{{end}}{{if .Cover.Virtual}} &middot; {{thousands .Cover.Virtual}} virtual{{end}}</span></div>
+{{if .Rows}}<div class="pagebar">{{template "pagesize" .List}}{{template "pager" .List}}</div>
+<div class="tw"><table class="dense" data-serversort><tr>{{template "sorthead" .List}}</tr>
+{{range .Rows}}<tr><td class="lead wr" data-label="Host"><a href="{{.HostURL}}">{{.Host}}</a></td><td class="wr" data-label="Component">{{.Name}}<br><small>{{.KindLabel}}</small></td><td class="wr" data-label="Vendor">{{if .Vendor}}{{.Vendor}}{{else}}&ndash;{{end}}</td><td class="wr" data-label="Model">{{if .Model}}{{.Model}}{{else}}&ndash;{{end}}</td><td class="ver wr" data-label="Version">{{.Version}}</td><td data-label="Date">{{if .Date}}{{.Date}}{{else}}&ndash;{{end}}</td></tr>
+{{end}}</table></div>
+<div class="pagebar end">{{template "pagesize" .List}}{{template "pager" .List}}</div>
+{{else}}<p class="cb">No firmware component found{{if or .Filter.Host .Filter.Kind .Filter.Vendor .Filter.Model .Filter.Version}} for this filter{{end}}.</p>{{end}}
+</div>
+{{if .Changes}}<div class="card" id="changes"><div class="ch"><h2>Recent firmware changes</h2><span class="cnt">newest {{len .Changes}}</span></div>
+<div class="tw"><table class="dense"><tr><th>Time</th><th>Host</th><th>Component</th><th>Change</th><th>Version</th></tr>
+{{range .Changes}}<tr><td data-label="Time">{{ts .Time}}</td><td class="lead wr" data-label="Host"><a href="{{.HostURL}}">{{.Host}}</a></td><td class="wr" data-label="Component">{{.Name}}<br><small>{{.KindLabel}}</small></td><td data-label="Change">{{.What}}</td><td class="ver wr" data-label="Version">{{if .OldVersion}}{{.OldVersion}} &rarr; {{end}}{{if .NewVersion}}{{.NewVersion}}{{else}}removed{{end}}</td></tr>
+{{end}}</table></div></div>{{end}}
+{{if .Gaps}}<div class="card" id="notcovered"><div class="ch"><h2>Hosts not covered</h2><span class="cnt">{{thousands .Cover.NotCovered}}</span></div>
+<div class="tw"><table class="dense"><tr><th>Host</th><th>Why there is no current firmware data</th></tr>
+{{range .Gaps}}<tr><td class="lead wr" data-label="Host"><a href="/hosts/{{.Host}}">{{.Host}}</a></td><td class="wr" data-label="Why">{{.Reason}}</td></tr>
+{{end}}</table></div>{{if .GapMore}}<p class="cb"><small>{{thousands .GapMore}} more host{{if ne .GapMore 1}}s{{end}} not shown.</small></p>{{end}}</div>{{end}}
+{{end}}{{end}}

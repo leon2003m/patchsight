@@ -22,13 +22,8 @@ const (
 	defaultMaxAge   = 24 * time.Hour
 )
 
-// ItemSource is the part of the Zabbix client the version reader needs
-// (*zabbix.Client implements it).
-type ItemSource interface {
-	Hosts(ctx context.Context) ([]zabbix.Host, error)
-	Items(ctx context.Context, hostIDs, keys []string) ([]zabbix.Item, error)
-	LatestValue(ctx context.Context, it zabbix.Item) (string, time.Time, bool, error)
-}
+// ItemSource is the part of the Zabbix client the version reader needs.
+type ItemSource = zabbix.ItemSource
 
 // ItemSpec says where the version of one asset comes from.
 type ItemSpec struct {

@@ -102,12 +102,12 @@ func TestPackagesPagePagingAndBounds(t *testing.T) {
 	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "web1", ZabbixID: "1", Packages: ps}}); err != nil {
 		t.Fatal(err)
 	}
-	p1 := do(e, "GET", "/packages", viewer, nil).Body.String()
+	p1 := do(e, "GET", "/packages?per=100", viewer, nil).Body.String()
 	if !strings.Contains(p1, "page 1 of 3") || !strings.Contains(p1, "pkg0099") || strings.Contains(p1, "pkg0100") ||
-		!strings.Contains(p1, `href="/packages?page=2"`) || strings.Contains(p1, `rel="prev"`) {
+		!strings.Contains(p1, `href="/packages?page=2&amp;per=100"`) || strings.Contains(p1, `rel="prev"`) {
 		t.Error("page 1 wrong")
 	}
-	p3 := do(e, "GET", "/packages?page=3", viewer, nil).Body.String()
+	p3 := do(e, "GET", "/packages?per=100&page=3", viewer, nil).Body.String()
 	if !strings.Contains(p3, "pkg0249") || strings.Contains(p3, "pkg0199") || strings.Contains(p3, `rel="next"`) || !strings.Contains(p3, `rel="prev"`) {
 		t.Error("page 3 wrong")
 	}

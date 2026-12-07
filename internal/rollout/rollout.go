@@ -88,12 +88,6 @@ func (r *Runner) Validate(ctx context.Context, template string, vars map[string]
 func (r *Runner) Templates() []semaphore.TemplateInfo { return r.sem.Templates() }
 func (r *Runner) Stacks() []string                    { return r.sem.Stacks() }
 
-// Start starts a task. Order of checks: disabled, kill switch,
-// validation (inside the Semaphore client), rate limit.
-func (r *Runner) Start(ctx context.Context, template string, vars map[string]string) (int, error) {
-	return r.StartForTenant(ctx, "", template, vars)
-}
-
 // StartForTenant is Start with the tenant the start is accounted to ("" = the
 // shared bucket of hosts without a tenant).
 func (r *Runner) StartForTenant(ctx context.Context, tenant, template string, vars map[string]string) (int, error) {

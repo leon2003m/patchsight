@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"net/url"
 	"os"
@@ -19,6 +20,7 @@ import (
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver
 
+	"patchsight/internal/cryptopolicy"
 	"patchsight/internal/inventory"
 )
 
@@ -50,6 +52,8 @@ type Store struct {
 	vexEPSS float64
 	// parkDays: a finding with no fix for more than this many days is parked (0 = off, see park.go).
 	parkDays int
+	// fakeClock: SetClock was called (tests); the park cutoff of the views is then exact (parkCutoffKept).
+	fakeClock bool
 	// thirdOn: no-fix findings of third-party repository packages are lowered (see thirdparty.go).
 	thirdOn bool
 	// hist: patch history options (see SetHistory, history.go).
@@ -62,6 +66,8 @@ type Store struct {
 	// built, OpenLazy): the funnel is then computed from the groups. Shared with the read pool.
 	funnelWait *atomic.Bool
 	lazy       bool // OpenLazy: the catch-up work waits for FinishStartup
+	// cryptoPolicy rates the crypto observations (nil = the default policy, see crypto.go).
+	cryptoPolicy *cryptopolicy.Policy
 }
 
 // funnelStale reports that funnel_units must not be read yet.
@@ -313,6 +319,10 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// MigrationLog, if set (the program sets it), gets one INFO line per migration
+// that a start applies and one summary line. Nil = silent (tests).
+var MigrationLog *slog.Logger
+
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx,
 		`CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
@@ -330,6 +340,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.refuseNewerSchema(ctx, names); err != nil {
 		return err
 	}
+	applied, last := 0, ""
 	for _, name := range names {
 		var n int
 		if err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE name=?`, name).Scan(&n); err != nil {
@@ -342,6 +353,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		began := time.Now()
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
@@ -358,6 +370,13 @@ func (s *Store) migrate(ctx context.Context) error {
 		if err := tx.Commit(); err != nil {
 			return err
 		}
+		applied, last = applied+1, name
+		if MigrationLog != nil {
+			MigrationLog.Info("database migration applied", "name", name, "took", time.Since(began).Round(time.Millisecond))
+		}
+	}
+	if MigrationLog != nil && applied > 0 {
+		MigrationLog.Info("database migrated", "applied", applied, "latest", last)
 	}
 	return nil
 }
@@ -522,8 +541,8 @@ func (s *Store) ReplaceSnapshot(ctx context.Context, hosts []HostSnapshot) error
 		if h.Origin != nil {
 			for _, p := range h.Origin.Packages {
 				if _, err := tx.ExecContext(ctx,
-					`INSERT INTO out_of_distro(host,name,version,origin) VALUES (?,?,?,?)`,
-					h.Name, p.Name, p.Version, p.Origin); err != nil {
+					`INSERT INTO out_of_distro(host,name,version,origin,label,repo,source) VALUES (?,?,?,?,?,?,?)`,
+					h.Name, p.Name, p.Version, p.Origin, p.Label, p.Repo, SourceName(p.Origin, p.Label, p.Repo)); err != nil {
 					return err
 				}
 			}
@@ -679,19 +698,6 @@ const FutureTolerance = time.Hour
 // keyPackages is the Zabbix item key of the package list (collector.KeyDpkg).
 const keyPackages = "patchsight.dpkg"
 
-// legacyKeyPrefix is the old item key prefix of hosts whose agent was not migrated yet (the collector
-// reads patchsight.* first and falls back per host; stale/truncated items carry the key the host used).
-// legacy name, remove after migration.
-const legacyKeyPrefix = "patchwarden."
-
-// legacyOf is the old name of a patchsight.* item key.
-func legacyOf(k string) string { return legacyKeyPrefix + strings.TrimPrefix(k, "patchsight.") }
-
-// hasItem reports whether list names the item key k or its old patchwarden.* name.
-func hasItem(list []string, k string) bool {
-	return slices.Contains(list, k) || slices.Contains(list, legacyOf(k))
-}
-
 // ageStale adds every checked item whose data is out of range at now to stale:
 // older than MaxItemAge or dated beyond FutureTolerance. The package list uses
 // packages_at (else the time the snapshot was stored); the other items use
@@ -702,22 +708,8 @@ func ageStale(stale []string, packagesAt, updatedAt, clocks string, now time.Tim
 	if err != nil {
 		at, err = time.Parse(time.RFC3339Nano, updatedAt)
 	}
-	// The package item has no clock row; a host whose other items are all on the old
-	// patchwarden.* keys (legacy name, remove after migration) reports the old name.
-	pkgKey, onNew, onLegacy := keyPackages, false, false
-	for _, kv := range splitItems(clocks) {
-		k, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(k, legacyKeyPrefix) {
-			onLegacy = true
-		} else if strings.HasPrefix(k, "patchsight.") {
-			onNew = true
-		}
-	}
-	if onLegacy && !onNew {
-		pkgKey = legacyOf(keyPackages)
-	}
 	if err != nil || out(at) { // no usable timestamp: unknown
-		stale = appendKey(stale, pkgKey)
+		stale = appendKey(stale, keyPackages)
 	}
 	for _, kv := range splitItems(clocks) {
 		k, v, _ := strings.Cut(kv, "=")
@@ -726,6 +718,29 @@ func ageStale(stale []string, packagesAt, updatedAt, clocks string, now time.Tim
 		}
 	}
 	return stale
+}
+
+// ReportedAt is the time the host last reported to Zabbix: the newest Zabbix clock
+// of the package list (packagesAt) and of the checked items (clocks, key=time list),
+// RFC3339Nano UTC. Zabbix keeps serving the last values of a host that is down, so
+// this is the time the data was recorded, never the time PatchSight synced it.
+// "" = no usable clock: unknown (the sync time is deliberately not a fallback).
+func reportedAt(packagesAt, clocks string) string {
+	var best time.Time
+	take := func(v string) {
+		if t, err := time.Parse(time.RFC3339Nano, v); err == nil && t.After(best) {
+			best = t
+		}
+	}
+	take(packagesAt)
+	for _, kv := range splitItems(clocks) {
+		_, v, _ := strings.Cut(kv, "=")
+		take(v)
+	}
+	if best.IsZero() {
+		return ""
+	}
+	return best.UTC().Format(time.RFC3339Nano)
 }
 
 // itemClocksSQL selects the stored item clocks of host row h for ageStale.
@@ -784,7 +799,9 @@ type HostSummary struct {
 	Upgradable                 int
 	Containers                 int
 	Rejected                   int
-	UpdatedAt                  string
+	// UpdatedAt is when PatchSight last synced the host row (history snapshot time),
+	// NOT when the host reported: ReportedAt is the newest Zabbix clock, "" = unknown.
+	UpdatedAt, ReportedAt string
 	Coverage
 	// Vulnerability counts from the last scan; Scanned is false until a scan succeeded.
 	Scanned                                      bool
@@ -798,12 +815,20 @@ type HostSummary struct {
 	// ImageFindings counts the findings in the images of the host's scanned containers (one per container). Only the
 	// host list fills it (HostsPageScoped); it is not part of VulnTotal.
 	ImageFindings int
+	// ImageTotal, ImageCritical, ImageHigh are the open findings in the images of the host's scanned
+	// containers (one per container and finding, not_affected assessments taken out). ImageFixable
+	// are those of them with a fixed version. They are not part of VulnTotal. ImageFixable is only
+	// filled by ListHostsScoped.
+	ImageTotal, ImageCritical, ImageHigh, ImageFixable int
 	// StaleContainers counts the containers that are from a last known list (the host does not report a
 	// container list now); ContainersStaleSince is the time the list was first missing (RFC 3339, "" = none).
 	StaleContainers      int
 	ContainersStaleSince string
 	// IPs are the host's known interface addresses, IPv4 first (empty = unknown).
 	IPs []string
+	// ActNow is the act-now count of the status data (status_actnow.go), 0 for a host that was
+	// never scanned. Only HostsPageScoped and StartPageScoped fill it.
+	ActNow int
 }
 
 // CVESortKey orders the CVE column: actionable criticals first, then the CVE total.
@@ -825,7 +850,11 @@ func (s *Store) ListHostsScoped(ctx context.Context, sc Scope) ([]HostSummary, e
 	if err != nil {
 		return nil, err
 	}
-	return s.listHosts(ctx, sc, rolls)
+	hs, err := s.listHosts(ctx, sc, rolls)
+	if err != nil {
+		return nil, err
+	}
+	return hs, s.fillImageFixable(ctx, sc, hs)
 }
 
 // listHosts builds the host rows from the host table and the rollups (the
@@ -857,6 +886,7 @@ FROM hosts h WHERE `+sc.cond("h.name", "?1")+` ORDER BY h.name`, sc.with(sc.json
 		}
 		h.TruncatedItems = splitItems(trunc)
 		h.StaleItems = ageStale(splitItems(stale), pkgsAt, h.UpdatedAt, clocks, s.now())
+		h.ReportedAt = reportedAt(pkgsAt, clocks)
 		h.ScanLimits = splitItems(limits)
 		out = append(out, h)
 	}
@@ -893,6 +923,7 @@ FROM hosts h WHERE `+sc.cond("h.name", "?1")+` ORDER BY h.name`, sc.with(sc.json
 		}
 		g := r.groupCounts()
 		gs := g.summary()
+		out[i].ImageTotal, out[i].ImageCritical, out[i].ImageHigh = r.ImgSev.Critical+r.ImgSev.High+r.ImgSev.Medium+r.ImgSev.Low+r.ImgSev.Unknown, r.ImgSev.Critical, r.ImgSev.High
 		out[i].VulnTotal, out[i].VulnCritical, out[i].VulnHigh, out[i].VulnNoFix = gs[0], gs[1], gs[2], gs[3]
 		sp := r.Split
 		out[i].CriticalActionable, out[i].CriticalNoFix, out[i].CriticalKernelCleanup, out[i].CriticalRebootNeeded, out[i].CriticalOrphaned, out[i].CriticalThirdParty = sp.Actionable, sp.NoFix, sp.KernelCleanup, sp.RebootNeeded, sp.Orphaned, sp.ThirdParty
@@ -937,8 +968,13 @@ func (s *Store) hostIPsFor(ctx context.Context, sc Scope) (map[string][]string, 
 
 // HostExists reports whether the host is in the current snapshot (any tenant).
 func (s *Store) HostExists(ctx context.Context, name string) (bool, error) {
+	return s.queryPositive(ctx, `SELECT COUNT(*) FROM hosts WHERE name=?`, name)
+}
+
+// queryPositive runs a query that returns one number and reports whether it is above zero.
+func (s *Store) queryPositive(ctx context.Context, q string, args ...any) (bool, error) {
 	var n int
-	err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM hosts WHERE name=?`, name).Scan(&n)
+	err := s.q().QueryRowContext(ctx, q, args...).Scan(&n)
 	return n > 0, err
 }
 
@@ -947,9 +983,7 @@ func (s *Store) HostExists(ctx context.Context, name string) (bool, error) {
 // name (a derived name is not an identity Ansible vouches for; such hosts stay
 // analysis-only).
 func (s *Store) HostRolloutTarget(ctx context.Context, name string) (bool, error) {
-	var n int
-	err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM hosts WHERE name=? AND zabbix_name=''`, name).Scan(&n)
-	return n > 0, err
+	return s.queryPositive(ctx, `SELECT COUNT(*) FROM hosts WHERE name=? AND zabbix_name=''`, name)
 }
 
 // HostExistsScoped reports whether the host is in the snapshot and in sc.
@@ -1090,26 +1124,6 @@ func queryAll[T any](ctx context.Context, db querier, q string, scan func(*sql.R
 	return out, rows.Err()
 }
 
-// queryAllCap is queryAll for a result of about n rows: the slice is allocated
-// once instead of growing (a growing slice of large rows allocates several times
-// its final size).
-func queryAllCap[T any](ctx context.Context, db querier, n int, q string, scan func(*sql.Rows, *T) error, args ...any) ([]T, error) {
-	rows, err := db.QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]T, 0, n)
-	for rows.Next() {
-		var v T
-		if err := scan(rows, &v); err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, rows.Err()
-}
-
 // Approval is one admin approval.
 type Approval struct {
 	ID          int64
@@ -1216,21 +1230,15 @@ func (s *Store) ListApprovals(ctx context.Context, limit int) ([]Approval, error
 // ListApprovalsScoped returns the newest approvals of the hosts in sc first.
 // An approval of a host that has since left the inventory is only listed for All.
 func (s *Store) ListApprovalsScoped(ctx context.Context, sc Scope, limit int) ([]Approval, error) {
-	rows, err := s.q().QueryContext(ctx,
-		`SELECT id,host,template,params,requested_by,created_at,status,task_id,detail FROM approvals WHERE `+hostScopeSQL("host", "?1")+` ORDER BY id DESC LIMIT ?2`, sc.json(), limit) // #nosec G202 -- constant fragments, every value is bound
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Approval
-	for rows.Next() {
-		var a Approval
-		if err := rows.Scan(&a.ID, &a.Host, &a.Template, &a.Params, &a.RequestedBy, &a.CreatedAt, &a.Status, &a.TaskID, &a.Detail); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
+	return queryAll(ctx, s.q(),
+		`SELECT `+approvalCols+` FROM approvals WHERE `+hostScopeSQL("host", "?1")+` ORDER BY id DESC LIMIT ?2`, // #nosec G202 -- constant fragments, every value is bound
+		scanApproval, sc.json(), limit)
+}
+
+const approvalCols = `id,host,template,params,requested_by,created_at,status,task_id,detail`
+
+func scanApproval(r *sql.Rows, a *Approval) error {
+	return r.Scan(&a.ID, &a.Host, &a.Template, &a.Params, &a.RequestedBy, &a.CreatedAt, &a.Status, &a.TaskID, &a.Detail)
 }
 
 // ActionTaskStartAttempt is the audit action written before every call that may
@@ -1305,19 +1313,6 @@ func (s *Store) StartAttemptsSince(ctx context.Context, since time.Time) ([]Star
 // ListStartedApprovals returns approvals whose task was started but whose
 // final status is not yet known, oldest first.
 func (s *Store) ListStartedApprovals(ctx context.Context) ([]Approval, error) {
-	rows, err := s.q().QueryContext(ctx,
-		`SELECT id,host,template,params,requested_by,created_at,status,task_id,detail FROM approvals WHERE status='started' AND task_id>0 ORDER BY id LIMIT 200`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Approval
-	for rows.Next() {
-		var a Approval
-		if err := rows.Scan(&a.ID, &a.Host, &a.Template, &a.Params, &a.RequestedBy, &a.CreatedAt, &a.Status, &a.TaskID, &a.Detail); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
+	return queryAll(ctx, s.q(),
+		`SELECT `+approvalCols+` FROM approvals WHERE status='started' AND task_id>0 ORDER BY id LIMIT 200`, scanApproval)
 }

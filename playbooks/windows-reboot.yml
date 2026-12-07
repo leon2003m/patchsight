@@ -1,0 +1,100 @@
+---
+# patchsight: fixes=reboot; description=Reboot one Windows host only when it needs it, wait for it and check the boot time changed
+# Reboot exactly ONE Windows host, but only if it needs it (fix kind: reboot).
+# Extra vars:
+#   target_hosts      - must be a single inventory hostname.
+#   force_reboot      - optional, default false. true reboots even when no reboot is needed.
+#   reboot_timeout    - optional, default 600. Seconds to wait for the host to come back (60 to 3600).
+# Detection (any one is enough): the setup fact reboot_pending (pending file renames, component servicing,
+# server manager), the registry key RebootPending (component servicing), the key RebootRequired (Windows Update),
+# the value PendingFileRenameOperations and the value UpdateExeVolatile. All are read with win_reg_stat.
+# After the reboot the play checks that the last boot time changed.
+# Needs a Windows connection (winrm, psrp or ssh). No become.
+
+- name: Validate inputs (local, runs before any host is contacted)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Target_hosts must be one plain hostname from the inventory
+      ansible.builtin.assert:
+        that:
+          - target_hosts is defined
+          - target_hosts is string
+          - target_hosts is match('^[a-z0-9][a-z0-9-]{0,62}$')
+          - target_hosts in groups['all']
+          - target_hosts != 'localhost'
+        fail_msg: "refusing: target_hosts is not a single host from the inventory"
+        quiet: true
+
+    - name: The reboot options must have the right type and range
+      ansible.builtin.assert:
+        that:
+          - (force_reboot | default(false) | string | lower) in ['true', 'false']
+          - (reboot_timeout | default(600) | string) is match('^[0-9]{2,4}$')
+          - reboot_timeout | default(600) | int >= 60
+          - reboot_timeout | default(600) | int <= 3600
+        fail_msg: "refusing: force_reboot must be true or false, reboot_timeout must be 60 to 3600"
+        quiet: true
+
+- name: Reboot if needed
+  hosts: "{{ target_hosts }}"
+  gather_facts: false
+  serial: 1
+  tasks:
+    - name: Double check the play targets only the requested host over a Windows connection
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == target_hosts
+          - ansible_play_hosts_all | length == 1
+          - ansible_connection | default('') in ['winrm', 'psrp', 'ssh', 'ansible.builtin.winrm', 'ansible.builtin.psrp', 'ansible.builtin.ssh']
+        fail_msg: "refusing: the host must be reached with the winrm, psrp or ssh connection"
+        quiet: true
+
+    - name: The reboot options must have the right type and range (host play)
+      ansible.builtin.assert:
+        that:
+          - (force_reboot | default(false) | string | lower) in ['true', 'false']
+          - (reboot_timeout | default(600) | string) is match('^[0-9]{2,4}$')
+          - reboot_timeout | default(600) | int >= 60
+          - reboot_timeout | default(600) | int <= 3600
+        fail_msg: "refusing: force_reboot must be true or false, reboot_timeout must be 60 to 3600"
+        quiet: true
+
+    - name: Gather facts (with the last boot time)
+      ansible.windows.setup:
+        gather_subset: [min, uptime]
+
+    - name: Check the Windows version is supported
+      ansible.builtin.include_tasks: tasks/windows/support.yml
+
+    - name: Detect whether the host needs a reboot
+      ansible.builtin.include_tasks: tasks/windows/reboot-check.yml
+
+    - name: Report the detection
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: reboot_needed={{ pw_reboot_needed }} force_reboot={{ (force_reboot | default(false)) | bool }}"
+
+    - name: Reboot, wait for the host and check the boot time changed
+      when: pw_reboot_needed or (force_reboot | default(false)) | bool
+      block:
+        - name: Remember the boot time before the reboot
+          ansible.builtin.set_fact:
+            pw_boot_before: "{{ ansible_facts['lastboot'] }}"
+
+        - name: Reboot and wait for the host to come back
+          ansible.windows.win_reboot:
+            reboot_timeout: "{{ reboot_timeout | default(600) | int }}"
+            msg: "Reboot started by PatchSight playbook windows-reboot.yml"
+
+        - name: Read the boot time after the reboot
+          ansible.windows.setup:
+            gather_subset: [uptime]
+
+        - name: The boot time must have changed
+          ansible.builtin.assert:
+            that:
+              - ansible_facts['lastboot'] is defined
+              - ansible_facts['lastboot'] != pw_boot_before
+            fail_msg: "the host answered but its last boot time did not change: it did not reboot"
+            quiet: true

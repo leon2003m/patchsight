@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"patchsight/internal/exploit"
+	"patchsight/internal/feedhttp"
 	"patchsight/internal/store"
 )
 
@@ -21,7 +22,6 @@ const (
 	rhTimeout       = 30 * time.Second
 	checkEvery      = time.Minute
 	retryAfter      = time.Hour // after a failure, at most this long (or Refresh if shorter)
-	maxRedirects    = 3
 	// DefaultRedHatPerMinute is the default rate limit of the Red Hat adapter.
 	DefaultRedHatPerMinute = 20
 )
@@ -66,15 +66,7 @@ func (r *Refresher) client() *http.Client {
 	if r.HTTP != nil {
 		return r.HTTP
 	}
-	return &http.Client{Timeout: downloadTimeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) > maxRedirects {
-			return errors.New("too many redirects")
-		}
-		if req.URL.Scheme != "https" && !r.AllowHTTP {
-			return errors.New("redirect to a non-https URL")
-		}
-		return nil
-	}}
+	return feedhttp.Client(downloadTimeout, r.AllowHTTP, false)
 }
 
 func (r *Refresher) sleep(ctx context.Context, d time.Duration) {

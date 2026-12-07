@@ -3,6 +3,8 @@
 internal/config/config.go, and that every PW_* variable is declared in deploy/.env.example.
 
     python3 -I deploy/check-config-keys.py          # exit 0 = all names are real, 1 = at least one is not
+    python3 -I deploy/check-config-keys.py FILE...  # also check generated files: *.toml = config keys,
+                                                    # anything else (.env) = PW_* names against deploy/.env.example
 
 What it reads (stdlib only, nothing is executed or contacted):
   * valid key paths: the `toml:"..."` struct tags of internal/config/config.go, resolved from `Config`
@@ -16,6 +18,7 @@ block or a <section>.<key> code span.
 import os, re, sys, tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FILE_NAMES = {"trivy.db"}      # file names in prose that look like <section>.<key> (trivy is a config table)
 read = lambda p: open(os.path.join(ROOT, p), encoding="utf-8").read()
 
 
@@ -45,7 +48,7 @@ def parse_structs(src):
                 stack[-1][1][key] = "map:" + t[len("map[string]"):]
             else:
                 bare = t[2:] if t.startswith("[]") else t     # a list of tables ([[tenant]]) has the keys of its element type
-                stack[-1][1][key] = bare if bare in ("Zabbix", "Semaphore", "Trivy", "Images", "LLM", "Notify", "Template", "Diagnostics", "Tenant", "Chatbot") else "leaf"
+                stack[-1][1][key] = bare if bare in ("Zabbix", "Semaphore", "Trivy", "Images", "LLM", "Notify", "Template", "Diagnostics", "Tenant", "Chatbot", "Crypto", "CryptoRule") else "leaf"
     return types
 
 
@@ -58,7 +61,8 @@ def valid_paths(types):
             if isinstance(v, dict):
                 walk(v, p)
             elif v.startswith("map:"):
-                walk(types[v[4:]], p + ["*"])
+                if v[4:] in types:                       # map of structs; a map of scalars (map[string]string) has no sub-keys
+                    walk(types[v[4:]], p + ["*"])
             elif v in types:
                 walk(types[v], p)
     walk(types["Config"], [])
@@ -96,6 +100,20 @@ def main():
     for k in flatten(tomllib.loads(read("deploy/patchsight.toml.template"))):
         check("deploy/patchsight.toml.template", k)
 
+    env = set(re.findall(r"^([A-Z_]+)=", read("deploy/.env.example"), re.M))
+    for f in sys.argv[1:]:                                       # generated files, e.g. made by deploy/init.sh
+        txt = open(f, encoding="utf-8").read()
+        if f.endswith(".toml"):
+            try:
+                for k in flatten(tomllib.loads(txt)):
+                    check(f, k)
+            except tomllib.TOMLDecodeError as e:
+                bad.append("%s: does not parse: %s" % (f, e))
+        else:
+            for v in sorted(set(re.findall(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=", txt, re.M))):
+                if v.startswith("PW_") and v not in env:
+                    bad.append("%s: %s is not in deploy/.env.example" % (f, v))
+
     rb = read("docs/RUNBOOK.md")
     for i, blk in enumerate(re.findall(r"```toml\n(.*?)```", rb, re.S), 1):
         try:
@@ -105,11 +123,12 @@ def main():
         for k in flatten(data):
             check("docs/RUNBOOK.md toml block %d" % i, k)
     for span in sorted(set(re.findall(r"`([a-z_]+(?:\.[a-z_<>]+)+)`", rb))):
+        if span in FILE_NAMES:
+            continue
         if span.split(".")[0] in sections:
             check("docs/RUNBOOK.md inline", re.sub(r"<[a-z_]+>", "*", span))
 
     # environment variables of deploy/: compose and the runbook may only use names from .env.example
-    env = set(re.findall(r"^([A-Z_]+)=", read("deploy/.env.example"), re.M))
     for f in ("deploy/compose.yaml", "deploy/compose.notify.yaml", "deploy/traefik-dynamic.yaml", "docs/RUNBOOK.md"):
         for v in set(re.findall(r"\bPW_[A-Z_]+\b", read(f))):
             if v not in env:

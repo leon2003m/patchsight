@@ -186,38 +186,65 @@ var HistOpenCVESorts = map[string]string{
 	"opened":   `MIN(opened_at)`,
 }
 
-const histOpenFleetCTE = `WITH d AS (
- SELECT l.vuln_id, l.sevrank, l.host_id, l.gs, l.opened_at FROM finding_life l INDEXED BY fl_open_cover JOIN hist_hosts h ON h.id=l.host_id
-  WHERE l.closed_at IS NULL AND l.opened_at<=?1 AND ?2>=0 AND ` + histScopeCond + ` AND (h.gone_at IS NULL OR h.gone_at>?1)
+// histOpenCTE is the open-at-end set of the hosts of the scope (?3): the lives that began by
+// end (?1) and were not closed by then, on hosts that were in the scope and had not left the
+// inventory. The hosts are looked up once (ok), not joined for every life.
+const histOpenCTE = `WITH ok AS MATERIALIZED (SELECT h.id FROM hist_hosts h WHERE ` + histScopeCond + ` AND (h.gone_at IS NULL OR h.gone_at>?1)),
+ d AS (
+ SELECT l.vuln_id, l.sevrank, l.host_id, l.gs, l.opened_at FROM finding_life l INDEXED BY fl_open_cover
+  WHERE l.closed_at IS NULL AND l.opened_at<=?1 AND ?2>=0 AND l.host_id IN (SELECT id FROM ok)
  UNION ALL
- SELECT l.vuln_id, l.sevrank, l.host_id, l.gs, l.opened_at FROM finding_life l INDEXED BY fl_closed JOIN hist_hosts h ON h.id=l.host_id
-  WHERE l.closed_at>?1 AND l.opened_at<=?1 AND ?2>=0 AND ` + histScopeCond + ` AND (h.gone_at IS NULL OR h.gone_at>?1))
+ SELECT l.vuln_id, l.sevrank, l.host_id, l.gs, l.opened_at FROM finding_life l INDEXED BY fl_closed
+  WHERE l.closed_at>?1 AND l.opened_at<=?1 AND ?2>=0 AND l.host_id IN (SELECT id FROM ok))
 `
+
+// histOpenGroup is the one row of each CVE of histOpenCTE, with the total number of CVEs.
+const histOpenGroup = histOpenCTE + `, g AS (SELECT vuln_id, MIN(sevrank) sv, COUNT(DISTINCT host_id) hc, COUNT(DISTINCT gs) pc, MIN(opened_at) fo FROM d GROUP BY vuln_id)
+`
+
+// histOpenCols are the sort expressions over the columns of g and of hist_open_cache (the
+// same names), by sort key. HistOpenCVESorts is the public list of the keys.
+var histOpenCols = map[string]string{"cve": "vuln_id", "severity": "sv", "hosts": "hc", "packages": "pc", "opened": "fo"}
 
 // HistoryOpenCVEsOnDay lists the CVEs open at unix time end (the end of a day) on
 // the hosts of the scope, one row per CVE, sorted by one of HistOpenCVESorts
-// (default: hosts, most first), paged, with the total number of CVEs.
+// (default: hosts, most first), paged, with the total number of CVEs. The list of a
+// scope comes from hist_open_cache when EnsureHistOpen has built it for that end
+// and no change since made it wrong; any other list is computed from the lives.
 func (s *Store) HistoryOpenCVEsOnDay(ctx context.Context, sc Scope, end int64, sortKey string, desc bool, limit, offset int) ([]HistOpenCVE, int, error) {
 	if sc.Empty() {
 		return nil, 0, nil
 	}
-	col, ok := HistOpenCVESorts[sortKey]
-	if !ok {
-		col, desc = HistOpenCVESorts["hosts"], true
+	if _, ok := HistOpenCVESorts[sortKey]; !ok {
+		sortKey, desc = "hosts", true
 	}
+	if histOpenCacheable(sc) {
+		if rows, total, ok, err := s.histOpenCached(ctx, sc, end, sortKey, desc, limit, offset); ok || err != nil {
+			return rows, total, err
+		}
+	}
+	return s.histOpenDirect(ctx, sc, end, sortKey, desc, limit, offset)
+}
+
+// histOpenDirect computes the list from finding_life. The total comes with the page rows;
+// a page after the last row has no row to carry it, so that case counts again.
+func (s *Store) histOpenDirect(ctx context.Context, sc Scope, end int64, sortKey string, desc bool, limit, offset int) ([]HistOpenCVE, int, error) {
 	dir := "ASC"
 	if desc {
 		dir = "DESC"
 	}
 	var total int
-	if err := s.db.QueryRowContext(ctx, histOpenFleetCTE+`SELECT COUNT(DISTINCT vuln_id) FROM d`, end, 0, sc.json()).Scan(&total); err != nil {
+	rows, err := queryAll(ctx, s.db, histOpenGroup+`SELECT vuln_id, sv, hc, pc, fo, COUNT(*) OVER () FROM g
+ ORDER BY `+histOpenCols[sortKey]+` `+dir+`, vuln_id LIMIT ?4 OFFSET ?5`, // #nosec G202 -- col and dir come from fixed whitelists
+		func(r *sql.Rows, v *HistOpenCVE) error {
+			return r.Scan(&v.Vuln, &v.SevRank, &v.Hosts, &v.Packages, &v.FirstOpened, &total)
+		}, end, 0, sc.json(), limit, offset)
+	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := queryAll(ctx, s.db, histOpenFleetCTE+`SELECT vuln_id, MIN(sevrank), COUNT(DISTINCT host_id), COUNT(DISTINCT gs), MIN(opened_at) FROM d
- GROUP BY vuln_id ORDER BY `+col+` `+dir+`, vuln_id LIMIT ?4 OFFSET ?5`, // #nosec G202 -- col and dir come from fixed whitelists
-		func(r *sql.Rows, v *HistOpenCVE) error {
-			return r.Scan(&v.Vuln, &v.SevRank, &v.Hosts, &v.Packages, &v.FirstOpened)
-		}, end, 0, sc.json(), limit, offset)
+	if len(rows) == 0 && offset > 0 {
+		err = s.db.QueryRowContext(ctx, histOpenGroup+`SELECT COUNT(*) FROM g`, end, 0, sc.json(), 0, 0).Scan(&total)
+	}
 	return rows, total, err
 }
 

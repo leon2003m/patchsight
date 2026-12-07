@@ -34,30 +34,16 @@ const (
 	KeyUnmanagedFiles = "patchsight.unmanaged.files"
 	KeyUnmanagedProcs = "patchsight.unmanaged.procs"
 	KeyLang           = "patchsight.lang"
+	// KeyCrypto is the crypto inventory of the host (JSON, docs/ZABBIX-KEYS.md "crypto"). It goes
+	// to the crypto tables (see crypto.go), not into the host snapshot.
+	KeyCrypto = "patchsight.crypto.host"
+	// KeyFirmware is the firmware inventory of the host (JSON, docs/ZABBIX-KEYS.md "firmware"). It goes
+	// to the firmware tables (see firmware.go), not into the host snapshot.
+	KeyFirmware = "patchsight.firmware"
 )
 
-// Item key prefixes. The collector asks for both key sets: a host is read from patchsight.*
-// when it reports there and from the old patchwarden.* keys otherwise.
-const (
-	keyPrefix    = "patchsight."
-	legacyPrefix = "patchwarden." // legacy name, remove after migration
-)
-
-// legacyKey is the old name of an item key; keys outside the PatchSight prefix (the OS item) have none.
-func legacyKey(k string) (string, bool) {
-	if rest, ok := strings.CutPrefix(k, keyPrefix); ok {
-		return legacyPrefix + rest, true
-	}
-	return "", false
-}
-
-// baseKey maps a legacy key to its patchsight.* name; other keys are returned unchanged.
-func baseKey(k string) string {
-	if rest, ok := strings.CutPrefix(k, legacyPrefix); ok {
-		return keyPrefix + rest
-	}
-	return k
-}
+// keyPrefix is the prefix of PatchSight's own item keys.
+const keyPrefix = "patchsight."
 
 // MaxLangAge is how old the host's Python/npm list (its own generated-at
 // timestamp) may be. The host regenerates it nightly; older means the timer or
@@ -177,11 +163,7 @@ func assignNames(hosts []zabbix.Host) (out []namedHost, skipped []string) {
 }
 
 // Source is what the collector needs from the Zabbix client.
-type Source interface {
-	Hosts(ctx context.Context) ([]zabbix.Host, error)
-	Items(ctx context.Context, hostIDs, keys []string) ([]zabbix.Item, error)
-	LatestValue(ctx context.Context, it zabbix.Item) (string, time.Time, bool, error)
-}
+type Source = zabbix.ItemSource
 
 // TenantRule is one tenant for the assignment of hosts: a host belongs to it
 // when one of its Zabbix groups is in HostGroups.
@@ -225,8 +207,16 @@ type Collector struct {
 	Tenants []TenantRule
 	// Images decides which containers may be scanned; nil = none.
 	Images *images.Policy
-	Log    *slog.Logger
-	now    func() time.Time // tests; nil = time.Now
+	// CryptoAgent turns on the read of KeyCrypto into the crypto inventory ([crypto] enabled).
+	// CryptoMaxAge is how old a scan of a host may be before the host counts as not covered.
+	CryptoAgent  bool
+	CryptoMaxAge time.Duration
+	// Firmware turns on the read of KeyFirmware into the firmware inventory ([firmware] enabled).
+	// FirmwareMaxAge is how old a scan of a host may be before the host counts as not covered.
+	Firmware       bool
+	FirmwareMaxAge time.Duration
+	Log            *slog.Logger
+	now            func() time.Time // tests; nil = time.Now
 }
 
 // Run refreshes immediately and then every interval until ctx is done.
@@ -335,18 +325,21 @@ func (c *Collector) refresh(ctx context.Context) error {
 		}
 	}
 	var uninv []store.UninvHost
+	cryptoRes := map[string]cryptoItem{} // host name -> its patchsight.crypto.host item (only with c.CryptoAgent)
+	fwRes := map[string]cryptoItem{}     // host name -> its patchsight.firmware item (only with c.Firmware)
 	if len(ids) > 0 {
 		want := []string{KeyDpkg, KeyUpgradable, KeyReboot, KeyVirt, KeyVirtMachine, KeyDocker, KeyOS, KeyOrigin, KeyUnmanagedFiles, KeyUnmanagedProcs, KeyLang}
-		for _, k := range slices.Clone(want) {
-			if lk, ok := legacyKey(k); ok {
-				want = append(want, lk)
-			}
+		if c.CryptoAgent {
+			want = append(want, KeyCrypto)
+		}
+		if c.Firmware {
+			want = append(want, KeyFirmware)
 		}
 		items, err := c.Src.Items(ctx, ids, want)
 		if err != nil {
 			return err
 		}
-		// A host with none of PatchSight's own items (patchsight.* or the old patchwarden.*) is
+		// A host with none of PatchSight's own items (patchsight.*) is
 		// "not inventoried": a web-check host, an SNMP device, or a machine whose template is not
 		// linked. It leaves the inventory (no KPI, no coverage count) but is stored in its own
 		// list so the gap stays visible. The OS item is not PatchSight's. No host with an item at
@@ -354,7 +347,7 @@ func (c *Collector) refresh(ctx context.Context) error {
 		// every host stays in the inventory as unknown, as before.
 		hasItem := map[string]bool{}
 		for _, it := range items {
-			if strings.HasPrefix(baseKey(it.Key), keyPrefix) {
+			if strings.HasPrefix(it.Key, keyPrefix) {
 				hasItem[it.HostID] = true
 			}
 		}
@@ -386,62 +379,27 @@ func (c *Collector) refresh(ctx context.Context) error {
 			}
 			return val, clock, ok, err
 		}
-		// One item per host and logical key. patchsight.* wins when it reports (a value, or
-		// unsupported); the old patchwarden.* item is used when the new one is absent or has no
-		// value yet. A host with both keys therefore prefers the new one.
-		type slot struct{ cur, legacy *zabbix.Item }
-		slots := map[string]map[string]*slot{} // host id -> patchsight.* key -> candidates
-		var order []*slot
-		for i := range items {
-			it := &items[i]
-			if snaps[it.HostID] == nil {
-				continue
-			}
-			if slots[it.HostID] == nil {
-				slots[it.HostID] = map[string]*slot{}
-			}
-			b := baseKey(it.Key)
-			sl := slots[it.HostID][b]
-			if sl == nil {
-				sl = &slot{}
-				slots[it.HostID][b] = sl
-				order = append(order, sl)
-			}
-			if it.Key == b {
-				sl.cur = it
-			} else {
-				sl.legacy = it
-			}
-		}
 		var selected []zabbix.Item
-		for _, sl := range order {
-			pick := sl.cur
-			if pick == nil {
-				pick = sl.legacy
-			} else if sl.legacy != nil && pick.State != "1" {
-				_, _, ok, err := latest(*pick)
-				if err != nil {
-					return err
-				}
-				if !ok {
-					if _, _, lok, err := latest(*sl.legacy); err != nil {
-						return err
-					} else if lok || sl.legacy.State == "1" {
-						pick = sl.legacy
-					}
-				}
+		for _, it := range items {
+			if snaps[it.HostID] != nil {
+				selected = append(selected, it)
 			}
-			selected = append(selected, *pick)
 		}
-		got := map[string]map[string]bool{}    // host id -> checked key (patchsight.* name) -> a value was seen
-		used := map[string]map[string]string{} // host id -> checked key -> the key the host actually reports
+		got := map[string]map[string]bool{} // host id -> checked key (patchsight.* name) -> a value was seen
 		for _, it := range selected {
 			snap := snaps[it.HostID]
 			if got[it.HostID] == nil {
-				got[it.HostID], used[it.HostID] = map[string]bool{}, map[string]string{}
+				got[it.HostID] = map[string]bool{}
 			}
-			base := baseKey(it.Key)
-			used[it.HostID][base] = it.Key
+			base := it.Key
+			if base == KeyCrypto {
+				cryptoRes[snap.Name] = c.readCryptoItem(it, latest)
+				continue
+			}
+			if base == KeyFirmware {
+				fwRes[snap.Name] = c.readCryptoItem(it, latest)
+				continue
+			}
 			checked := base == KeyDpkg || base == KeyUpgradable || slices.Contains(coverageKeys, base)
 			unsupported := it.State == "1"
 			if unsupported && slices.Contains(coverageKeys, base) {
@@ -501,7 +459,7 @@ func (c *Collector) refresh(ctx context.Context) error {
 			if stale && base != KeyDpkg {
 				continue
 			}
-			c.apply(snap, base, it.Key, val)
+			c.apply(snap, it.Key, val)
 			switch {
 			case base == KeyDpkg:
 				snap.PackagesAt = clock
@@ -522,11 +480,7 @@ func (c *Collector) refresh(ctx context.Context) error {
 			}
 			for _, k := range []string{KeyDpkg, KeyUpgradable} {
 				if !got[h.ID][k] {
-					name := used[h.ID][k] // the key the host reports; the new name when it has none
-					if name == "" {
-						name = k
-					}
-					c.markStale(snaps[h.ID], name, "item missing or without value")
+					c.markStale(snaps[h.ID], k, "item missing or without value")
 				}
 			}
 		}
@@ -541,14 +495,27 @@ func (c *Collector) refresh(ctx context.Context) error {
 	if err := c.Store.ReplaceUninventoried(ctx, uninv); err != nil {
 		return errors.Join(errStore, err)
 	}
+	if c.CryptoAgent {
+		names := make([]string, len(out))
+		for i := range out {
+			names[i] = out[i].Name
+		}
+		c.ingestCrypto(ctx, names, cryptoRes)
+	}
+	if c.Firmware {
+		names := make([]string, len(out))
+		for i := range out {
+			names[i] = out[i].Name
+		}
+		c.ingestFirmware(ctx, names, fwRes)
+	}
 	return nil
 }
 
-// apply parses one item value into the snapshot. key is the patchsight.* name that selects the
-// parser, used the key the host actually reports (the old patchwarden.* name on hosts that have
-// not been migrated); the latter is what stale/truncated reporting names. A rejected item (bad header,
+// apply parses one item value into the snapshot. key is the item key (patchsight.*) that selects the
+// parser and is what stale/truncated reporting names. A rejected item (bad header,
 // too large) leaves that part of the snapshot empty and is logged.
-func (c *Collector) apply(s *store.HostSnapshot, key, used, val string) {
+func (c *Collector) apply(s *store.HostSnapshot, key, val string) {
 	var err error
 	switch key {
 	case KeyDpkg:
@@ -560,9 +527,9 @@ func (c *Collector) apply(s *store.HostSnapshot, key, used, val string) {
 			// rows is no real Debian/Ubuntu host: both make the item
 			// incomplete, not clean.
 			if r.Rejected > 0 || len(r.Items) == 0 {
-				c.Log.Warn("package list incomplete or empty, treated as not covered", "host", s.Name, "key", used,
+				c.Log.Warn("package list incomplete or empty, treated as not covered", "host", s.Name, "key", key,
 					"rejected_lines", r.Rejected, "packages", len(r.Items))
-				s.Truncated = appendOnce(s.Truncated, used)
+				s.Truncated = appendOnce(s.Truncated, key)
 			}
 		}
 	case KeyUpgradable:
@@ -581,8 +548,8 @@ func (c *Collector) apply(s *store.HostSnapshot, key, used, val string) {
 			if r.Rejected > 0 {
 				// A container line that cannot be read is a container that is
 				// never listed and never scanned: not "none found".
-				c.Log.Warn("container list has unreadable lines, treated as not covered", "host", s.Name, "key", used, "rejected_lines", r.Rejected)
-				s.Truncated = appendOnce(s.Truncated, used)
+				c.Log.Warn("container list has unreadable lines, treated as not covered", "host", s.Name, "key", key, "rejected_lines", r.Rejected)
+				s.Truncated = appendOnce(s.Truncated, key)
 			}
 		}
 	case KeyOrigin:
@@ -590,20 +557,16 @@ func (c *Collector) apply(s *store.HostSnapshot, key, used, val string) {
 		if o, err = inventory.ParseDpkgOrigin(val); err == nil {
 			s.Origin, s.Rejected = &o, s.Rejected+o.Rejected
 		}
-	case KeyUnmanagedFiles:
-		var r inventory.Result[string]
-		if r, err = inventory.ParseUnmanagedFiles(val); err == nil {
-			s.Files, s.Rejected = &r, s.Rejected+r.Rejected
-			if r.Truncated { // the host cut its list: shown, but not fully covered
-				s.Truncated = appendOnce(s.Truncated, used)
-			}
+	case KeyUnmanagedFiles, KeyUnmanagedProcs:
+		parse, dst := inventory.ParseUnmanagedFiles, &s.Files
+		if key == KeyUnmanagedProcs {
+			parse, dst = inventory.ParseUnmanagedProcs, &s.Procs
 		}
-	case KeyUnmanagedProcs:
 		var r inventory.Result[string]
-		if r, err = inventory.ParseUnmanagedProcs(val); err == nil {
-			s.Procs, s.Rejected = &r, s.Rejected+r.Rejected
-			if r.Truncated {
-				s.Truncated = appendOnce(s.Truncated, used)
+		if r, err = parse(val); err == nil {
+			*dst, s.Rejected = &r, s.Rejected+r.Rejected
+			if r.Truncated { // the host cut its list: shown, but not fully covered
+				s.Truncated = appendOnce(s.Truncated, key)
 			}
 		}
 	case KeyLang:
@@ -612,8 +575,8 @@ func (c *Collector) apply(s *store.HostSnapshot, key, used, val string) {
 			s.Rejected += l.Rejected
 			if l.Rejected > 0 {
 				// A row that cannot be read is a package that is never matched: not "none found".
-				c.Log.Warn("lang list has unreadable rows, treated as not covered", "host", s.Name, "key", used, "rejected_lines", l.Rejected)
-				s.Truncated = appendOnce(s.Truncated, used)
+				c.Log.Warn("lang list has unreadable rows, treated as not covered", "host", s.Name, "key", key, "rejected_lines", l.Rejected)
+				s.Truncated = appendOnce(s.Truncated, key)
 			}
 			if age := c.clock().Sub(l.GeneratedAt); age > MaxLangAge || age < -time.Hour {
 				// Unknown, not "none": the host's list is too old (or from the future).
@@ -645,8 +608,8 @@ func (c *Collector) apply(s *store.HostSnapshot, key, used, val string) {
 		// The value was probably cut by the Zabbix text limit. Whatever this
 		// item carries is unknown, not clean: it is listed on the host and
 		// turns its coverage state to unknown.
-		c.Log.Warn("item value probably truncated, treated as not covered", "host", s.Name, "key", used, "bytes", len(val), "limit", inventory.TruncatedAtBytes)
-		s.Truncated = appendOnce(s.Truncated, used)
+		c.Log.Warn("item value probably truncated, treated as not covered", "host", s.Name, "key", key, "bytes", len(val), "limit", inventory.TruncatedAtBytes)
+		s.Truncated = appendOnce(s.Truncated, key)
 		s.Rejected++
 	case errors.Is(err, inventory.ErrBadEncoding) || errors.Is(err, inventory.ErrBadHeader):
 		// A damaged compressed value, an empty one or one without the
@@ -655,22 +618,22 @@ func (c *Collector) apply(s *store.HostSnapshot, key, used, val string) {
 		// pw-compress.sh (the script failed on the host) gets its own line,
 		// so it is not mistaken for a header format problem.
 		if script, status, ok := inventory.AgentFailure(val); ok && errors.Is(err, inventory.ErrBadHeader) {
-			c.Log.Warn("agent script failed on the host, treated as not covered (its stderr is the item value in Zabbix)", "host", s.Name, "key", used, "script", script, "exit_status", status)
+			c.Log.Warn("agent script failed on the host, treated as not covered (its stderr is the item value in Zabbix)", "host", s.Name, "key", key, "script", script, "exit_status", status)
 		} else {
-			c.Log.Warn("item value unreadable, treated as not covered", "host", s.Name, "key", used, "bytes", len(val), "err", err)
+			c.Log.Warn("item value unreadable, treated as not covered", "host", s.Name, "key", key, "bytes", len(val), "err", err)
 		}
-		s.Truncated = appendOnce(s.Truncated, used)
+		s.Truncated = appendOnce(s.Truncated, key)
 		s.Rejected++
 	case err != nil && (key == KeyDpkg || key == KeyUpgradable):
 		// Any other error (too many rows, ...) also leaves the package list
 		// empty: that is not "no packages" and not clean.
-		c.Log.Warn("package item rejected, treated as not covered", "host", s.Name, "key", used, "bytes", len(val), "err", err)
-		s.Truncated = appendOnce(s.Truncated, used)
+		c.Log.Warn("package item rejected, treated as not covered", "host", s.Name, "key", key, "bytes", len(val), "err", err)
+		s.Truncated = appendOnce(s.Truncated, key)
 		s.Rejected++
 	case err != nil:
 		// Coverage items, the OS and the reboot flag: the snapshot field stays
 		// nil, which the store reads as "unknown" (never as none found).
-		c.Log.Warn("item rejected", "host", s.Name, "key", used, "err", err)
+		c.Log.Warn("item rejected", "host", s.Name, "key", key, "err", err)
 		s.Rejected++
 	}
 }

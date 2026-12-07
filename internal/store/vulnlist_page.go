@@ -5,8 +5,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 )
 
 // feedOf fills the KEV and EPSS fields of the aggregates from the feed tables.
@@ -163,6 +167,9 @@ func countFilterSQL() string {
  AND ` + hostScopeSQL("c.host", "?9")
 }
 
+// actHostsShortcut lets actHosts skip the recount of the hosts that are act-now by their tier-now counts (the tests switch it off).
+var actHostsShortcut = true
+
 // actHosts counts the distinct hosts with at least one act-now finding under f:
 // the hosts' act-now findings per host from SQL, corrected by the exception rows.
 func (s *Store) actHosts(ctx context.Context, f CombinedFilter, none bool, exc []excRow, k map[string]bool) (int, error) {
@@ -211,9 +218,16 @@ func (s *Store) actHosts(ctx context.Context, f CombinedFilter, none bool, exc [
 		if f.Location != LocContainer {
 			if simple {
 				// the tier-now groups from the count table, then the act-now CVEs' other groups
-				if err := add(queryAll(ctx, s.q(), `SELECT c.host, SUM(c.n) FROM finding_group_counts c WHERE c.tier_rank=0 AND `+countFilterSQL()+fixc+` GROUP BY c.host`, scan, cnta9...)); err != nil {
+				cq := `SELECT c.host, SUM(c.n) FROM finding_group_counts c WHERE c.tier_rank=0 AND ` + countFilterSQL() + fixc
+				// kept by host: a commit that wrote some hosts reads the counts of these hosts again
+				if err := add(queryAllMemoHost(ctx, s, cq+` GROUP BY c.host`, "finding_group_counts", func(x *hn) string { return x.h }, scan,
+					func(hosts []string) (string, []any) {
+						hj, _ := json.Marshal(hosts)
+						return cq + ` AND c.host IN (SELECT value FROM json_each(?40)) GROUP BY c.host`, rowArgs(cnta9, changedHostsParam, string(hj))
+					}, cnta9...)); err != nil {
 					return 0, err
 				}
+				tier0 := maps.Clone(cnt) // exact: the tier-now groups of each host
 				// the hosts with a group of an act-now CVE outside tier now, from the
 				// ka=1 cells of cve_agg (no per-host probe with the full KEV/EPSS list)
 				ah, noFix, err := s.actCellHostsAt(ctx, f, 0, true, f.parkCutoff != "" && (f.Fix == "" || f.Fix == FixParked))
@@ -224,11 +238,15 @@ func (s *Store) actHosts(ctx context.Context, f CombinedFilter, none bool, exc [
 					cnt[h]++
 				}
 				if len(noFix) > 0 { // parking can apply: the groups of these CVEs decide
-					nj, _ := json.Marshal(noFix)
-					hs, err := queryAll(ctx, s.q(), `SELECT DISTINCT g.host FROM finding_groups g`+where+hc+` AND g.tier_rank>0 AND g.vuln_id IN (SELECT value FROM json_each(?11))`,
-						func(r *sql.Rows, x *string) error { return r.Scan(x) }, rowArgs(args, 11, string(nj))...)
-					if err != nil {
-						return 0, err
+					hs, ok := s.groupHostsOfCVEs(ctx, f, noFix)
+					if !ok {
+						nj, _ := json.Marshal(noFix)
+						var err error
+						hs, err = queryAll(ctx, s.q(), `SELECT DISTINCT g.host FROM finding_groups g`+where+hc+` AND g.tier_rank>0 AND g.vuln_id IN (SELECT value FROM json_each(?11))`,
+							func(r *sql.Rows, x *string) error { return r.Scan(x) }, rowArgs(args, 11, string(nj))...)
+						if err != nil {
+							return 0, err
+						}
 					}
 					for _, h := range hs {
 						cnt[h]++
@@ -243,6 +261,32 @@ func (s *Store) actHosts(ctx context.Context, f CombinedFilter, none bool, exc [
 				}
 				slices.Sort(hHosts)
 				hHosts = slices.Compact(hHosts)
+				// A host whose tier-now groups, less the exception groups the summary counted in
+				// tier now, plus the exception groups that count now, are above zero is an act-now
+				// host whatever its other groups are: it needs no recount of its groups.
+				m0 := matcher{f}
+				delta := map[string]int{}
+				for i := range exc {
+					e := &exc[i]
+					if e.loc != 0 {
+						continue
+					}
+					if m0.ok(e, e.baseTier, true) && e.baseTier == 0 {
+						delta[e.host]--
+					}
+					if m0.ok(e, e.tier, e.kept) && (e.tier == 0 || k[e.vuln]) {
+						delta[e.host]++
+					}
+				}
+				recount := hHosts[:0:0]
+				for _, h := range hHosts {
+					if actHostsShortcut && tier0[h]+delta[h] > 0 {
+						cnt[h] = 1 << 30
+					} else {
+						recount = append(recount, h)
+					}
+				}
+				hHosts = recount
 				if len(hHosts) > 0 {
 					hj, _ := json.Marshal(hHosts)
 					ex, err := queryAll(ctx, s.q(), `SELECT g.host, COUNT(*) FROM finding_groups g`+where+hc+` AND g.host IN (SELECT value FROM json_each(?12)) AND (g.tier_rank=0 OR g.vuln_id IN (SELECT value FROM json_each(?11))) GROUP BY g.host`,
@@ -302,12 +346,37 @@ func (s *Store) actHosts(ctx context.Context, f CombinedFilter, none bool, exc [
 }
 
 // actCVEs returns the CVEs that are on KEV or have an EPSS at or above the floor.
+// The set is kept until a write of the tables kev or epss (feedmemo.go) and is shared: callers only read it.
 func (s *Store) actCVEs(ctx context.Context) (map[string]bool, error) {
+	floor := s.thirdEPSSFloor()
+	memo := s.txq == nil
+	var kv, ev int64
+	if memo {
+		kv, ev, memo = s.feedVersions(ctx)
+	}
+	h := s.rowColsHolder()
+	if memo {
+		h.mu.Lock()
+		if h.feed != nil && h.feed.kev == kv && h.feed.epss == ev && h.feed.act != nil && h.feed.actFloor == floor {
+			a := h.feed.act
+			h.mu.Unlock()
+			return a, nil
+		}
+		h.mu.Unlock()
+	}
 	ids, err := queryAll(ctx, s.q(), `SELECT cve FROM kev UNION SELECT cve FROM epss WHERE score>0 AND score>=?1`,
-		func(r *sql.Rows, x *string) error { return r.Scan(x) }, s.thirdEPSSFloor())
+		func(r *sql.Rows, x *string) error { return r.Scan(x) }, floor)
 	out := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		out[id] = true
+	}
+	if memo && err == nil {
+		h.mu.Lock()
+		if h.feed == nil || h.feed.kev != kv || h.feed.epss != ev {
+			h.feed = &feedMemo{kev: kv, epss: ev, vals: map[string]feedVal{}}
+		}
+		h.feed.act, h.feed.actFloor = out, floor
+		h.mu.Unlock()
 	}
 	return out, err
 }
@@ -339,17 +408,18 @@ func (s *Store) aggsOf(ctx context.Context, f CombinedFilter, src baseSource, id
 
 // pageAggs returns the aggregates of the CVEs on the page and the number of CVEs
 // of the filter. all is the live aggregation when the source is live (so the
-// headline can reuse it).
-func (s *Store) pageAggs(ctx context.Context, f CombinedFilter, src baseSource, exc []excRow, spec CVESpec) (page []*cveAgg, total int, all map[string]*cveAgg, err error) {
+// headline can reuse it). ov is the overlay of the exception CVEs over all (live source only), which the headline
+// reuses when it reads the same filter.
+func (s *Store) pageAggs(ctx context.Context, f CombinedFilter, src baseSource, exc []excRow, spec CVESpec) (page []*cveAgg, total int, all, ov map[string]*cveAgg, err error) {
 	ids := excVulns(exc)
 	need := spec.Offset + spec.Limit
 	if src.none || src.live || src.mat {
 		if all, err = s.aggsOf(ctx, f, src, nil); err != nil {
-			return nil, 0, nil, err
+			return nil, 0, nil, nil, err
 		}
 		res, err := s.overlay(ctx, f, src.none, all, exc)
 		if err != nil {
-			return nil, 0, nil, err
+			return nil, 0, nil, nil, err
 		}
 		merged := make([]*cveAgg, 0, len(all)+len(res))
 		for id, a := range all {
@@ -364,29 +434,29 @@ func (s *Store) pageAggs(ctx context.Context, f CombinedFilter, src baseSource, 
 		}
 		if len(merged) > 0 && src.live { // the rows of the aggregate table carry their feed columns
 			if err := s.feedOf(ctx, mapOf(merged)); err != nil {
-				return nil, 0, nil, err
+				return nil, 0, nil, nil, err
 			}
 		}
 		if err := s.fillSortKeys(ctx, f, spec, merged); err != nil {
-			return nil, 0, nil, err
+			return nil, 0, nil, nil, err
 		}
-		slices.SortFunc(merged, func(a, b *cveAgg) int { return cmpAgg(spec, a, b) })
 		total = len(merged)
-		return cut(merged, spec.Offset, need), total, all, nil
+		merged = topAggs(merged, need, func(a, b *cveAgg) int { return cmpAgg(spec, a, b) })
+		return cut(merged, spec.Offset, need), total, all, res, nil
 	}
 	base, err := s.summaryAggs(ctx, src, ids)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, 0, nil, nil, err
 	}
 	res, err := s.overlay(ctx, f, false, base, exc)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, 0, nil, nil, err
 	}
 	ij, _ := json.Marshal(ids)
 	var n int
 	if err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM cve_agg s WHERE s.sc=?1 AND s.vuln_id NOT IN (SELECT value FROM json_each(?2))`,
 		src.scopes[0], string(ij)).Scan(&n); err != nil {
-		return nil, 0, nil, err
+		return nil, 0, nil, nil, err
 	}
 	// The page is cut from the ordered rows with OFFSET: the exception CVEs (res)
 	// shift the rows after them by at most len(res), so the rows [offset-E, need)
@@ -403,7 +473,7 @@ func (s *Store) pageAggs(ctx context.Context, f CombinedFilter, src baseSource, 
 	if need > 0 {
 		if rows, err = queryAll(ctx, s.q(), `SELECT `+aggCols+` FROM cve_agg s WHERE s.sc=?1 AND s.vuln_id NOT IN (SELECT value FROM json_each(?2))`+
 			summaryOrderSQL(spec)+` LIMIT `+itoa(need-skip)+` OFFSET `+itoa(skip), scanAgg, src.scopes[0], string(ij)); err != nil {
-			return nil, 0, nil, err
+			return nil, 0, nil, nil, err
 		}
 	}
 	merged := make([]*cveAgg, 0, len(rows)+len(res))
@@ -417,10 +487,35 @@ func (s *Store) pageAggs(ctx context.Context, f CombinedFilter, src baseSource, 
 		}
 	}
 	if err := s.fillSortKeys(ctx, f, spec, merged); err != nil {
-		return nil, 0, nil, err
+		return nil, 0, nil, nil, err
 	}
 	slices.SortFunc(merged, func(a, b *cveAgg) int { return cmpAgg(spec, a, b) })
-	return cut(merged, spec.Offset-skip, need-skip), n, nil, nil
+	return cut(merged, spec.Offset-skip, need-skip), n, nil, nil, nil
+}
+
+// topAggs returns the first n of as in the order of cmpf (all of them when n is not below a quarter of the rows), sorted. The
+// page of a list needs a few rows of many thousands; one pass that keeps the best n costs a fraction of a sort. cmpf must be
+// a total order (cmpAgg ends with the CVE id), so the rows are the same as the first n of a full sort.
+func topAggs(as []*cveAgg, n int, cmpf func(a, b *cveAgg) int) []*cveAgg {
+	if n == 0 {
+		return nil // no row of the page is wanted (the headline of the findings view)
+	}
+	if n < 0 || n >= len(as)/4 {
+		slices.SortFunc(as, cmpf)
+		return as
+	}
+	best := make([]*cveAgg, 0, n)
+	for _, a := range as {
+		if len(best) == n {
+			if cmpf(a, best[n-1]) >= 0 {
+				continue
+			}
+			best = best[:n-1]
+		}
+		i, _ := slices.BinarySearchFunc(best, a, cmpf)
+		best = slices.Insert(best, i, a)
+	}
+	return best
 }
 
 // fillSortKeys sets the sort side data (cve_sort) of the aggregates for the sorts "pkgs"
@@ -546,35 +641,166 @@ func (s *Store) listVulns(ctx context.Context, sc Scope, f CombinedFilter, cveVi
 	var exc []excRow
 	var err error
 	f.cache = &rowCache{}
+	rowSpec := spec
+	if !cveView {
+		rowSpec = CVESpec{} // no CVE rows in this view
+	}
+	// The exception rows are known before the page rows are picked. The CVE side of the page (the CVE
+	// rows and counts, the headline, the funnel, the host count) needs only them, so it starts then and
+	// runs beside the pick of the page rows.
+	var hdr *vulnsHeader
+	// The funnel ignores the search text and the flag filters, so its exception rows are another read than the
+	// rows of the page. It does not wait for the page rows: it starts with the request (section 27).
+	fx := s.startFunnelExc(ctx, sc, f)
+	f.early = func(ef CombinedFilter, ex []excRow) { hdr = s.startHeader(ctx, sc, ef, ex, rowSpec, fx) }
 	if cveView {
 		comb, exc, f, err = s.listCombinedPage(ctx, sc, f, 0, 0)
 	} else {
 		comb, exc, f, err = s.listCombinedPage(ctx, sc, f, spec.Offset, spec.Limit)
-		spec = CVESpec{} // no CVE rows in this view
 	}
 	if err != nil {
+		if hdr == nil && fx != nil {
+			_, _ = fx.wait() // no goroutine may outlive the request; the page error is the one reported
+		}
+		if hdr != nil {
+			// No goroutine may outlive the request. The page error is the one reported; a header
+			// error that is a different one is kept next to it.
+			if werr := hdr.wait(); werr != nil && !errors.Is(err, werr) {
+				err = errors.Join(err, werr)
+			}
+		}
 		return CVEGroupList{}, CombinedList{}, err
+	}
+	if hdr == nil {
+		hdr = s.startHeader(ctx, sc, f, exc, rowSpec, fx)
 	}
 	rows := comb
 	comb.Findings = nil
 	out := CVEGroupList{Combined: comb, Findings: comb.Total, EPSSFloor: s.thirdEPSSFloor()}
-	src, err := s.sourceFor(ctx, sc, f)
-	if err != nil {
+	if err := hdr.wait(); err != nil {
 		return CVEGroupList{}, CombinedList{}, err
 	}
-	page, total, all, err := s.pageAggs(ctx, f, src, exc, spec)
-	if err != nil {
-		return CVEGroupList{}, CombinedList{}, err
+	out.CVEs, out.Groups, out.Funnel, out.KEVData, out.EPSSData = hdr.total, hdr.groups, hdr.funnel, hdr.kevData, hdr.epssData
+	hero := &hdr.hero
+	out.ActNow = ActNowCounts{CVEs: hero.CVEs, Hosts: hdr.hosts, Severity: map[string]int{}, Findings: hero.Findings,
+		OSUpdate: hero.OS, Image: hero.Img, Manual: hero.Manual, NoFix: hero.NoFix}
+	for i, n := range hero.Sev {
+		if n > 0 {
+			out.ActNow.Severity[severityOf(i)] += n
+		}
 	}
-	out.CVEs = total
+	return out, rows, nil
+}
 
-	// the headline: the filter without the priority
+// funnelExcEarly switches the early read of the funnel's exception rows off (the tests compare both ways).
+var funnelExcEarly = true
+
+// funnelExcStarted counts the early reads (the tests check that the early path ran).
+var funnelExcStarted atomic.Int64
+
+// funnelExc is the read of the exception rows of the funnel filter, started with the request.
+type funnelExc struct {
+	done chan struct{}
+	exc  []excRow
+	err  error
+}
+
+func (x *funnelExc) wait() ([]excRow, error) {
+	<-x.done
+	return x.exc, x.err
+}
+
+// startFunnelExc starts the read of the funnel's exception rows when they are not the rows of the page (a search or
+// a flag filter changes them) and the read can run beside the others; else it returns nil and the funnel reads them
+// itself. The caller must wait for the read (startHeader does, in the funnel goroutine).
+func (s *Store) startFunnelExc(ctx context.Context, sc Scope, f CombinedFilter) *funnelExc {
+	if !funnelExcEarly || funnelReusesExc(f) || !s.canFan(4) {
+		return nil
+	}
+	funnelExcStarted.Add(1)
+	x := &funnelExc{done: make(chan struct{})}
+	ff := funnelFilter(f)
+	go func() {
+		defer close(x.done)
+		_, x.exc, _, x.err = s.listCombinedPage(ctx, sc, ff, 0, 0)
+	}()
+	return x
+}
+
+// vulnsHeader is the CVE side of a /vulns page: everything that depends on the filter and the exception
+// rows but not on the page rows of the findings view.
+type vulnsHeader struct {
+	par      goAll
+	total    int
+	groups   []CVEGroup
+	funnel   Funnel
+	hero     heroVec
+	hosts    int
+	kevData  bool
+	epssData bool
+}
+
+func (h *vulnsHeader) wait() error { return h.par.Wait() }
+
+// startHeader reads the CVE side of the page for the filter f (scope set) and the exception rows exc in
+// goroutines, and returns at once: the funnel, the act-now host count, and the CVE rows with the
+// headline. Inside a transaction (one connection) it reads them one after the other before it returns.
+func (s *Store) startHeader(ctx context.Context, sc Scope, f CombinedFilter, exc []excRow, spec CVESpec, fx *funnelExc) *vulnsHeader {
+	h := &vulnsHeader{}
+	fan := s.canFan(3)
+	run := func(fn func() error) {
+		if fan {
+			h.par.Go(fn)
+		} else if err := fn(); err != nil {
+			h.par.Go(func() error { return err })
+		}
+	}
+	// the headline reads the filter without the priority
 	hf := f
 	hf.Priority = ""
+	run(func() (err error) {
+		if fx != nil {
+			fexc, err := fx.wait()
+			if err != nil {
+				return err
+			}
+			h.funnel, err = s.funnel(ctx, sc, f, fexc, true)
+			return err
+		}
+		h.funnel, err = s.funnel(ctx, sc, f, exc, funnelReusesExc(f))
+		return err
+	})
+	run(func() error {
+		src, err := s.sourceFor(ctx, sc, hf)
+		if err != nil {
+			return err
+		}
+		k, err := s.actCVEs(ctx)
+		if err != nil {
+			return err
+		}
+		h.hosts, err = s.actHosts(ctx, hf, src.none, exc, k)
+		return err
+	})
+	run(func() error { return s.headerCVEs(ctx, sc, f, hf, exc, spec, h) })
+	return h
+}
+
+// headerCVEs reads the CVE rows of the page, the CVE count and the headline.
+func (s *Store) headerCVEs(ctx context.Context, sc Scope, f, hf CombinedFilter, exc []excRow, spec CVESpec, h *vulnsHeader) error {
+	src, err := s.sourceFor(ctx, sc, f)
+	if err != nil {
+		return err
+	}
+	page, total, all, ov, err := s.pageAggs(ctx, f, src, exc, spec)
+	if err != nil {
+		return err
+	}
+	h.total = total
 	hsrc := src
 	if f.Priority != "" {
 		if hsrc, err = s.sourceFor(ctx, sc, hf); err != nil {
-			return CVEGroupList{}, CombinedList{}, err
+			return err
 		}
 		all = nil
 	}
@@ -585,13 +811,23 @@ func (s *Store) listVulns(ctx context.Context, sc Scope, f CombinedFilter, cveVi
 	case hsrc.live:
 		if all == nil {
 			if all, err = s.liveAggs(ctx, hf, nil); err != nil {
-				return CVEGroupList{}, CombinedList{}, err
+				return err
 			}
 			if err := s.feedOf(ctx, all); err != nil {
-				return CVEGroupList{}, CombinedList{}, err
+				return err
 			}
-		} else if err := s.feedOf(ctx, all); err != nil {
-			return CVEGroupList{}, CombinedList{}, err
+		} else {
+			// the aggregates of the page read (all but the exception CVEs) have the feed fields already
+			// (pageAggs fills them in the same structs); only the exception CVEs need them here
+			sub := make(map[string]*cveAgg, len(ids))
+			for _, id := range ids {
+				if a := all[id]; a != nil {
+					sub[id] = a
+				}
+			}
+			if err := s.feedOf(ctx, sub); err != nil {
+				return err
+			}
 		}
 		for _, a := range all {
 			hero.add(a, 1)
@@ -602,52 +838,38 @@ func (s *Store) listVulns(ctx context.Context, sc Scope, f CombinedFilter, cveVi
 		}
 	default:
 		if hero, err = s.summaryHero(ctx, hsrc); err != nil {
-			return CVEGroupList{}, CombinedList{}, err
+			return err
 		}
 	}
 	if len(ids) > 0 {
 		base := all
 		if (!hsrc.live && !(hsrc.mat && all != nil && f.Priority == "")) || all == nil {
 			if base, err = s.aggsOf(ctx, hf, hsrc, ids); err != nil {
-				return CVEGroupList{}, CombinedList{}, err
+				return err
 			}
 		}
-		res, err := s.overlay(ctx, hf, hsrc.none, base, exc)
-		if err != nil {
-			return CVEGroupList{}, CombinedList{}, err
+		res := ov
+		if ov == nil || f.Priority != "" || all == nil {
+			// Without a priority filter the headline reads the filter of the page, and its base is the aggregation
+			// of the page read: that read made this overlay already.
+			res, err = s.overlay(ctx, hf, hsrc.none, base, exc)
+			if err != nil {
+				return err
+			}
 		}
 		for _, id := range ids {
 			hero.add(base[id], -1)
 			hero.add(res[id], 1)
 		}
 	}
-	k, err := s.actCVEs(ctx)
-	if err != nil {
-		return CVEGroupList{}, CombinedList{}, err
-	}
-	hosts, err := s.actHosts(ctx, hf, hsrc.none, exc, k)
-	if err != nil {
-		return CVEGroupList{}, CombinedList{}, err
-	}
-	out.ActNow = ActNowCounts{CVEs: hero.CVEs, Hosts: hosts, Severity: map[string]int{}, Findings: hero.Findings,
-		OSUpdate: hero.OS, Image: hero.Img, Manual: hero.Manual, NoFix: hero.NoFix}
-	for i, n := range hero.Sev {
-		if n > 0 {
-			out.ActNow.Severity[severityOf(i)] += n
-		}
-	}
+	h.hero = hero
 	var kn, en int
 	if err := s.q().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM kev), EXISTS (SELECT 1 FROM epss)`).Scan(&kn, &en); err != nil {
-		return CVEGroupList{}, CombinedList{}, err
+		return err
 	}
-	out.KEVData, out.EPSSData = kn == 1, en == 1
-	if out.Funnel, err = s.funnel(ctx, sc, f, exc, funnelReusesExc(f)); err != nil {
-		return CVEGroupList{}, CombinedList{}, err
-	}
-	if out.Groups, err = s.fillGroups(ctx, f, exc, page); err != nil {
-		return CVEGroupList{}, CombinedList{}, err
-	}
-	return out, rows, nil
+	h.kevData, h.epssData = kn == 1, en == 1
+	h.groups, err = s.fillGroups(ctx, f, exc, page)
+	return err
 }
 
 // fillGroups turns the aggregates of a page into rows: title, packages, feed
@@ -750,18 +972,21 @@ func (s *Store) fillGroups(ctx context.Context, f CombinedFilter, exc []excRow, 
 		for _, batch := range []struct {
 			ids  []string
 			cols string
+			kept bool
 		}{
-			{fast, `DISTINCT g.vuln_id,'','','','',COALESCE(NULLIF(g.source_name,''),g.pkg),''`},
-			{slow, `g.vuln_id,g.host,g.ecosystem,g.gs,g.gv,g.pkg,g.source_name`},
+			// The package names of the fast CVEs are read for each host, so the result is kept by host (section 22,
+			// 27): a scan reads its own host again. A CVE on many hosts (the sort by hosts) costs most to read.
+			{fast, `DISTINCT g.vuln_id,g.host,'','','',COALESCE(NULLIF(g.source_name,''),g.pkg),''`, true},
+			{slow, `g.vuln_id,g.host,g.ecosystem,g.gs,g.gv,g.pkg,g.source_name`, false},
 		} {
 			if len(batch.ids) == 0 {
 				continue
 			}
 			bj, _ := json.Marshal(batch.ids)
-			rows, err := queryAll(ctx, s.q(), `SELECT `+batch.cols+` FROM json_each(?11) j CROSS JOIN finding_groups g ON g.vuln_id=j.value`+where+hc,
-				func(r *sql.Rows, x *hrow) error {
-					return r.Scan(&x.v, &x.host, &x.eco, &x.gs, &x.gv, &x.pkg, &x.src)
-				}, rowArgs(args, 11, string(bj))...)
+			q := `SELECT ` + batch.cols + ` FROM json_each(?11) j CROSS JOIN finding_groups g ON g.vuln_id=j.value` + withoutPrefilter(where, "g", f.Query) + hc
+			rows, err := readGroupRows(ctx, s, q, rowArgs(args, 11, string(bj)), batch.kept,
+				func(r *sql.Rows, x *hrow) error { return r.Scan(&x.v, &x.host, &x.eco, &x.gs, &x.gv, &x.pkg, &x.src) },
+				func(x *hrow) string { return x.host })
 			if err != nil {
 				return nil, err
 			}
@@ -827,9 +1052,9 @@ func (s *Store) fillGroups(ctx context.Context, f CombinedFilter, exc []excRow, 
 			mj, _ := json.Marshal(weights)
 			// Grouped materialization lets SQLite index the digest weights. Sum
 			// there instead of sending one row per digest across the driver.
-			rs, err := queryAll(ctx, s.q(), `WITH mult AS MATERIALIZED (SELECT key digest,MAX(value) n FROM json_each(?12) GROUP BY key)
+			rs, err := queryAllMemo(ctx, s, `WITH mult AS MATERIALIZED (SELECT key digest,MAX(value) n FROM json_each(?12) GROUP BY key)
 SELECT i.vuln_id,i.pkg,i.vex_status,SUM(m.n) FROM json_each(?11) j CROSS JOIN image_findings i ON i.vuln_id=j.value
-CROSS JOIN mult m ON m.digest=i.digest WHERE`+imageWhereFor(f.CVE, f.Query)+imageConds(f)+` GROUP BY 1,2,3`,
+CROSS JOIN mult m ON m.digest=i.digest WHERE`+withoutPrefilter(imageWhereFor(f.CVE, f.Query), "i", f.Query)+imageConds(f)+` GROUP BY 1,2,3`,
 				func(r *sql.Rows, x *crow) error { return r.Scan(&x.v, &x.pkg, &x.status, &x.n) }, searchArgs(append(a9, f.CVE, string(ij), string(mj)), f.Query)...)
 			if err != nil {
 				return nil, err
@@ -1020,8 +1245,8 @@ func (s *Store) actContainerHosts(ctx context.Context, f CombinedFilter, simple 
 		d string
 		n int
 	}
-	rs, err := queryAll(ctx, s.q(), `SELECT d.digest, SUM(d.n) FROM digest_counts d WHERE d.tier_rank=0 AND `+digestFilterSQL+fixt+` AND d.digest IN (SELECT value FROM json_each(?12)) GROUP BY d.digest`,
-		func(r *sql.Rows, x *dn) error { return r.Scan(&x.d, &x.n) }, append(slices.Clone(a9), f.CVE, "", digestsOfEdges(edges))...)
+	rs, err := queryAllMemo(ctx, s, `SELECT d.digest, SUM(d.n) FROM digest_counts d WHERE d.tier_rank=0 AND `+digestFilterSQL+fixt+` AND d.digest IN (SELECT value FROM json_each(?12)) GROUP BY d.digest`,
+		func(r *sql.Rows, x *dn) error { return r.Scan(&x.d, &x.n) }, append(slices.Clone(a9), f.CVE, "", digestsOf(edges))...)
 	if err != nil {
 		return err
 	}
@@ -1085,6 +1310,16 @@ func (s *Store) actCellHosts(ctx context.Context, f CombinedFilter) (map[string]
 	return hs, err
 }
 
+// cellHostsKeyFields names the fields of CombinedFilter (and of FindingFilter) that cellFilter reads, so
+// that cellHostsKey holds them all (the guard test checks this list against the code of cellFilter).
+var cellHostsKeyFields = []string{"Location", "Priority", "Severity", "Fix", "RemoteUnauth", "Vector", "Impact", "HideUnknown"}
+
+// cellHostsKey is the key of the kept result of actCellHostsAt: the scopes and the arguments, then every
+// field of cellHostsKeyFields.
+func cellHostsKey(f CombinedFilter, loc uint8, notNow, exactNoFix bool) string {
+	return fmt.Sprintf("cellhosts\x00%v\x00%d\x00%v\x00%v\x00%s\x00%s\x00%s\x00%s\x00%v\x00%s\x00%s\x00%v", cellScopes(f.scope), loc, notNow, exactNoFix, f.Location, f.Priority, f.Severity, f.Fix, f.RemoteUnauth, f.Vector, f.Impact, f.HideUnknown)
+}
+
 // actCellHostsAt lists the hosts with a passing cell at loc (0 host group, 1
 // container) of a KEV/EPSS CVE; notNow keeps only the cells outside tier 0.
 //
@@ -1092,52 +1327,66 @@ func (s *Store) actCellHosts(ctx context.Context, f CombinedFilter) (map[string]
 // depends on the first seen date, which a cell does not hold): the CVEs of the
 // passing no-fix cells are returned, for the caller to look at their groups.
 func (s *Store) actCellHostsAt(ctx context.Context, f CombinedFilter, loc uint8, notNow, exactNoFix bool) (map[string]bool, []string, error) {
-	pred := cellFilter(f)
-	var cur string
-	noFixSet := map[string]bool{}
-	pass := func(k *cellKey) bool {
-		if k.loc != loc || (notNow && k.tier == 0) || (pred != nil && !pred(k)) {
-			return false
-		}
-		if exactNoFix && k.kind == 0 {
-			noFixSet[cur] = true
-			return false
-		}
-		return true
+	// the passing cells depend on the stored cells and on these fields of f only: kept until the next commit
+	type cellRes struct {
+		hids  map[int64]bool
+		noFix []string
 	}
-	hids := map[int64]bool{}
-	for _, sc := range cellScopes(f.scope) {
-		rows, err := s.q().QueryContext(ctx, `SELECT vuln_id,cells FROM cve_agg WHERE sc=?1 AND ka=1`, sc)
-		if err != nil {
-			return nil, nil, err
-		}
-		for rows.Next() {
-			var blob []byte
-			if err := rows.Scan(&cur, &blob); err != nil {
-				_ = rows.Close()
-				return nil, nil, err
+	scopes := cellScopes(f.scope)
+	key := cellHostsKey(f, loc, notNow, exactNoFix)
+	res, err := memoAtVersion(ctx, s, key, func() (cellRes, error) {
+		pred := cellFilter(f)
+		var cur string
+		noFixSet := map[string]bool{}
+		pass := func(k *cellKey) bool {
+			if k.loc != loc || (notNow && k.tier == 0) || (pred != nil && !pred(k)) {
+				return false
 			}
-			if err := cellHostIDs(blob, pass, hids); err != nil {
-				_ = rows.Close()
-				return nil, nil, err
+			if exactNoFix && k.kind == 0 {
+				noFixSet[cur] = true
+				return false
 			}
+			return true
 		}
-		if err := rows.Err(); err != nil {
+		hids := map[int64]bool{}
+		for _, sc := range scopes {
+			rows, err := s.q().QueryContext(ctx, `SELECT vuln_id,cells FROM cve_agg WHERE sc=?1 AND ka=1`, sc)
+			if err != nil {
+				return cellRes{}, err
+			}
+			for rows.Next() {
+				var blob []byte
+				if err := rows.Scan(&cur, &blob); err != nil {
+					_ = rows.Close()
+					return cellRes{}, err
+				}
+				if err := cellHostIDs(blob, pass, hids); err != nil {
+					_ = rows.Close()
+					return cellRes{}, err
+				}
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return cellRes{}, err
+			}
 			_ = rows.Close()
-			return nil, nil, err
 		}
-		_ = rows.Close()
+		noFix := make([]string, 0, len(noFixSet))
+		for id := range noFixSet {
+			noFix = append(noFix, id)
+		}
+		slices.Sort(noFix)
+		return cellRes{hids, noFix}, nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
-	noFix := make([]string, 0, len(noFixSet))
-	for id := range noFixSet {
-		noFix = append(noFix, id)
-	}
-	slices.Sort(noFix)
+	hids, noFix := res.hids, res.noFix
 	out := map[string]bool{}
 	if len(hids) == 0 {
 		return out, noFix, nil
 	}
-	names, err := queryAll(ctx, s.q(), `SELECT hid,name FROM host_ids`, func(r *sql.Rows, x *struct {
+	names, err := queryAllMemo(ctx, s, `SELECT hid,name FROM host_ids`, func(r *sql.Rows, x *struct {
 		id int64
 		n  string
 	}) error {
@@ -1159,4 +1408,16 @@ func (s *Store) actCellHostsAt(ctx context.Context, f CombinedFilter, loc uint8,
 		}
 	}
 	return out, noFix, nil
+}
+
+// readGroupRows runs the finding_groups read q (the JSON list of CVEs at ?11), as it is or kept by host: after a
+// commit that wrote some hosts, only these hosts are read again (their rows come from q and a host condition).
+func readGroupRows[T any](ctx context.Context, s *Store, q string, args []any, kept bool, scan func(*sql.Rows, *T) error, hostOf func(*T) string) ([]T, error) {
+	if !kept {
+		return queryAll(ctx, s.q(), q, scan, args...)
+	}
+	return queryAllMemoHost(ctx, s, q, "finding_groups", hostOf, scan, func(hosts []string) (string, []any) {
+		hj, _ := json.Marshal(hosts)
+		return q + ` AND g.host IN (SELECT value FROM json_each(?40))`, rowArgs(args, changedHostsParam, string(hj))
+	}, args...)
 }

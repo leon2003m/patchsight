@@ -32,19 +32,26 @@ var (
 
 // Asset is one [[asset]] block of the assets file.
 type Asset struct {
-	ID         string   `toml:"id"`
-	Name       string   `toml:"name"`
-	Tenant     string   `toml:"tenant"`
-	Kind       string   `toml:"kind"`
-	CPE        string   `toml:"cpe"`
-	Version    string   `toml:"version"` // manual only; "" = unknown
-	Owner      string   `toml:"owner"`
-	ReviewDays int      `toml:"review_days"`
-	CSAF       []string `toml:"csaf"`
+	ID     string `toml:"id"`
+	Name   string `toml:"name"`
+	Tenant string `toml:"tenant"`
+	Kind   string `toml:"kind"`
+	CPE    string `toml:"cpe"`
+	// HardwareCPE (optional, part h) is the hardware model of a firmware or
+	// software asset. With it, an NVD configuration that names other hardware
+	// models only does not count for this asset.
+	HardwareCPE string   `toml:"hardware_cpe"`
+	Version     string   `toml:"version"` // manual only; "" = unknown
+	Owner       string   `toml:"owner"`
+	ReviewDays  int      `toml:"review_days"`
+	CSAF        []string `toml:"csaf"`
 	// CSAFProducts are CSAF product ids that mean this asset (besides the
 	// match by CPE in the product tree).
 	CSAFProducts []string   `toml:"csaf_products"`
 	Zabbix       *AssetItem `toml:"zabbix"`
+	// Address (optional) is where the crypto inventory probes this asset: host[:port][/proto]
+	// (docs/CRYPTO-EXPOSURE.md). Empty = not probed.
+	Address string `toml:"address"`
 
 	// KEVVendor and KEVProduct override the names matched in the CISA KEV
 	// catalogue (it has no CPE field). Empty = use the CPE vendor and product.
@@ -55,6 +62,8 @@ type Asset struct {
 	CPEPart    string `toml:"-"`
 	CPEVendor  string `toml:"-"`
 	CPEProduct string `toml:"-"`
+	HWVendor   string `toml:"-"`
+	HWProduct  string `toml:"-"`
 }
 
 // AssetItem is the [asset.zabbix] block: where the version comes from.
@@ -116,6 +125,11 @@ func (a *Asset) validate(tenants []string, tenantsConfigured bool) error {
 	if strings.TrimSpace(a.Name) == "" || strings.ContainsAny(a.Name+a.Owner+a.Version, "\x00\r\n") {
 		return fmt.Errorf("name is required; name, owner and version must be single-line text")
 	}
+	if a.Address != "" {
+		if _, err := ParseCryptoAddress(a.Address); err != nil {
+			return fmt.Errorf("address: %w", err)
+		}
+	}
 	if a.Tenant == "" {
 		if tenantsConfigured {
 			return fmt.Errorf("tenant is required when [[tenant]] blocks exist")
@@ -134,6 +148,17 @@ func (a *Asset) validate(tenants []string, tenantsConfigured bool) error {
 	}
 	a.CPEPart = strings.Split(a.CPE, ":")[2]
 	a.CPEVendor, a.CPEProduct = vendor, product
+	if a.HardwareCPE != "" {
+		if a.CPEPart == "h" {
+			return fmt.Errorf("hardware_cpe is only allowed when cpe is a firmware or software CPE (part o or a)")
+		}
+		if a.HWVendor, a.HWProduct, err = parseCPE(a.HardwareCPE); err != nil {
+			return fmt.Errorf("hardware_cpe: %w", err)
+		}
+		if strings.Split(a.HardwareCPE, ":")[2] != "h" {
+			return fmt.Errorf("hardware_cpe must be a hardware CPE (cpe:2.3:h:vendor:model:...)")
+		}
+	}
 	if a.ReviewDays == 0 {
 		a.ReviewDays = DefaultReviewDays
 	}

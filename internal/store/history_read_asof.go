@@ -24,10 +24,12 @@ package store
 //   - Tenant scope: every row joins hist_hosts and filters tenant_id by the scope.
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -444,11 +446,8 @@ func (s *Store) histAsOfContainers(ctx context.Context, sc Scope, q HistAsOfQuer
 		}
 		out = append(out, a)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Host != out[j].Host {
-			return out[i].Host < out[j].Host
-		}
-		return out[i].Container < out[j].Container
+	slices.SortFunc(out, func(x, y HistContainerAsOf) int {
+		return cmp.Or(cmp.Compare(x.Host, y.Host), cmp.Compare(x.Container, y.Container))
 	})
 	return out, nil
 }

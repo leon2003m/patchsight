@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Bounds of the fleet-wide container view (the /containers page).
@@ -43,6 +45,8 @@ type ContainerFilter struct {
 	//            pending, failed, skipped (so Desc lists the unscanned images first);
 	//   findings the worst severity of its scanned digests (most severe first), then
 	//            the number of findings, most first; images without a scan result last.
+	// "actnow" is the number of act-now findings of its scanned digests, most first; "scanned" the latest
+	// scan time of its digests, newest first when Desc (images never scanned last).
 	// "findings" counts like the stored digest counts: findings assessed not affected
 	// are not taken out, as they are for the numbers shown.
 	Sort string
@@ -74,6 +78,12 @@ type ContainerImageRef struct {
 	Severities Severities
 	Total      int
 	Assessed   int
+	// ActNow counts, among the open findings (the Total), those that ask for an update now: a fix exists and
+	// the CVE is on KEV, has an EPSS score at the floor, or is critical, or the tier is "now"; a maintainer
+	// VEX statement that lowers a finding takes it out unless KEV or EPSS override (same rule as
+	// HostStatus.ActNow). ScannedAt is the time of the last scan attempt of the digest (RFC 3339, "" = none).
+	ActNow     int
+	ScannedAt  string
 	Containers int
 	// StaleContainers counts the containers of this reference that are from a last known list.
 	StaleContainers int
@@ -153,39 +163,9 @@ func imageScanState(skipReason, scanRef string, ok int, limits, errmsg string) (
 // the others are counted.
 func (s *Store) ContainerInventoryScoped(ctx context.Context, sc Scope, f ContainerFilter) (ContainerInventory, error) {
 	var inv ContainerInventory
-	rows, err := s.db.QueryContext(ctx, `
-SELECT h.name, h.docker_state, h.truncated_items, h.stale_items, h.packages_at, h.updated_at, `+itemClocksSQL+`
-FROM hosts h WHERE `+hostScopeSQL("h.name", "?1")+` ORDER BY h.name`, sc.json()) // #nosec G202 -- constant fragments, every value is bound
+	okHosts, err := s.containerHostState(ctx, sc, &inv)
 	if err != nil {
 		return inv, err
-	}
-	var okHosts, noList []string
-	for rows.Next() {
-		var name, docker, trunc, stale, pkgsAt, upd, clocks string
-		if err := rows.Scan(&name, &docker, &trunc, &stale, &pkgsAt, &upd, &clocks); err != nil {
-			_ = rows.Close()
-			return inv, err
-		}
-		inv.Hosts++
-		st := ageStale(splitItems(stale), pkgsAt, upd, clocks, s.now())
-		okHosts = append(okHosts, name) // the last known containers of a host without a current list are shown too
-		if docker != StateOK || hasItem(splitItems(trunc), keyDocker) || hasItem(st, keyDocker) {
-			noList = append(noList, name)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return inv, err
-	}
-	_ = rows.Close()
-	if len(noList) > 0 {
-		have, err := queryAll(ctx, s.db, `SELECT DISTINCT host FROM containers WHERE host IN (SELECT value FROM json_each(?1))`,
-			func(r *sql.Rows, h *string) error { return r.Scan(h) }, jsonNames(noList))
-		if err != nil {
-			return inv, err
-		}
-		inv.StaleHosts = len(have)
-		inv.NoDockerHosts = len(noList) - len(have)
 	}
 
 	q := strings.ToLower(strings.TrimSpace(f.Query))
@@ -279,6 +259,26 @@ ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
 		metric = func(g *group) int { return len(g.hosts) }
 	case "digests":
 		metric = func(g *group) int { return len(g.digest) }
+	case "actnow":
+		an, err := s.imageActNowCounts(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.digest }))
+		if err != nil {
+			return inv, err
+		}
+		metric = func(g *group) int { return sumOver(g.digest, an) }
+	case "scanned":
+		at, err := s.imageScannedAt(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.digest }))
+		if err != nil {
+			return inv, err
+		}
+		metric = func(g *group) int {
+			m := 0
+			for d := range g.digest {
+				if t, err := time.Parse(time.RFC3339Nano, at[d]); err == nil {
+					m = max(m, int(t.Unix()))
+				}
+			}
+			return m
+		}
 	}
 	if f.Sort == "findings" {
 		fm, err := s.imageFindingMetric(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.digest }))
@@ -364,14 +364,17 @@ ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
 	if len(digests) == 0 {
 		return inv, nil
 	}
-	type frow struct{ vuln, sev string }
+	type frow struct {
+		vuln, sev string
+		act       bool
+	}
 	byDigest := map[string][]frow{}
 	type drow struct {
 		digest string
 		frow
 	}
-	frs, err := queryAll(ctx, s.db, `SELECT digest, vuln_id, severity FROM image_findings WHERE digest IN (SELECT value FROM json_each(?1))`,
-		func(r *sql.Rows, d *drow) error { return r.Scan(&d.digest, &d.vuln, &d.sev) }, jsonNames(digests))
+	frs, err := queryAll(ctx, s.db, `SELECT digest, vuln_id, severity, `+imageActSQL(s.thirdEPSSFloor())+` FROM image_findings f WHERE digest IN (SELECT value FROM json_each(?1))`, // #nosec G202 -- constant SQL fragments, the floor is a formatted number
+		func(r *sql.Rows, d *drow) error { return r.Scan(&d.digest, &d.vuln, &d.sev, &d.act) }, jsonNames(digests))
 	if err != nil {
 		return inv, err
 	}
@@ -395,7 +398,19 @@ ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
 				}
 				r.Total++
 				r.Severities.Add(f.sev, 1)
+				if f.act {
+					r.ActNow++
+				}
 			}
+		}
+	}
+	at, err := s.imageScannedAt(ctx, digests)
+	if err != nil {
+		return inv, err
+	}
+	for i := range inv.Images {
+		for j := range inv.Images[i].Refs {
+			inv.Images[i].Refs[j].ScannedAt = at[inv.Images[i].Refs[j].Digest]
 		}
 	}
 	return inv, nil
@@ -470,4 +485,103 @@ func (s *Store) imageFindingMetric(ctx context.Context, digests []string) (map[s
 		out[x.d] = [2]int{x.w, x.n}
 	}
 	return out, nil
+}
+
+// imageActSQL is the SQL condition (a 0/1 column of image_findings f) "this finding asks for an update now": the
+// image half of actNowSQL, without the assessments (the callers apply those).
+func imageActSQL(floor float64) string {
+	act := actSetSQL(floor)
+	return `(f.hasfix=1 AND (f.sevrank=0 OR f.tier_rank=0 OR f.vuln_id IN (` + act + `))
+ AND NOT (f.vex_status IN ('not_affected','fixed') AND f.vuln_id NOT IN (` + act + `)))`
+}
+
+// imageActNowCounts is the number of act-now findings (no assessments applied) of each scanned digest.
+func (s *Store) imageActNowCounts(ctx context.Context, digests []string) (map[string]int, error) {
+	out := map[string]int{}
+	if len(digests) == 0 {
+		return out, nil
+	}
+	type r struct {
+		d string
+		n int
+	}
+	rs, err := queryAll(ctx, s.db, `SELECT f.digest, COUNT(*) FROM image_findings f JOIN image_scans s ON s.digest=f.digest AND s.ok=1
+ WHERE f.digest IN (SELECT value FROM json_each(?1)) AND `+imageActSQL(s.thirdEPSSFloor())+` GROUP BY f.digest`, // #nosec G202 -- constant SQL fragments, the floor is a formatted number
+		func(rw *sql.Rows, x *r) error { return rw.Scan(&x.d, &x.n) }, jsonNames(digests))
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range rs {
+		out[x.d] = x.n
+	}
+	return out, nil
+}
+
+// imageScannedAt is the time of the last scan attempt of each digest that has a scan row.
+func (s *Store) imageScannedAt(ctx context.Context, digests []string) (map[string]string, error) {
+	out := map[string]string{}
+	if len(digests) == 0 {
+		return out, nil
+	}
+	type r struct{ d, at string }
+	rs, err := queryAll(ctx, s.db, `SELECT digest, scanned_at FROM image_scans WHERE digest IN (SELECT value FROM json_each(?1))`,
+		func(rw *sql.Rows, x *r) error { return rw.Scan(&x.d, &x.at) }, jsonNames(digests))
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range rs {
+		out[x.d] = x.at
+	}
+	return out, nil
+}
+
+// sumOver adds m over the keys of set.
+func sumOver(set map[string]bool, m map[string]int) int {
+	n := 0
+	for k := range set {
+		n += m[k]
+	}
+	return n
+}
+
+// containerHostState fills the host counts of inv (Hosts, NoDockerHosts, StaleHosts) for the hosts in sc and
+// returns the hosts whose containers are read: every host in scope, because the last known containers of a
+// host without a current list are shown too.
+func (s *Store) containerHostState(ctx context.Context, sc Scope, inv *ContainerInventory) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT h.name, h.docker_state, h.truncated_items, h.stale_items, h.packages_at, h.updated_at, `+itemClocksSQL+`
+FROM hosts h WHERE `+hostScopeSQL("h.name", "?1")+` ORDER BY h.name`, sc.json()) // #nosec G202 -- constant fragments, every value is bound
+	if err != nil {
+		return nil, err
+	}
+	var okHosts, noList []string
+	for rows.Next() {
+		var name, docker, trunc, stale, pkgsAt, upd, clocks string
+		if err := rows.Scan(&name, &docker, &trunc, &stale, &pkgsAt, &upd, &clocks); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		inv.Hosts++
+		st := ageStale(splitItems(stale), pkgsAt, upd, clocks, s.now())
+		okHosts = append(okHosts, name) // the last known containers of a host without a current list are shown too
+		if docker != StateOK || slices.Contains(splitItems(trunc), keyDocker) || slices.Contains(st, keyDocker) {
+			noList = append(noList, name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	if len(noList) > 0 {
+		have, err := queryAll(ctx, s.db, `SELECT DISTINCT host FROM containers WHERE host IN (SELECT value FROM json_each(?1))`,
+			func(r *sql.Rows, h *string) error { return r.Scan(h) }, jsonNames(noList))
+		if err != nil {
+			return nil, err
+		}
+		inv.StaleHosts = len(have)
+		inv.NoDockerHosts = len(noList) - len(have)
+	}
+
+	return okHosts, nil
 }

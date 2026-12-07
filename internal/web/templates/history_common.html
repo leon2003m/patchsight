@@ -10,11 +10,13 @@
 {{range .Hits}}<a href="{{.Href}}" tabindex="-1"><rect class="hf-hit" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}"><title>{{.Tip}}</title></rect></a>{{end}}
 </svg>{{end}}{{end}}
 {{define "histnav"}}<div class="kindbar histnav"><span>History</span><div class="seg" role="group" aria-label="History pages"><a href="/history"{{if eq . "overview"}} class="on" aria-current="true"{{end}}>Overview</a><a href="/history/changes"{{if eq . "changes"}} class="on" aria-current="true"{{end}}>Weekly changes</a><a href="/history/trends"{{if eq . "trends"}} class="on" aria-current="true"{{end}}>Trends</a><a href="/history/day"{{if eq . "day"}} class="on" aria-current="true"{{end}}>Open on a day</a><a href="/history/cve"{{if eq . "cve"}} class="on" aria-current="true"{{end}}>CVE timeline</a><a href="/history/package"{{if eq . "package"}} class="on" aria-current="true"{{end}}>Package</a></div></div>{{end}}
-{{define "sevblock"}}{{$b := .}}{{if .NDays}}<div class="hgrid hg{{len .Panels}}">{{range .Panels}}<section class="hpanel" aria-label="{{.Name}}">
+{{define "sevblock"}}{{$b := .}}{{if .NDays}}<div class="htabs" data-tabs>
+<div class="htablist" role="tablist" aria-label="Chart" hidden>{{range $i, $p := .Panels}}<button type="button" role="tab" id="ht-{{$i}}" aria-controls="hp-{{$i}}" aria-selected="{{if eq $i 0}}true{{else}}false{{end}}" tabindex="{{if eq $i 0}}0{{else}}-1{{end}}"><span class="htn">{{$p.Name}}</span> <strong class="htv">{{$p.Now}}</strong></button>{{end}}</div>
+<div class="hgrid hg{{len .Panels}}">{{range $i, $p := .Panels}}{{with $p}}<section class="hpanel" id="hp-{{$i}}" role="tabpanel" aria-labelledby="ht-{{$i}}">
 <header><span class="hpn"><svg class="sw ll" viewBox="0 0 28 10" aria-hidden="true" focusable="false"><path class="hf-l {{.Line}}" d="M0,5H28"/><path class="hf-m {{.Mark}}" d="{{.MarkD}}"/></svg>{{.Name}}</span><strong class="hpv">{{.Now}}</strong></header>
 {{if .HasDelta}}<small class="hpd">{{.Delta}}</small>{{end}}
 {{if $b.Draw}}{{template "fleetchart" .Chart}}{{end}}
-</section>{{end}}</div>
+</section>{{end}}{{end}}</div></div>
 {{if .Draw}}<small>{{.NDays}} snapshot days, {{.Range}} (UTC); every panel has its own scale, starting at 0. The number is the last snapshot day.{{range .RuleNotes}} <span class="rulenote">{{.}}</span>{{end}}</small>
 {{else}}<small>{{.NDays}} snapshot day(s) so far. The lines appear after 4 days with a snapshot; until then the panels show the latest numbers.</small>{{end}}{{end}}{{end}}
 {{define "weekblock"}}{{if .NWeeks}}{{if .Draw}}{{template "fleetchart" .Chart}}

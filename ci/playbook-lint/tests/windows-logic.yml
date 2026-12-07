@@ -1,0 +1,93 @@
+---
+# yamllint disable rule:line-length
+# Pure-logic test of the Windows playbooks. It runs on localhost with fake facts and fake program lists.
+# No Windows host is contacted. Run from the repo root:
+#   ansible-playbook ci/playbook-lint/tests/windows-logic.yml
+# Every case states whether the task file must PASS or must REFUSE (fail).
+- name: Windows logic tests
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../../../playbooks/vars/windows-package-remove.yml
+  vars:
+    support_cases:
+      - {name: server2016, ok: true, f: {os_family: Windows, distribution: Microsoft Windows Server 2016 Standard, distribution_version: 10.0.14393.0, distribution_major_version: '10'}}
+      - {name: server2019, ok: true, f: {os_family: Windows, distribution: Microsoft Windows Server 2019 Datacenter, distribution_version: 10.0.17763.0, distribution_major_version: '10'}}
+      - {name: server2022, ok: true, f: {os_family: Windows, distribution: Microsoft Windows Server 2022 Standard, distribution_version: 10.0.20348.0, distribution_major_version: '10'}}
+      - {name: server2025, ok: true, f: {os_family: Windows, distribution: Microsoft Windows Server 2025 Standard, distribution_version: 10.0.26100.0, distribution_major_version: '10'}}
+      - {name: win10, ok: true, f: {os_family: Windows, distribution: Microsoft Windows 10 Pro, distribution_version: 10.0.19045.0, distribution_major_version: '10'}}
+      - {name: win11, ok: true, f: {os_family: Windows, distribution: Microsoft Windows 11 Enterprise, distribution_version: 10.0.22631.0, distribution_major_version: '10'}}
+      - {name: server2012r2, ok: false, f: {os_family: Windows, distribution: Microsoft Windows Server 2012 R2 Standard, distribution_version: 6.3.9600.0, distribution_major_version: '6'}}
+      - {name: server2008r2, ok: false, f: {os_family: Windows, distribution: Microsoft Windows Server 2008 R2 Standard, distribution_version: 6.1.7601.0, distribution_major_version: '6'}}
+      - {name: win7, ok: false, f: {os_family: Windows, distribution: Microsoft Windows 7 Professional, distribution_version: 6.1.7601.0, distribution_major_version: '6'}}
+      - {name: win10-1507, ok: false, f: {os_family: Windows, distribution: Microsoft Windows 10 Pro, distribution_version: 10.0.10240.0, distribution_major_version: '10'}}
+      - {name: server-sac-no-year, ok: false, f: {os_family: Windows, distribution: Microsoft Windows Server Standard, distribution_version: 10.0.17763.0, distribution_major_version: '10'}}
+      - {name: debian, ok: false, f: {os_family: Debian, distribution: Debian, distribution_version: '12.5', distribution_major_version: '12'}}
+      - {name: no-facts, ok: false, f: {}}
+    installed:
+      - {name: Notepad++ (64-bit x64), key: '{11111111-2222-3333-4444-555555555555}', msi: true, version: '8.6', publisher: Don Ho}
+      - {name: OldTool, key: '{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}', msi: true, version: '1.0', publisher: Contoso Ltd}
+      - {name: ExeTool, key: ExeTool_is1, msi: false, version: '2.0', publisher: Contoso Ltd}
+      - {name: Dup Tool, key: '{11111111-AAAA-CCCC-DDDD-EEEEEEEEEEEE}', msi: true, version: '1', publisher: Contoso Ltd}
+      - {name: Dup Tool, key: '{22222222-AAAA-CCCC-DDDD-EEEEEEEEEEEE}', msi: true, version: '1', publisher: Contoso Ltd}
+      - {name: Partner Tool, key: '{33333333-AAAA-CCCC-DDDD-EEEEEEEEEEEE}', msi: true, version: '1', publisher: Microsoft Corporation}
+      - {name: Bad Key Tool, key: 'not-a-guid', msi: true, version: '1', publisher: Contoso Ltd}
+    resolve_cases:
+      - {name: one-msi, ok: true, want: ['OldTool'], targets: 1, missing: 0}
+      - {name: one-missing, ok: true, want: ['OldTool', 'Gone'], targets: 1, missing: 1}
+      - {name: all-missing, ok: true, want: ['Gone'], targets: 0, missing: 1}
+      - {name: exe-refused, ok: false, want: ['ExeTool']}
+      - {name: ambiguous-refused, ok: false, want: ['Dup Tool']}
+      - {name: protected-publisher-refused, ok: false, want: ['Partner Tool']}
+      - {name: bad-key-refused, ok: false, want: ['Bad Key Tool']}
+      - {name: case-sensitive-no-match, ok: true, want: ['oldtool'], targets: 0, missing: 1}
+    name_cases:
+      - {name: plain, ok: true, v: ['Notepad++ (64-bit x64)']}
+      - {name: dash-start, ok: false, v: ['-rf']}
+      - {name: semicolon, ok: false, v: ['a;b']}
+      - {name: powershell-inject, ok: false, v: ['x$(calc)']}
+      - {name: quote, ok: false, v: ["a'b"]}
+      - {name: backtick, ok: false, v: ['a`b']}
+      - {name: dotnet, ok: false, v: ['.NET Runtime 8']}
+      - {name: dotnet-lower, ok: false, v: ['Microsoft .net sdk']}
+      - {name: vcredist, ok: false, v: ['Microsoft Visual C++ 2015-2022 Redistributable (x64)']}
+      - {name: vcredist-other, ok: false, v: ['Visual C++ 2013 x86 runtime']}
+      - {name: openssh, ok: false, v: ['OpenSSH for Windows']}
+      - {name: defender, ok: false, v: ['Windows Defender Advanced Threat Protection']}
+      - {name: powershell, ok: false, v: ['PowerShell 7-x64']}
+      - {name: windows-prefix, ok: false, v: ['Windows Subsystem for Linux']}
+      - {name: microsoft-office, ok: false, v: ['Microsoft Office 365']}
+      - {name: update-for, ok: false, v: ['Update for Windows']}
+      - {name: zabbix, ok: false, v: ['Zabbix Agent 2']}
+  tasks:
+    - name: Support dispatch, one case at a time
+      ansible.builtin.include_tasks: windows-logic-support-case.yml
+      loop: "{{ support_cases }}"
+      loop_control:
+        loop_var: case
+        label: "{{ case.name }}"
+
+    - name: Resolve logic, one case at a time
+      ansible.builtin.include_tasks: windows-logic-resolve-case.yml
+      loop: "{{ resolve_cases }}"
+      loop_control:
+        loop_var: case
+        label: "{{ case.name }}"
+
+    - name: Name and protection rules, one case at a time
+      ansible.builtin.assert:
+        that:
+          - >-
+            ((case.v | reject('match', win_name_regex) | list | length == 0)
+            and (case.v | select('search', win_protected_regex) | list | length == 0)) == case.ok
+        fail_msg: "name rule case {{ case.name }} gave the wrong answer"
+        quiet: true
+      loop: "{{ name_cases }}"
+      loop_control:
+        loop_var: case
+        label: "{{ case.name }}"
+
+    - name: Done
+      ansible.builtin.debug:
+        msg: "WINDOWS LOGIC TESTS PASSED: {{ support_cases | length }} support, {{ resolve_cases | length }} resolve, {{ name_cases | length }} name cases"

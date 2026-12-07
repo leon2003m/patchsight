@@ -11,6 +11,7 @@ tenant      = "acme"                    # required when [[tenant]] blocks exist,
 kind        = "zabbix"                  # manual | zabbix | saas
 cpe         = "cpe:2.3:o:fortinet:fortios:*:*:*:*:*:*:*:*"   # vendor and product; the version part is ignored
 owner       = "netops"                  # free text
+address     = "fw-core.example.test:443"  # optional: where the crypto inventory probes it, host[:port][/proto] (docs/CRYPTO-EXPOSURE.md)
 review_days = 90                        # default 90
 csaf        = ["fortinet"]              # optional: names of [[csaf_provider]] blocks in config.toml (vendor CSAF 2.0 advisories)
 # csaf_products = ["CSAFPID-0001"]      # optional: CSAF product ids that mean this asset (besides the match by CPE)

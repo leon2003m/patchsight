@@ -163,6 +163,13 @@ func (s *Server) hostBase(w http.ResponseWriter, r *http.Request, sess Session, 
 		return
 	}
 	d.HostPage = &hostPageView{Base: hostPath(host.Name)}
+	if s.sla != nil {
+		if hosts, images, err := s.slaTotals(r, sc, host.Name); err != nil {
+			s.log.Error("host overdue", "err", err) // the page stays usable without the number
+		} else {
+			d.SLA = s.newSLAView(hosts, images, host.Name, "")
+		}
+	}
 	return d, sc, host, true
 }
 
@@ -240,6 +247,8 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request, sess Session
 		p := props[len(props)-1]
 		hp.Plan = s.hostPlanOf(ctx, sc, &p, d.Admin)
 	}
+	d.HostCrypto = s.hostCrypto(ctx, sc, host.Name)
+	d.HostFirmware = s.hostFirmware(ctx, sc, host.Name)
 	d.DB = s.dbView()
 	if d.DB != nil {
 		if d.HostContainer, err = s.store.HostContainerScoped(ctx, sc, host.Name); err != nil {
@@ -341,6 +350,7 @@ var hostSoftCols = []listCol{
 	{Key: store.SoftSortVersion, Label: "Version"},
 	{Key: store.SoftSortOrigin, Label: "Origin"},
 	{Key: store.SoftSortUpdate, Label: "Update available"},
+	{Key: store.SoftSortChanged, Label: "Last updated", DescFirst: true},
 	{Key: store.SoftSortCVEs, Label: "Open CVEs", DescFirst: true},
 	{Key: store.SoftSortPath, Label: "Path / location"},
 }

@@ -298,9 +298,25 @@ func (s *Store) readFunnelUnits(ctx context.Context, f CombinedFilter, exc []exc
 	excUnit := map[string]bool{}
 	if len(tj) > 0 {
 		j, _ := json.Marshal(tj)
-		exUnits, err = queryAll(ctx, s.q(), `SELECT f.host,f.ecosystem,f.pkg,f.ver,f.kernel,f.ncve,f.worst,f.members FROM json_each(?4) j
- JOIN funnel_units f ON f.host=json_extract(j.value,'$[0]') AND f.pkg=json_extract(j.value,'$[1]') AND f.ver=json_extract(j.value,'$[2]') WHERE 1=1`+hostCond,
-			scanFunnelUnit, f.Host, hostsJSON, scope, string(j))
+		// the units of the exception hosts hold long member lists: kept until the next commit
+		exQ := `SELECT f.host,f.ecosystem,f.pkg,f.ver,f.kernel,f.ncve,f.worst,f.members FROM json_each(?4) j
+ JOIN funnel_units f ON f.host=json_extract(j.value,'$[0]') AND f.pkg=json_extract(j.value,'$[1]') AND f.ver=json_extract(j.value,'$[2]') WHERE 1=1` + hostCond
+		exArgs := []any{f.Host, hostsJSON, scope, string(j)}
+		// kept by host: a commit that wrote some hosts reads the units of these hosts again
+		exUnits, err = memoHostRows(ctx, s, "exunits\x00"+f.Host+"\x00"+hostsJSON+"\x00"+scope+"\x00"+string(j), "funnel_units", []string{exQ},
+			func(u *funnelUnitRow) string { return u.host },
+			func() ([]funnelUnitRow, error) { return queryAll(ctx, s.q(), exQ, scanFunnelUnit, exArgs...) },
+			func(hosts []string) ([]funnelUnitRow, error) {
+				hs := hostSetOf(hosts)
+				var sub [][3]string // the triples of these hosts drive the read
+				for _, t := range tj {
+					if hs[t[0]] {
+						sub = append(sub, t)
+					}
+				}
+				sj, _ := json.Marshal(sub)
+				return queryAll(ctx, s.q(), exQ, scanFunnelUnit, f.Host, hostsJSON, scope, string(sj))
+			})
 		if err != nil {
 			return nil, err
 		}
@@ -322,15 +338,31 @@ func (s *Store) readFunnelUnits(ctx context.Context, f CombinedFilter, exc []exc
 	}
 	notEx := ` AND (f.host||char(31)||f.ecosystem||char(31)||f.pkg||char(31)||f.ver) NOT IN (SELECT value FROM json_each(?4))`
 	// the units without an exception group, as stored
-	var n, hosts int
-	if err := s.q().QueryRowContext(ctx, `SELECT COUNT(*),COUNT(DISTINCT f.host) FROM funnel_units f WHERE 1=1`+hostCond+notEx, f.Host, hostsJSON, scope, ej).Scan(&n, &hosts); err != nil {
+	// the three reads below depend on the stored tables and their arguments only: kept until the next commit
+	type hostN struct {
+		h string
+		n int
+	}
+	cntQ := `SELECT f.host,COUNT(*) FROM funnel_units f WHERE 1=1` + hostCond + notEx
+	cntRows, err := queryAllMemoHost(ctx, s, cntQ+` GROUP BY f.host`, "funnel_units", func(x *hostN) string { return x.h },
+		func(r *sql.Rows, c *hostN) error { return r.Scan(&c.h, &c.n) },
+		func(hosts []string) (string, []any) {
+			hj, _ := json.Marshal(hosts)
+			return cntQ + ` AND f.host IN (SELECT value FROM json_each(?40)) GROUP BY f.host`, rowArgs([]any{f.Host, hostsJSON, scope, ej}, changedHostsParam, string(hj))
+		}, f.Host, hostsJSON, scope, ej)
+	if err != nil {
 		return nil, err
+	}
+	n, hosts := 0, 0
+	for _, c := range cntRows {
+		n += c.n
+		hosts++
 	}
 	q := funnelUnitSelect + ` WHERE 1=1` + hostCond + notEx + ` ORDER BY f.worst,f.ncve DESC,f.host,f.pkg,f.ecosystem,f.ver`
 	if limit > 0 {
 		q += ` LIMIT ` + itoa(limit)
 	}
-	base, err := queryAll(ctx, s.q(), q, scanFunnelUnit, f.Host, hostsJSON, scope, ej)
+	base, err := queryAllMemo(ctx, s, q, scanFunnelUnit, f.Host, hostsJSON, scope, ej)
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +378,7 @@ func (s *Store) readFunnelUnits(ctx context.Context, f CombinedFilter, exc []exc
 		}
 		slices.Sort(names)
 		nj, _ := json.Marshal(names)
-		rows, err := queryAll(ctx, s.q(), `SELECT DISTINCT f.host FROM funnel_units f WHERE f.host IN (SELECT value FROM json_each(?5))`+hostCond+notEx,
+		rows, err := queryAllMemo(ctx, s, `SELECT DISTINCT f.host FROM funnel_units f WHERE f.host IN (SELECT value FROM json_each(?5))`+hostCond+notEx,
 			func(r *sql.Rows, h *string) error { return r.Scan(h) }, f.Host, hostsJSON, scope, ej, string(nj))
 		if err != nil {
 			return nil, err
@@ -416,12 +448,7 @@ func (s *Store) readFunnelUnits(ctx context.Context, f CombinedFilter, exc []exc
 		all = append(all, sortable{funnelUnitUpdate(u), u.ver})
 	}
 	for k, u := range units {
-		worst := 4
-		for _, r := range u.cves {
-			worst = min(worst, r)
-		}
-		all = append(all, sortable{FunnelUpdate{Host: k.host, Ecosystem: k.eco, Package: k.pkg, Kernel: u.kernel, KernelFamily: u.family(),
-			Installed: pickDeb(u.installed, -1), FixedIn: pickDeb(u.fixd, 1), CVEs: len(u.cves), Worst: severityOf(worst)}, k.ver})
+		all = append(all, sortable{u.update(k), k.ver})
 	}
 	slices.SortFunc(all, func(a, b sortable) int {
 		if c := rankOf(severityRank, a.Worst) - rankOf(severityRank, b.Worst); c != 0 {

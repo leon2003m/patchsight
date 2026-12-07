@@ -247,6 +247,162 @@ zabbix_export:
               value: patchsight
             - tag: scope
               value: health
+        - uuid: b19b1a07c6cf4f0a812ac82a9f21c2ff
+          name: 'PatchSight fleet: act-now CVEs'
+          type: DEPENDENT
+          key: 'patchsight.fleet[act_now_cves]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Distinct CVEs with an act-now finding (a fix exists and the CVE is on CISA KEV, has a high EPSS score or is critical) on a host OS or a container image. Each CVE counts once for the whole install, not once per host or package. A valid not_affected assessment takes a finding out; a planned update does not. A lower bound while unscanned_hosts is above 0.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.fleet.act_now_cves'
+              error_handler: DISCARD_VALUE
+            - type: NOT_MATCHES_REGEX
+              parameters:
+                - '^(null|NaN)$'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: fleet
+        - uuid: 172c893127e14bb9ac451d11a6cfe350
+          name: 'PatchSight fleet: container images with act-now findings'
+          type: DEPENDENT
+          key: 'patchsight.fleet[images_act_now]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Distinct scanned container images with an act-now finding. Counted once per image, however many containers run it. A lower bound while images_unscanned is above 0.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.fleet.images_act_now'
+              error_handler: DISCARD_VALUE
+            - type: NOT_MATCHES_REGEX
+              parameters:
+                - '^(null|NaN)$'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: fleet
+        - uuid: 5203284c1402485c9646dee6924e1647
+          name: 'PatchSight fleet: container images not scanned'
+          type: DEPENDENT
+          key: 'patchsight.fleet[images_unscanned]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Containers whose image has no successful scan. Their findings are unknown, not zero, and are not in the images count.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.fleet.images_unscanned'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: fleet
+        - uuid: 598007bc6d3448a3a0ed7c3bde0dad0d
+          name: 'PatchSight fleet: hosts not scanned'
+          type: DEPENDENT
+          key: 'patchsight.fleet[unscanned_hosts]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Hosts without a successful newest scan. Their findings are unknown, not zero, and are not in the act-now numbers.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.fleet.unscanned_hosts'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: fleet
+        - uuid: 896cc925bc5e4b2cb76a6520e54afec2
+          name: 'PatchSight fleet: hosts with updates pending'
+          type: DEPENDENT
+          key: 'patchsight.fleet[hosts_updates_pending]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Hosts with at least one package update waiting. Only hosts with current package data count. No value while no host has current package data (the number is unknown, not 0).'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.fleet.hosts_updates_pending'
+              error_handler: DISCARD_VALUE
+            - type: NOT_MATCHES_REGEX
+              parameters:
+                - '^(null|NaN)$'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: fleet
+        - uuid: 5e03a8b52d1b4f438d1085d9f6784a64
+          name: 'PatchSight fleet: packages to update'
+          type: DEPENDENT
+          key: 'patchsight.fleet[packages_to_update]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Packages with a pending update, all hosts with current package data added up. No value while no host has current package data.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.fleet.packages_to_update'
+              error_handler: DISCARD_VALUE
+            - type: NOT_MATCHES_REGEX
+              parameters:
+                - '^(null|NaN)$'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: fleet
+        - uuid: 24c12a49a9fb44b0a42839aca3264a76
+          name: 'PatchSight fleet: hosts with unknown update data'
+          type: DEPENDENT
+          key: 'patchsight.fleet[updates_unknown_hosts]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Hosts whose package or upgradable data is missing, old or cut off. They are not in the two update counts above.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.fleet.updates_unknown_hosts'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: fleet
         - uuid: ed47a536d7fc4a7b931be65052e76eb5
           name: 'PatchSight assets: affected'
           type: DEPENDENT
@@ -347,6 +503,175 @@ zabbix_export:
               value: patchsight
             - tag: scope
               value: assets
+        - uuid: 1787e88325c944f78161be65e3b9ed9a
+          name: 'PatchSight crypto: hosts with a HIGH finding'
+          type: DEPENDENT
+          key: 'patchsight.crypto[high_hosts]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Hosts, assets and targets whose crypto inventory has a HIGH finding: RSA below 2048 bits, static RSA key exchange, DSA, RC4, 3DES, MD5 or SHA-1 signatures, TLS 1.0/1.1, SSH protocol 1, a service without TLS (plaintext), or a rule of your own policy set to HIGH. Counted once per host, not per scan. The item has no value when the crypto inventory is off (the JSON has no crypto object): preprocessing discards it, it is not unsupported.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.crypto.high_hosts'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: crypto
+        - uuid: e9e78d78fa714b44a78cb1a3a0cf4b0e
+          name: 'PatchSight crypto: hosts with a MEDIUM finding'
+          type: DEPENDENT
+          key: 'patchsight.crypto[medium_hosts]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Hosts whose worst crypto finding is MEDIUM: RSA 2048 or more, or any classical (quantum-vulnerable) key, signature or key exchange. This is most of the fleet by design: no trigger, trend only. No value when the crypto inventory is off.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.crypto.medium_hosts'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: crypto
+        - uuid: 619ab221013148ea8670557fdc116c4a
+          name: 'PatchSight crypto: hosts with a LOW finding'
+          type: DEPENDENT
+          key: 'patchsight.crypto[low_hosts]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Hosts whose worst crypto finding is LOW (CBC suites, HMAC-SHA-1). No value when the crypto inventory is off.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.crypto.low_hosts'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: crypto
+        - uuid: cd1398548a0948988a2192e7db21cada
+          name: 'PatchSight crypto: hosts not covered'
+          type: DEPENDENT
+          key: 'patchsight.crypto[unknown_hosts]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Hosts the crypto inventory could not cover: no port answered, no address, public and not opted in, excluded, or not probed yet. They are NOT clean. No value when the crypto inventory is off.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.crypto.unknown_hosts'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: crypto
+        - uuid: c9fd910aa6e74ee2a8ce446754630c48
+          name: 'PatchSight crypto: quantum-vulnerable endpoints without a post-quantum key exchange'
+          type: DEPENDENT
+          key: 'patchsight.crypto[quantum_no_pq_endpoints]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Endpoints that offer a quantum-vulnerable key, signature or key exchange and no post-quantum hybrid key exchange (for example X25519MLKEM768). Trend only, no trigger. No value when the crypto inventory is off.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.crypto.quantum_no_pq_endpoints'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: crypto
+        - uuid: 15dfd2daecf84460bfbed2fb80675773
+          name: 'PatchSight crypto: age of the last run'
+          type: DEPENDENT
+          key: 'patchsight.crypto[age_seconds]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          units: s
+          description: 'Seconds since the last finished crypto inventory run. No value when the crypto inventory is off or has never finished a run.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.crypto.age_seconds'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: crypto
+        - uuid: 7817cf3abbc04ec2810f452683d083ef
+          name: 'PatchSight crypto: last run failed'
+          type: DEPENDENT
+          key: 'patchsight.crypto[run_failed]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: '1 = the last crypto inventory run could not store all results. No value when the crypto inventory is off.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.crypto.run_failed'
+              error_handler: DISCARD_VALUE
+            - type: STR_REPLACE
+              parameters:
+                - 'true'
+                - '1'
+            - type: STR_REPLACE
+              parameters:
+                - 'false'
+                - '0'
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: crypto
+        - uuid: d87073fa002247258e9bc6e7be6cd3d5
+          name: 'PatchSight crypto: endpoints with an RSA key'
+          type: DEPENDENT
+          key: 'patchsight.crypto[rsa_endpoints]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Endpoints that still offer an RSA key (any size). Trend only, no trigger. No value when the crypto inventory is off.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.crypto.rsa_endpoints'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: crypto
       discovery_rules:
         - uuid: 79bf42e857a74237a4583b73c64172f0
           name: 'PatchSight: hosts'
@@ -445,11 +770,35 @@ zabbix_export:
               delay: '0'
               history: 30d
               trends: 90d
-              description: 'Open critical findings, one per CVE per source package build (a kernel CVE counts once, not once per binary package); no value = no scan yet (unknown, not 0; see the no scan result trigger)'
+              description: 'Open critical findings, one per CVE per source package build (a kernel CVE counts once, not once per binary package). It includes findings without a fix, so it is for graphs and history. It raises only an INFO trigger. Alert on the act now item instead. No value = no scan yet (unknown, not 0; see the no scan result trigger)'
               preprocessing:
                 - type: JSONPATH
                   parameters:
                     - '$.hosts[?(@.name==''{#HOST}'')].findings.critical.first()'
+                  error_handler: DISCARD_VALUE
+                - type: NOT_MATCHES_REGEX
+                  parameters:
+                    - '^(null|NaN)$'
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: patchsight.status.raw
+              tags:
+                - tag: component
+                  value: patchsight
+                - tag: host
+                  value: '{#HOST}'
+            - uuid: 5a86cad0ce184326891b99bf0460f5b9
+              name: 'PatchSight findings act now [{#HOST}]'
+              type: DEPENDENT
+              key: 'patchsight.status[findings_act_now,{#HOST}]'
+              delay: '0'
+              history: 30d
+              trends: 90d
+              description: 'Open findings that have a fix available and are on CISA KEV, have a high EPSS score or are critical, one per CVE per source package build. Findings with a valid assessment (not affected) are not counted. This is the number to patch now. No value = no scan yet (unknown, not 0; see the no scan result trigger)'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.name==''{#HOST}'')].findings.act_now.first()'
                   error_handler: DISCARD_VALUE
                 - type: NOT_MATCHES_REGEX
                   parameters:
@@ -729,11 +1078,24 @@ zabbix_export:
                 - tag: host
                   value: '{#HOST}'
           trigger_prototypes:
+            - uuid: 91a52a1ae6494ef9acb4577c04f9eb91
+              expression: 'last(/PatchSight status/patchsight.status[findings_act_now,{#HOST}])>0'
+              name: 'PatchSight: {#HOST} has {ITEM.LASTVALUE} findings to patch now'
+              priority: HIGH
+              description: |
+                These findings have a fix available and are on CISA KEV, have a high EPSS score or are critical.
+                Next step: install the available updates on the host.
+                Open the host page in PatchSight: {$PW.URL}/hosts/{#HOST}
+                If the risk is accepted, record an assessment on that page. The trigger then clears.
+                Not raised while the count is unknown.
+              tags:
+                - tag: component
+                  value: patchsight
             - uuid: 074741a115e94f98bbb21227668bd3af
               expression: 'last(/PatchSight status/patchsight.status[findings_critical,{#HOST}])>0'
               name: 'PatchSight: {#HOST} has critical findings'
-              priority: HIGH
-              description: 'At least one open critical finding. Not raised while the count is unknown.'
+              priority: INFO
+              description: 'At least one open critical finding. This count includes findings without a fix, so it is for information only and asks for no action. The trigger that asks for action is "has findings to patch now". Not raised while the count is unknown.'
               tags:
                 - tag: component
                   value: patchsight
@@ -770,6 +1132,9 @@ zabbix_export:
                 - tag: component
                   value: patchsight
       macros:
+        - macro: '{$PW.CRYPTO.MAXAGE}'
+          value: '259200'
+          description: 'Max age of the last finished crypto inventory run in seconds (default 72h = 3 runs at the default interval of 24h).'
         - macro: '{$PW.HOSTS.DROPWINDOW}'
           value: 1d
           description: 'Window for the host count drop trigger: it fires while the count is below its maximum within this window.'
@@ -790,6 +1155,9 @@ zabbix_export:
         - macro: '{$PW.STATUS.USER}'
           value: pw-status
           description: 'HTTP Basic Auth user for the status endpoint.'
+        - macro: '{$PW.URL}'
+          value: 'https://patchsight.example.invalid'
+          description: 'Base URL of the PatchSight web UI, without a trailing slash. Alert descriptions link to the host page below it.'
   triggers:
     - uuid: e83dd656c5e74d868b2ba627714720b3
       expression: 'last(/PatchSight status/patchsight.health[trivy_db_present])=0 or last(/PatchSight status/patchsight.health[trivy_db_stale])=1'
@@ -853,6 +1221,36 @@ zabbix_export:
           value: patchsight
         - tag: scope
           value: health
+    - uuid: e6e0bfcf1d8d42179b74c09dac72ec83
+      expression: 'last(/PatchSight status/patchsight.crypto[high_hosts])>0'
+      name: 'PatchSight: crypto HIGH finding'
+      priority: HIGH
+      description: 'At least one host, asset or target has a HIGH crypto finding (for example RSA below 2048 bits, static RSA key exchange, SHA-1 signatures, TLS 1.0/1.1, a service without TLS (plaintext), or a rule of your own policy set to HIGH). It fires on the count, not per scan, and resolves when the count is 0. Open the crypto page of patchsight. There is no trigger on MEDIUM: it is most of the fleet by design.'
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: crypto
+    - uuid: 47d219ae7bed4f1db5b8db7ae3ef0b0f
+      expression: 'last(/PatchSight status/patchsight.crypto[age_seconds])>{$PW.CRYPTO.MAXAGE}'
+      name: 'PatchSight: crypto inventory is stale'
+      priority: AVERAGE
+      description: 'The last finished crypto inventory run is older than {$PW.CRYPTO.MAXAGE} seconds: the crypto numbers are old. Check the PatchSight log and run patchsight doctor.'
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: crypto
+    - uuid: 29a9bad2a4ba4df3a1e4e4a6de45c71f
+      expression: 'last(/PatchSight status/patchsight.crypto[run_failed])=1'
+      name: 'PatchSight: crypto inventory run failed'
+      priority: AVERAGE
+      description: 'The last crypto inventory run could not store all results. Check the PatchSight log and run patchsight doctor. Resolves after the next good run.'
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: crypto
     - uuid: 1c3077f8d81d434d81f3439ad4b1d6b9
       expression: 'last(/PatchSight status/patchsight.assets[affected])>0'
       name: 'PatchSight: external assets affected'
@@ -903,3 +1301,18 @@ zabbix_export:
           value: patchsight
         - tag: scope
           value: assets
+    - uuid: 7c985868a3a94b6a9a4f97e1141f9a03
+      expression: 'min(/PatchSight status/patchsight.fleet[images_act_now],1h)>0'
+      name: 'PatchSight: {ITEM.LASTVALUE} container images have findings to patch now'
+      priority: AVERAGE
+      description: |
+        Container images with a fix available and a finding that is on CISA KEV, has a high EPSS score or is critical.
+        Next step: rebuild or pull the image and redeploy the container.
+        Raised when the count stays above 0 for one hour, so one scan cannot make it flap.
+        A planned update does not clear it. A not_affected assessment does.
+        Not raised while the count is unknown.
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: fleet

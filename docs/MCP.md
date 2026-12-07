@@ -281,6 +281,16 @@ Rules for all tools:
 | `submit_feedback(proposal_id, verdict, reason?)` | Stores feedback on a proposal. Details are in "submit_feedback" below. |
 | `list_feedback(proposal_id?, limit?, offset?)` | Reads feedback back, newest first. |
 
+### list_hosts
+
+`list_hosts` returns one row for each host. The counts come in two groups. Do not add them up.
+
+- `vuln_total`, `vuln_critical`, `vuln_high` and `vuln_no_fix` count the findings of the OS packages of the host only. They do not count container images.
+- `image_vuln_total`, `image_vuln_critical` and `image_vuln_high` count the open findings in the images of the containers that run on the host. A finding counts once for each container. Findings with a not_affected assessment are not counted. They are not part of `vuln_total`.
+- `image_vuln_fixable` is the part of `image_vuln_total` that has a fixed version. A newer image fixes these findings. Use `list_fix_actions` to see which images to update.
+
+A host with fully patched packages can have `vuln_no_fix` equal to `vuln_total`. This is not an error. Look at `image_vuln_fixable` for the fixes that are left.
+
 ### Cursor paging
 
 Offset paging has a limit: `offset` is at most 900, and `list_vulns` reads `offset + limit` rows. A cursor has no such limit and reads no row before it.
@@ -319,7 +329,7 @@ Why: an operations automation asks "what can I patch now?" and then runs apt upg
 
 One row is one thing to do on one host. The tool is read-only and scoped like the other tools. A tenant caller never sees the hosts of another tenant.
 
-Which findings are behind the rows: the open findings with a fix, as the page `/vulns` lists them. These are not in the list: findings assessed "not affected", parked findings (no fix for a long time, and they have no fix anyway), container findings that the maintainer VEX lowered, and the kernel packages of an image or of a container host. The counter `skipped` in the answer says how many findings the tool left out and why: `language_packages` (Python, npm, composer: no apt action), `old_kernel_builds` (old kernel builds that are not booted, or kernels of a container host) and `vex_lowered`.
+Which findings are behind the rows: the open findings with a fix, as the page `/vulns` lists them. These are not in the list: findings assessed "not affected", parked findings (no fix for a long time, and they have no fix anyway), container findings that the maintainer VEX lowered, and the kernel packages of an image or of a container host. The counter `skipped` in the answer says how many findings the tool left out and why: `old_kernel_builds` (old kernel builds that are not booted, or kernels of a container host) and `vex_lowered`. Language packages (Python, npm, composer, ...) and the containers of a stale container list are not skipped: they are rows (see below).
 
 A fleet can be too large for one answer. Then the tool returns the error "too many open findings for one answer: pass host (one host at a time) or location to narrow it". Call it again with `host`.
 
@@ -330,17 +340,17 @@ Input (all optional):
 | `bucket` | A list of `do_now`, `matters`, `background`. Default: `do_now` and `matters`. See the table of buckets below. |
 | `tier` | A list of `now`, `soon`, `plan`, `watch`. Default: every tier. The tier `watch` has no fix, so this tool never returns a row for it. The two filters together mean AND. |
 | `host` | One host name. |
-| `location` | `host_package` or `container`. Default: both. |
+| `location` | `host_package` (every host row: apt packages and language packages) or `container`. Default: both. |
 | `limit` | 1..200, default 50. |
 | `cursor` | The `next_cursor` of the last answer. There is no offset, and the whole list can be read. |
 
-Order: host, then location (`container` before `host_package`), then the package or container name. The order is stable, so the cursor is exact.
+Order: host, then location (`container`, `host_language_package`, `host_package`), then the package or container name. The order is stable, so the cursor is exact.
 
 Buckets are the boxes at the top of `/vulns`. The tool uses the same code, so the page and the tool give the same sets:
 
 | `bucket` | Meaning |
 | --- | --- |
-| `do_now` | A line of the box "Package updates to install now", or a container of a line of the box "Image updates to install now": the update fixes an act-now issue (tier now, a CVE in KEV, or a high EPSS score). A `container` row is `do_now` when its container is in an image update of the page. The page counts one image update for each image digest, and this tool has one row for each container. So the number of `do_now` container rows is the number of containers in the image updates of the page. A container whose list is not reported now has no row here, but it is in the image update of the page, marked "last known". |
+| `do_now` | A line of the box "Package updates to install now", or a container of a line of the box "Image updates to install now": the update fixes an act-now issue (tier now, a CVE in KEV, or a high EPSS score). A `container` row is `do_now` when its container is in an image update of the page. The page counts one image update for each image digest, and this tool has one row for each container. So the number of `do_now` container rows is the number of containers in the image updates of the page. A container whose list is not reported now has a row too, with `stale_data` true, and it is in the image update of the page, marked "last known". |
 | `matters` | Not `do_now`, and a finding of severity critical, high or unknown. |
 | `background` | Everything else (medium and low). |
 
@@ -349,7 +359,8 @@ Every row has these fields:
 | Field | Meaning |
 | --- | --- |
 | `action_id` | A stable id. It is a digest of the host, the location, the package (or the container name and image digest), the installed version and the target version. The same pending action keeps its id between calls. The id changes when the target changes. |
-| `host`, `location` | The host and `host_package` or `container`. |
+| `host`, `location` | The host and the location: `host_package` (an apt package), `host_language_package` (a pypi, npm, composer or other language package found on the host) or `container`. |
+| `stale_data` | True when the data of the row may be old: the last scan of the host failed (`last_scan_ok` false in `hosts`; the host can be down) or the container is from the last known container list. The row is still real. Check the host before you act. |
 | `host_os_family`, `host_os_version` | The OS from the stored OS data: `debian`, `ubuntu`, another lower-case name, or `unknown`. |
 | `machine_type` | `vm`, `physical`, `lxc` (container host) or `unknown`. It is the Type column of the host list. |
 | `is_pve_node` | `yes` if `pve-manager` or `proxmox-ve` is installed. `no` if the package list is stored and has neither. `unknown` if no package list is stored. PatchSight does not guess. |
@@ -367,6 +378,16 @@ Fields of a `host_package` row (one row per binary package):
 | `reboot_needed` | True for a `kernel` action, or when the fix is already installed and only the reboot is missing. |
 | `last_result` | `still_vulnerable` when the last proposal of the host on these same CVEs and packages ended `still_vulnerable`. PatchSight does not retry such a fix by itself. A person should look first. |
 
+Fields of a `host_language_package` row (one row per host, package and installed version):
+
+| Field | Meaning |
+| --- | --- |
+| `package`, `ecosystem`, `installed`, `target_version` | The package, its ecosystem (`pypi`, `npm`, `composer`, ...), the installed version and the highest fixed version. |
+| `action` | Always `manual_update`. No apt action exists: a person or the owner of the application updates the package. |
+| `fix_clear` | Always false. Do not update these packages on your own. |
+
+The `bucket` of this row is the same as for an apt package: the update fixes an act-now issue, or not.
+
 Fields of a `container` row (one row per container):
 
 | Field | Meaning |
@@ -380,7 +401,7 @@ Fields of a `container` row (one row per container):
 
 The text of `image_ref`, `compose_project`, `compose_working_dir` and `compose_config_files` is host input and is not trusted. PatchSight checks the two paths: absolute, at most 512 bytes (the list at most 2048), no control character, no `..`. A value that fails the check is empty. An automation must still check the path before it uses it as a directory.
 
-Data age: the answer has `generated_at` and a `hosts` list. For each host of the rows it gives `packages_at` (the time of the package list the findings are based on), `inventory_updated_at`, `last_scan_at`, `last_scan_ok` and `reboot_required`. A client can skip a host whose data is older than its last patch run. PatchSight keeps a computed list for 30 seconds, so the pages of one cursor walk come from one state.
+Data age: the answer has `generated_at` and a `hosts` list. For each host of the rows it gives `packages_at` (the time of the package list the findings are based on), `last_report_at` (newest Zabbix time of any item of the host, empty = unknown), `last_scan_at`, `last_scan_ok` and `reboot_required`. A client can skip a host whose data is older than its last patch run. PatchSight keeps a computed list for 30 seconds, so the pages of one cursor walk come from one state.
 
 Example request:
 
@@ -424,7 +445,7 @@ Example answer (shortened):
     {
       "name": "web-01",
       "packages_at": "2026-11-24T09:41:07Z",
-      "inventory_updated_at": "2026-11-24T09:50:12Z",
+      "last_report_at": "2026-11-24T09:50:12Z",
       "last_scan_at": "2026-11-24T09:52:30Z",
       "last_scan_ok": true,
       "reboot_required": false
@@ -432,7 +453,7 @@ Example answer (shortened):
   ],
   "total": 1,
   "limit": 50,
-  "skipped": {"language_packages": 0, "old_kernel_builds": 0, "vex_lowered": 0}
+  "skipped": {"old_kernel_builds": 0, "vex_lowered": 0}
 }
 ```
 

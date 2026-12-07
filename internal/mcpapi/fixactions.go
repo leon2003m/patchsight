@@ -32,8 +32,14 @@ import (
 // Values of the location of an action.
 const (
 	LocHostPackage = "host_package"
-	LocContainer   = "container"
+	// LocHostLanguage is a package of a language ecosystem (pypi, npm, composer, ...) found on a
+	// host. No apt action exists: a person or the owner of the application updates it.
+	LocHostLanguage = "host_language_package"
+	LocContainer    = "container"
 )
+
+// ActionManual is the action of a LocHostLanguage row: update the package by hand (pip, npm, composer).
+const ActionManual = "manual_update"
 
 // Values of the bucket of an action: the boxes at the top of /vulns.
 const (
@@ -65,7 +71,8 @@ type listFixActionsIn struct {
 type FixAction struct {
 	ActionID string `json:"action_id" jsonschema:"stable id: a digest of host, location, package (or container name and image digest), installed and target version. The same pending action keeps its id between calls; it changes when the target changes"`
 	Host     string `json:"host"`
-	Location string `json:"location" jsonschema:"host_package | container"`
+	Location string `json:"location" jsonschema:"host_package (an apt package) | host_language_package (a pypi, npm, composer or other language package found on the host: action manual_update, never fix_clear) | container"`
+	StaleData bool `json:"stale_data" jsonschema:"true when the data of this action may be old: the last scan of the host failed (last_scan_ok is false in hosts, the host may be down) or the container is from the last known container list. The action is still real: check the host before you act"`
 
 	HostOSFamily  string `json:"host_os_family" jsonschema:"debian | ubuntu | another lower-case name | unknown"`
 	HostOSVersion string `json:"host_os_version,omitempty"`
@@ -83,9 +90,10 @@ type FixAction struct {
 
 	// host_package rows
 	Package       string `json:"package,omitempty"`
+	Ecosystem     string `json:"ecosystem,omitempty" jsonschema:"host_language_package rows: pypi | npm | composer | another language ecosystem"`
 	Installed     string `json:"installed,omitempty"`
 	TargetVersion string `json:"target_version,omitempty"`
-	Action        string `json:"action,omitempty" jsonschema:"upgrade (apt-get install --only-upgrade) | kernel (kernel ABI package: install the current kernel, reboot, autoremove the old one) | remove (obsolete package: remove it, nothing to upgrade to)"`
+	Action        string `json:"action,omitempty" jsonschema:"manual_update (host_language_package rows: no apt action exists) | upgrade (apt-get install --only-upgrade) | kernel (kernel ABI package: install the current kernel, reboot, autoremove the old one) | remove (obsolete package: remove it, nothing to upgrade to)"`
 	FixClear      bool   `json:"fix_clear" jsonschema:"true only for a plain upgrade that apt on the host is known to offer, as in get_proposal; false for kernel and remove actions and for every container row. Act on your own only when it is true"`
 	RebootNeeded  bool   `json:"reboot_needed" jsonschema:"a kernel action, or the fix is installed and only the reboot is missing"`
 	LastResult    string `json:"last_result,omitempty" jsonschema:"still_vulnerable: the last proposal of the host on these same CVEs ended still_vulnerable, PatchSight does not retry it by itself and a person should look first"`
@@ -105,21 +113,19 @@ type FixAction struct {
 
 // FixHostInfo is the freshness data of one host of the answer.
 type FixHostInfo struct {
-	Name             string `json:"name"`
-	PackagesAt       string `json:"packages_at,omitempty" jsonschema:"Zabbix time of the package list the findings are based on; empty = unknown. Skip the host when it is older than your last patch run"`
-	InventoryUpdated string `json:"inventory_updated_at,omitempty" jsonschema:"time of the last inventory refresh of the host"`
-	LastScanAt       string `json:"last_scan_at,omitempty" jsonschema:"time of the last CVE scan attempt"`
-	LastScanOK       bool   `json:"last_scan_ok" jsonschema:"the last scan succeeded: the findings are current as of last_scan_at"`
-	RebootRequired   *bool  `json:"reboot_required,omitempty" jsonschema:"the host reports a pending reboot; absent = unknown"`
+	Name           string `json:"name"`
+	PackagesAt     string `json:"packages_at,omitempty" jsonschema:"Zabbix time of the package list the findings are based on; empty = unknown. Skip the host when it is older than your last patch run"`
+	LastReportAt   string `json:"last_report_at,omitempty" jsonschema:"newest Zabbix time of any item of the host, i.e. when Zabbix last received data from it (not when PatchSight synced); empty = unknown"`
+	LastScanAt     string `json:"last_scan_at,omitempty" jsonschema:"time of the last CVE scan attempt"`
+	LastScanOK     bool   `json:"last_scan_ok" jsonschema:"the last scan succeeded: the findings are current as of last_scan_at"`
+	RebootRequired *bool  `json:"reboot_required,omitempty" jsonschema:"the host reports a pending reboot; absent = unknown"`
 }
 
 // FixSkipped counts findings that are open but that no action row covers, so the
 // client can see what the list leaves out.
 type FixSkipped struct {
-	LanguagePackages   int `json:"language_packages" jsonschema:"findings of Python, npm or composer packages: no apt action exists"`
 	OldKernelBuilds    int `json:"old_kernel_builds" jsonschema:"findings of kernel builds that are not booted or belong to a container host: nothing to upgrade, the old build is cleaned up later"`
 	VEXLowered         int `json:"vex_lowered" jsonschema:"container findings that the maintainer VEX statement lowered"`
-	StaleContainerList int `json:"stale_container_list" jsonschema:"container findings of hosts whose container list is not reported now: the containers are from the last known list, so no action is offered for them until the host reports a list again"`
 }
 
 // ListFixActionsOut is the answer of list_fix_actions.
@@ -128,7 +134,7 @@ type ListFixActionsOut struct {
 	Notice      string        `json:"notice"`
 	KEVFeed     string        `json:"kev_feed" jsonschema:"ok | stale | unavailable | off: with unavailable or off, kev is false for every action"`
 	EPSSFeed    string        `json:"epss_feed"`
-	Actions     []FixAction   `json:"actions" jsonschema:"ordered by host, location (container before host_package), then package or container name"`
+	Actions     []FixAction   `json:"actions" jsonschema:"ordered by host, location (container, host_language_package, host_package), then package or container name"`
 	Hosts       []FixHostInfo `json:"hosts" jsonschema:"freshness data of the hosts of these actions"`
 	Total       int           `json:"total" jsonschema:"all actions that match the filters"`
 	Limit       int           `json:"limit"`
@@ -148,7 +154,7 @@ func encodeFixCursor(c fixCursor) string {
 func decodeFixCursor(s string) (fixCursor, error) {
 	var c fixCursor
 	b, err := base64.RawURLEncoding.DecodeString(s)
-	if err != nil || len(s) > maxCursorBytes || json.Unmarshal(b, &c) != nil || (c.Loc != LocContainer && c.Loc != LocHostPackage) {
+	if err != nil || len(s) > maxCursorBytes || json.Unmarshal(b, &c) != nil || (c.Loc != LocContainer && c.Loc != LocHostPackage && c.Loc != LocHostLanguage) {
 		return c, errors.New("invalid cursor")
 	}
 	return c, nil
@@ -372,12 +378,8 @@ func rowNameP(r *FixAction) string {
 	if r.Location == LocContainer {
 		return r.Container
 	}
-	return r.Package
-}
-
-func rowName(r FixAction) string {
-	if r.Location == LocContainer {
-		return r.Container
+	if r.Location == LocHostLanguage {
+		return r.Package + "\x1f" + r.Ecosystem + "\x1f" + r.Installed // one row per version found
 	}
 	return r.Package
 }
@@ -407,16 +409,14 @@ func (s *server) groupFixFindings(cand store.FixCandidates, sk *FixSkipped) []*f
 			if store.IsContainerNoEffectPackage(l.Pkg) {
 				continue // a kernel package of an image: the host's kernel runs, the image has none
 			}
-			if cc, ok := cand.Containers[[2]string{l.Host, l.Container}]; ok && cc.Stale {
-				sk.StaleContainerList++ // the container is from a last known list: no action for it
-				continue
-			}
 			a := get(l.Host, LocContainer, l.Container)
 			a.fs = append(a.fs, l)
 			continue
 		}
 		if l.Ecosystem != "" && l.Ecosystem != store.EcoDeb {
-			sk.LanguagePackages++
+			// one row per package and installed version, as the funnel counts its units
+			a := get(l.Host, LocHostLanguage, l.Ecosystem+"\x1f"+l.Pkg+"\x1f"+l.Installed)
+			a.fs = append(a.fs, l)
 			continue
 		}
 		if l.KernelInactive || l.KernelContainer {
@@ -564,6 +564,10 @@ func (a *factAcc) finish(sig proprank.Signals) (tier, bucket, worst string, cves
 func (s *server) common(r *FixAction, host string, cand store.FixCandidates) {
 	r.Host = host
 	h := cand.Hosts[host]
+	r.StaleData = h == nil || !h.ScanOK
+	if cc, ok := cand.Containers[[2]string{host, r.Container}]; ok && r.Location == LocContainer && cc.Stale {
+		r.StaleData = true // the container is from the last known list
+	}
 	r.HostOSFamily, r.MachineType, r.IsPVENode = osFamily(h), "unknown", store.IsPVEUnknown
 	if h != nil {
 		r.HostOSVersion, r.MachineType, r.IsPVENode = plain(h.OSVersion, 32), h.MachineType, h.PVE
@@ -578,38 +582,11 @@ func capCVEs(cves []string) ([]string, int) {
 	return cves, total
 }
 
-func (s *server) containerRow(a *fixAcc, cand store.FixCandidates, sig proprank.Signals) FixAction {
-	tier, bucket, worst, cves, kev, epss := rowFacts(a.fs, sig, nil)
-	if cand.DoNowCtr[[2]string{a.host, a.name}] {
-		bucket = BucketDoNow
-	}
-	ct := cand.Containers[[2]string{a.host, a.name}]
-	fixable := map[[2]string]bool{}
-	for _, l := range a.fs {
-		fixable[[2]string{l.VulnID, l.Pkg}] = true
-	}
-	r := FixAction{Location: LocContainer, Tier: tier, Bucket: bucket, WorstSeverity: worst, CVECount: len(cves), KEV: kev, MaxEPSS: epss,
-		Container: a.name, ImageRef: plain(orString(ct.ImageRef, a.fs[0].ImageRef), 300), ImageDigest: ct.ImageDigest,
-		ComposeProject: plain(orString(ct.ComposeProject, a.fs[0].ComposeProject), 100), State: plain(ct.State, 32),
-		ComposeWorkingDir: inventory.CleanComposePath(ct.ComposeWorkingDir), ComposeConfigFiles: inventory.CleanComposeFiles(ct.ComposeConfigFiles),
-		FixableInImage: len(fixable), Note: containerNote}
-	r.CVEs, r.CVEsTotal = capCVEs(cves)
-	s.common(&r, a.host, cand)
-	r.ActionID = actionID(a.host, r.Location, a.name+"@"+r.ImageDigest, "", "")
-	return r
-}
-
 func orString(a, b string) string {
 	if a != "" {
 		return a
 	}
 	return b
-}
-
-// packageRows builds the rows of one host: fixplan decides action, target and
-// whether the fix is clear, like the fix of a proposal.
-func (s *server) packageRows(host string, as []*fixAcc, cand store.FixCandidates, sig proprank.Signals) []FixAction {
-	return s.packageRowsInto(nil, host, as, cand, sig)
 }
 
 // packageRowsInto is packageRows appending to dst (at most len(as) rows are added,
@@ -622,6 +599,9 @@ func (s *server) packageRowsInto(dst []FixAction, host string, as []*fixAcc, can
 	targets := make([]store.ProposalTarget, 0, nt)
 	byPkg := make(map[string]*fixAcc, len(as))
 	for _, a := range as {
+		if a.loc == LocHostLanguage {
+			continue
+		}
 		targets = append(targets, a.targets...)
 		byPkg[a.name] = a
 	}
@@ -631,6 +611,11 @@ func (s *server) packageRowsInto(dst []FixAction, host string, as []*fixAcc, can
 	}
 	plan := fixplan.BuildWith(targets, nil, opts)
 	rows := dst
+	for _, a := range as {
+		if a.loc == LocHostLanguage {
+			rows = append(rows, s.languageRow(host, a, cand, sig))
+		}
+	}
 	for _, g := range plan.Groups {
 		for _, u := range g.Upgrades {
 			a := byPkg[u.Pkg]
@@ -659,6 +644,28 @@ func (s *server) packageRowsInto(dst []FixAction, host string, as []*fixAcc, can
 		}
 	}
 	return rows
+}
+
+// languageRow is the row of a package of a language ecosystem: one per host, package and
+// installed version. The bucket comes from the same funnel unit as for an apt package.
+func (s *server) languageRow(host string, a *fixAcc, cand store.FixCandidates, sig proprank.Signals) FixAction {
+	f0 := a.fs[0]
+	doNow := func(l *store.ListedFinding) bool {
+		return cand.DoNow[store.FunnelUnitKey(host, l.Ecosystem, l.Pkg, l.SourceName)]
+	}
+	tier, bucket, worst, cves, kev, epss := rowFacts(a.fs, sig, doNow)
+	target := ""
+	for _, l := range a.fs { // the highest fixed version; a list of versions ("1.2.3, 2.0.1") is kept as it is
+		if target == "" || (!strings.Contains(l.FixedVersion, ",") && !strings.Contains(target, ",") && fixplan.CompareDeb(l.FixedVersion, target) > 0) {
+			target = l.FixedVersion
+		}
+	}
+	r := FixAction{Location: LocHostLanguage, Tier: tier, Bucket: bucket, WorstSeverity: worst, CVECount: len(cves), KEV: kev, MaxEPSS: epss,
+		Package: plain(f0.Pkg, 200), Ecosystem: plain(f0.Ecosystem, 32), Installed: plain(f0.Installed, 100), TargetVersion: plain(target, 100), Action: ActionManual}
+	r.CVEs, r.CVEsTotal = capCVEs(cves)
+	s.common(&r, host, cand)
+	r.ActionID = actionID(host, r.Location, r.Ecosystem+"/"+r.Package, r.Installed, r.TargetVersion)
+	return r
 }
 
 func subset(a, b map[[2]string]bool) bool {
@@ -783,8 +790,6 @@ func (s *server) fixSnapshot(ctx context.Context, c Caller, q store.FixCandidate
 	return sn, nil
 }
 
-var fixRowPool = sync.Pool{New: func() any { b := make([]FixAction, 0, 1024); return &b }}
-
 // fixHdr is what a pass over the rows learns beside them.
 type fixHdr struct {
 	skipped   FixSkipped
@@ -800,10 +805,8 @@ func (s *server) foldFix(ctx context.Context, c Caller, q store.FixCandidatesQue
 	merge := func(sk FixSkipped, sig proprank.Signals, have bool) {
 		mu.Lock()
 		defer mu.Unlock()
-		hdr.skipped.LanguagePackages += sk.LanguagePackages
 		hdr.skipped.OldKernelBuilds += sk.OldKernelBuilds
 		hdr.skipped.VEXLowered += sk.VEXLowered
-		hdr.skipped.StaleContainerList += sk.StaleContainerList
 		if have && hdr.kev == "" {
 			hdr.kev, hdr.epss = orOff(sig.KEVState), orOff(sig.EPSSState)
 		}
@@ -903,7 +906,7 @@ func (s *server) computeFixSnapshot(ctx context.Context, c Caller, q store.FixCa
 			if st == nil {
 				st = &fixHostState{}
 				if h := cand.Hosts[r.Host]; h != nil {
-					st.info = FixHostInfo{Name: h.Name, PackagesAt: h.PackagesAt, InventoryUpdated: h.UpdatedAt, LastScanAt: h.ScannedAt,
+					st.info = FixHostInfo{Name: h.Name, PackagesAt: h.PackagesAt, LastReportAt: h.ReportedAt, LastScanAt: h.ScannedAt,
 						LastScanOK: h.ScanOK, RebootRequired: h.RebootRequired}
 					st.hasInfo = true
 				}
@@ -1042,10 +1045,6 @@ func (s *server) compactContainerRows(dst []FixAction, cand store.FixCandidates,
 	plain1 := map[string]imgAgg{}
 	rows := dst
 	for _, ct := range cand.Ctrs {
-		if cc, ok := cand.Containers[[2]string{ct.Host, ct.Name}]; ok && cc.Stale {
-			sk.StaleContainerList += len(cand.Images[ct.Digest]) // the container is from a last known list: no action for it
-			continue
-		}
 		var g imgAgg
 		if len(ct.Skip) == 0 && len(ct.Unlowered) == 0 && len(ct.Extra) == 0 {
 			var ok bool

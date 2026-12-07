@@ -59,7 +59,7 @@ func TestProposalsListSortsAndPagesOnTheServer(t *testing.T) {
 			}
 		}
 	}
-	if got := hostsOf("/proposals?sort=nonsense%27%3B--"); len(got) != 30 {
+	if got := hostsOf("/proposals?per=100&sort=nonsense%27%3B--"); len(got) != 30 {
 		t.Errorf("unknown sort: %d rows", len(got))
 	}
 }

@@ -128,8 +128,17 @@ func SeedHistory(ctx context.Context, st *store.Store, m *Meta, months int, logf
  FROM hist_hosts h WHERE h.id = finding_life.host_id AND finding_life.closed_at IS NULL`, now); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, `UPDATE finding_life SET opened_after = opened_at - 1800, present_since = opened_at - 600 * (id % 100), tier_at = opened_at,
- fix_at = CASE WHEN fix_at IS NULL THEN NULL ELSE opened_at END WHERE closed_at IS NULL`)
+			// A fix is often not there when the life opens: for 40% of the fixable lives it
+			// appears later (the age of the fix is then smaller than the age of the life, biased to
+			// recent fixes), and for 20% the tier changes after the fix (the SLA clock restarts).
+			// So the fix ages range from minutes to the whole recording, around the 7/30/90-day limits.
+			if _, err := tx.ExecContext(ctx, `UPDATE finding_life SET opened_after = opened_at - 1800, present_since = opened_at - 600 * (id % 100), tier_at = opened_at,
+ fix_at = CASE WHEN fix_at IS NULL THEN NULL WHEN id % 10 < 4 THEN opened_at + CAST(((id * 7919) % 1000) / 1000.0 * ((id * 104729) % 1000) / 1000.0 * MAX(0, ?1 - opened_at - 3600) AS INTEGER) ELSE opened_at END
+ WHERE closed_at IS NULL`, now); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `UPDATE finding_life SET tier_at = fix_at + CAST(((id * 15485863) % 1000) / 1000.0 * MAX(0, ?1 - fix_at - 3600) AS INTEGER)
+ WHERE closed_at IS NULL AND fix_at IS NOT NULL AND id % 5 = 0 AND ?1 - fix_at > 7200`, now)
 			return err
 		})
 	}); err != nil {
@@ -219,7 +228,7 @@ func SeedHistory(ctx context.Context, st *store.Store, m *Meta, months int, logf
 			end := min(i+batch, len(hosts))
 			if err := st.HistorySeedTx(ctx, func(tx *sql.Tx) error {
 				lifeIns, err := tx.PrepareContext(ctx, `INSERT INTO finding_life(host_id, ecosystem, vuln_id, gs, pkg, installed, sevrank, tier_rank, tier_at, fixed_version, fix_at,
- opened_at, opened_after, present_since, closed_at, closed_after, reason, pkg_change_id, approval_id, fixed_to, flags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,0)`)
+ opened_at, opened_after, present_since, closed_at, closed_after, reason, pkg_change_id, approval_id, fixed_to, flags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)`)
 				if err != nil {
 					return err
 				}
@@ -330,6 +339,7 @@ func seedHostHistory(ctx context.Context, r *rand.Rand, h *seedHost, pool []seed
 	gapMean := math.Max(86400, span*float64(len(keys))/math.Max(target, 1)-durMean)
 	for _, e := range keys {
 		t := float64(from) + expo(r, gapMean/2)
+		prevClosed := int64(0)
 		for {
 			opened := int64(t)
 			closed := opened + int64(expo(r, durMean)) + 3600
@@ -362,12 +372,22 @@ func seedHostHistory(ctx context.Context, r *rand.Rand, h *seedHost, pool []seed
 			if e.k.fixedVersion != "" {
 				fixAt = sql.NullInt64{Int64: opened, Valid: true}
 			}
+			// A life that opens less than a week after the last close of the same key is a reopened life.
+			flags := 0
+			if prevClosed != 0 && opened-prevClosed < 7*86400 {
+				flags = 2 // lifeFlagReopened (internal/store)
+			}
 			if _, err = lifeIns.ExecContext(ctx, h.id, e.k.eco, e.k.vuln, e.k.gs, e.k.pkg, e.k.installed, e.k.sev, e.k.tier, opened, e.k.fixedVersion, fixAt,
-				opened, opened-1800, opened-600*int64(r.Intn(100)), closed, closed-3600, reason, chg, fixedTo); err != nil {
+				opened, opened-1800, opened-600*int64(r.Intn(100)), closed, closed-3600, reason, chg, fixedTo, flags); err != nil {
 				return
 			}
 			lives++
-			t = float64(closed) + expo(r, gapMean)
+			prevClosed = closed
+			if r.Float64() < 0.06 { // some keys come back within days
+				t = float64(closed) + 86400 + r.Float64()*5*86400
+			} else {
+				t = float64(closed) + expo(r, gapMean)
+			}
 		}
 	}
 	// Background package changes: about 40 per week, minus the fixes written above.

@@ -27,9 +27,6 @@ import (
 
 // Config is the full configuration.
 type Config struct {
-	// Notes lists legacy fallbacks chosen while applying defaults (for the start-up log); never read from the file.
-	Notes []string `toml:"-"`
-
 	Listen           string `toml:"listen"` // "127.0.0.1:8080" or "unix:/run/patchsight/web.sock"
 	AllowNonLoopback bool   `toml:"allow_nonloopback"`
 	// StatusListen serves only GET /api/v1/status (numbers per host) for
@@ -111,8 +108,76 @@ type Config struct {
 	Chatbot Chatbot `toml:"chatbot"`
 	// History is the patch history (docs/HISTORY-DESIGN.md). Off by default.
 	History History `toml:"history"`
+	// SLA is the SLA clock (docs/CONFIG.md). Measurement only. Off by default.
+	SLA SLA `toml:"sla"`
 	// Exposure points at the generated exposure.toml (host exposure levels).
 	Exposure Exposure `toml:"exposure"`
+	// CryptoLibs tunes the crypto library inventory (/crypto/libraries). On by default.
+	CryptoLibs CryptoLibs `toml:"crypto_libs"`
+	// Crypto is the active crypto inventory (docs/CRYPTO-EXPOSURE.md). Off by default.
+	Crypto Crypto `toml:"crypto"`
+	// Firmware is the firmware inventory from the hosts (docs/FIRMWARE.md). Off by default.
+	Firmware Firmware `toml:"firmware"`
+}
+
+// Crypto is the [crypto] section: the crypto inventory (docs/CRYPTO-EXPOSURE.md). The data comes
+// from the Zabbix item patchsight.crypto.host: every host tests its own TLS ports and reads its sshd
+// settings and reports them. The optional network probe (network_probe, off by default) opens
+// handshake-only connections from PatchSight to the inventoried hosts, the external assets that have
+// an address and the listed targets. Off by default.
+type Crypto struct {
+	Enabled bool `toml:"enabled"`
+	// NetworkProbe turns the network probe on (true) or off (false): PatchSight itself connects to the
+	// hosts, assets and targets. Not set: the probe runs as before (and a warning is logged) until you set
+	// false after the Zabbix agent rollout. The keys below (ports, targets, deep, concurrency, timeout,
+	// interval, jitter, probe_public, public_include, exclude) only apply to the network probe.
+	NetworkProbe *bool `toml:"network_probe"`
+	// AgentMaxAge is how old the scan of a host (from the Zabbix item) may be. Older: the host is
+	// not covered (UNKNOWN). Default 72h, 24h..720h. The host scans once a day.
+	AgentMaxAge Duration `toml:"agent_max_age"`
+	// TLSPorts are ports that speak TLS at once (default 443, 8443, 636, 993, 995, 465, 5986, 3269, 8006, 8007).
+	TLSPorts []int `toml:"tls_ports"`
+	// STARTTLSPorts are "port=protocol" entries (smtp, imap, pop3, ftp, ldap, postgres, xmpp, rdp)
+	// whose plain connection is upgraded to TLS first (default 25, 587, 143, 110, 21, 389, 5432, 5222, 3389).
+	STARTTLSPorts []string `toml:"starttls_ports"`
+	// SSHPorts are the SSH ports (default 22).
+	SSHPorts []int `toml:"ssh_ports"`
+	// Targets are extra probe targets: "name=host[:port][/proto]" (no port = every configured port).
+	Targets []string `toml:"targets"`
+	// Deep enumerates every accepted protocol version, cipher suite and key-exchange group (many
+	// handshakes per endpoint). false = only the negotiated values. Default true.
+	Deep *bool `toml:"deep"`
+	// Concurrency is the number of parallel connections, default 16, 1..256.
+	Concurrency int `toml:"concurrency"`
+	// Timeout is the limit of one connection (and of one handshake), default 5s, 1s..60s.
+	Timeout Duration `toml:"timeout"`
+	// Interval is the time between two runs, default 24h, 1h..168h. Jitter (default 10m) is added at random.
+	Interval Duration `toml:"interval"`
+	Jitter   Duration `toml:"jitter"`
+	// ProbePublic: also probe public (not private, not loopback, not link-local) addresses. Default false:
+	// such a target is recorded as UNKNOWN "public, not opted in".
+	ProbePublic bool `toml:"probe_public"`
+	// PublicInclude are host names or CIDRs that may be probed although they are public.
+	PublicInclude []string `toml:"public_include"`
+	// Exclude are host names or CIDRs that are never probed (recorded as UNKNOWN "excluded").
+	Exclude []string `toml:"exclude"`
+	// ReplaceDefaultRules: use only the [[crypto.rule]] blocks, not the shipped rules.
+	ReplaceDefaultRules bool         `toml:"replace_default_rules"`
+	Rules               []CryptoRule `toml:"rule"`
+}
+
+// CryptoRule is one [[crypto.rule]] block: how serious an observed algorithm is. A rule listed
+// here is checked before the shipped rules; the first match wins. See docs/CRYPTO-EXPOSURE.md.
+type CryptoRule struct {
+	ID        string   `toml:"id"`
+	Category  string   `toml:"category"`  // pubkey, signature, kex, cipher, mac, hash, protocol, compression, port
+	Algorithm string   `toml:"algorithm"` // glob, for example "rsa", "ecdhe-*"; empty = any
+	Param     string   `toml:"param"`     // glob on the key size or curve, for example "P-256"
+	MinBits   int      `toml:"min_bits"`
+	MaxBits   int      `toml:"max_bits"`
+	Severity  string   `toml:"severity"` // HIGH, MEDIUM, LOW, INFO
+	Reason    string   `toml:"reason"`
+	Tags      []string `toml:"tags"`
 }
 
 // Chatbot is the [chatbot] section: the Matrix bot answers messages with a CVE
@@ -411,20 +476,121 @@ type Notify struct {
 		RoomID     string `toml:"room_id"`    // !abc:matrix.example
 		TokenFile  string `toml:"token_file"` // bot access token
 	} `toml:"matrix"`
+	// Email is the SMTP target. Off while every key is empty. The connection is
+	// always encrypted and the certificate is always verified.
+	Email NotifyEmail `toml:"email"`
 	// Targets are named extra targets for tenants ([[notify.target]]); the two
 	// sections above stay the global (operator) targets.
 	Targets []NotifyTarget `toml:"target"`
+	// Digest is the weekly summary mail. Off by default. It uses [notify.email].
+	Digest NotifyDigest `toml:"digest"`
+}
+
+// NotifyDigest is [notify.digest]: one summary mail per week to the [notify.email]
+// recipients. The time is in UTC.
+type NotifyDigest struct {
+	Enabled bool   `toml:"enabled"`
+	Weekday string `toml:"weekday"` // monday (default) ... sunday
+	Hour    *int   `toml:"hour"`    // 0-23 UTC; default 8
+	Top     int    `toml:"top"`     // length of the top lists; 0 = 10, at most 50
+}
+
+// DigestWeekday returns the configured weekday (default Monday).
+func (d NotifyDigest) DigestWeekday() time.Weekday {
+	w, _ := parseWeekday(d.Weekday)
+	return w
+}
+
+// DigestHour returns the configured hour (UTC, default 8).
+func (d NotifyDigest) DigestHour() int {
+	if d.Hour == nil {
+		return 8
+	}
+	return *d.Hour
+}
+
+// TopOrDefault returns the length of the top lists.
+func (d NotifyDigest) TopOrDefault() int {
+	if d.Top == 0 {
+		return 10
+	}
+	return d.Top
+}
+
+func parseWeekday(s string) (time.Weekday, bool) {
+	if s == "" {
+		return time.Monday, true
+	}
+	for w := time.Sunday; w <= time.Saturday; w++ {
+		if strings.EqualFold(s, w.String()) {
+			return w, true
+		}
+	}
+	return time.Monday, false
+}
+
+func (d NotifyDigest) validate() error {
+	if !d.Enabled {
+		return nil
+	}
+	if _, ok := parseWeekday(d.Weekday); !ok {
+		return errors.New("config: notify.digest.weekday must be monday, tuesday, ... or sunday")
+	}
+	if h := d.DigestHour(); h < 0 || h > 23 {
+		return errors.New("config: notify.digest.hour must be between 0 and 23 (UTC)")
+	}
+	if d.Top < 0 || d.Top > 50 {
+		return errors.New("config: notify.digest.top must be between 1 and 50")
+	}
+	return nil
+}
+
+// DigestEmail builds the email target of the weekly digest. It returns nil when the
+// digest is off.
+func (c *Config) DigestEmail() (*notify.Email, error) {
+	if !c.Notify.Enabled || !c.Notify.Digest.Enabled {
+		return nil, nil
+	}
+	n, err := buildEmail(c.Notify.Email, c.Notify)
+	if err != nil {
+		return nil, fmt.Errorf("notify.digest: %w", err)
+	}
+	em, ok := n.(*notify.Email)
+	if !ok {
+		return nil, errors.New("notify.digest: email target has an unexpected type")
+	}
+	return em, nil
+}
+
+// NotifyEmail is [notify.email]. Recipients and sender are fixed here.
+type NotifyEmail struct {
+	Host         string   `toml:"host"`          // mail.example.org
+	Port         int      `toml:"port"`          // default 587 (starttls) or 465 (implicit)
+	TLS          string   `toml:"tls"`           // starttls (default) | implicit
+	CAFile       string   `toml:"ca_file"`       // optional extra CA certificates (PEM)
+	Username     string   `toml:"username"`      // optional SMTP AUTH
+	PasswordFile string   `toml:"password_file"` // file with the SMTP password
+	From         string   `toml:"from"`
+	To           []string `toml:"to"`
+}
+
+func (e NotifyEmail) isSet() bool {
+	return e.Host != "" || e.Port != 0 || e.TLS != "" || e.CAFile != "" || e.Username != "" ||
+		e.PasswordFile != "" || e.From != "" || len(e.To) > 0
 }
 
 // NotifyTarget is one [[notify.target]] block, referenced by name from
 // [[tenant]].notify. It has the same fields and checks as the global sections.
 type NotifyTarget struct {
-	Name        string `toml:"name"`         // unique, [a-z0-9:-]{1,64}; not "rocketchat" or "matrix"
-	Kind        string `toml:"kind"`         // rocketchat | matrix
+	Name        string `toml:"name"`         // unique, [a-z0-9:-]{1,64}; not "rocketchat", "matrix" or "email"
+	Kind        string `toml:"kind"`         // rocketchat | matrix | email
 	WebhookFile string `toml:"webhook_file"` // rocketchat
 	Homeserver  string `toml:"homeserver"`   // matrix
 	RoomID      string `toml:"room_id"`      // matrix
 	TokenFile   string `toml:"token_file"`   // matrix
+	// kind email: the keys of [notify.email] (host, port, tls, ca_file, username,
+	// password_file, from, to) with the same checks.
+	NotifyEmail
 }
 
 var notifyTargetNameRe = regexp.MustCompile(`^[a-z0-9:-]{1,64}$`)
@@ -594,13 +760,17 @@ func (d *Duration) UnmarshalText(b []byte) error {
 	return err
 }
 
-// Default and legacy locations. The legacy values are the names from before the rename to PatchSight
-// (legacy name, remove after migration); they are only used when the new file does not exist.
+// Default locations. The names from before the rename to PatchSight are only used to refuse a
+// start that would otherwise silently ignore the old install's config file or database.
 const (
+	DefaultDBPath = "data/patchsight.db"
+	LegacyDBPath  = "data/patchwarden.db"
+)
+
+// The config file locations are variables so tests can point them into a temp dir.
+var (
 	DefaultConfigPath = "/etc/patchsight/config.toml"
 	LegacyConfigPath  = "/etc/patchwarden/config.toml"
-	DefaultDBPath     = "data/patchsight.db"
-	LegacyDBPath      = "data/patchwarden.db"
 )
 
 func fileExists(p string) bool {
@@ -608,14 +778,13 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// ResolvePath returns the config file to read. The default path /etc/patchsight/config.toml falls
-// back to /etc/patchwarden/config.toml when it does not exist and the old one does; any other path
-// is returned unchanged. note is non-empty when the legacy file was chosen (log it).
-func ResolvePath(path string) (resolved, note string) {
+// CheckLegacyPath fails when the default config path does not exist but the pre-rename
+// /etc/patchwarden/config.toml does: the old file is no longer read, so the operator must move it.
+func CheckLegacyPath(path string) error {
 	if path == DefaultConfigPath && !fileExists(path) && fileExists(LegacyConfigPath) {
-		return LegacyConfigPath, "config " + DefaultConfigPath + " not found: using the legacy " + LegacyConfigPath + " (move it to finish the migration)"
+		return fmt.Errorf("config: %s not found but the legacy %s exists: move it to %s (or pass -config)", DefaultConfigPath, LegacyConfigPath, DefaultConfigPath)
 	}
-	return path, ""
+	return nil
 }
 
 // Load reads, decodes (rejecting unknown keys), applies defaults and validates.
@@ -628,6 +797,9 @@ func Load(path string) (*Config, error) {
 	}
 	if u := md.Undecoded(); len(u) > 0 {
 		return nil, fmt.Errorf("config: unknown keys: %v", u)
+	}
+	if c.DBPath == "" && !fileExists(DefaultDBPath) && fileExists(LegacyDBPath) {
+		return nil, fmt.Errorf("config: db_path not set and only the legacy database %s exists: rename it to %s or set db_path = %q", LegacyDBPath, DefaultDBPath, LegacyDBPath)
 	}
 	c.applyDefaults()
 	if err := c.validate(); err != nil {
@@ -660,11 +832,6 @@ func (c *Config) applyDefaults() {
 	}
 	if c.DBPath == "" {
 		c.DBPath = DefaultDBPath
-		// An existing database under the old name is kept in use (legacy name, remove after migration).
-		if !fileExists(DefaultDBPath) && fileExists(LegacyDBPath) {
-			c.DBPath = LegacyDBPath
-			c.Notes = append(c.Notes, "db_path not set: using the existing legacy database "+LegacyDBPath+" (rename it to "+DefaultDBPath+" to finish the migration)")
-		}
 	}
 	if c.MaxTasksPerHour == 0 {
 		c.MaxTasksPerHour = 5
@@ -740,6 +907,8 @@ func (c *Config) applyDefaults() {
 	if c.Exploit.Refresh.Duration == 0 {
 		c.Exploit.Refresh.Duration = ExploitDefaultRefresh
 	}
+	c.Crypto.applyDefaults()
+	c.Firmware.applyDefaults()
 	if c.Vendor.Refresh.Duration == 0 {
 		c.Vendor.Refresh.Duration = ExploitDefaultRefresh
 	}
@@ -847,7 +1016,19 @@ func (c *Config) validate() error {
 	if err := c.validateExploit(); err != nil {
 		return err
 	}
+	if err := c.validateCrypto(); err != nil {
+		return err
+	}
+	if err := c.Firmware.validate(); err != nil {
+		return err
+	}
 	if err := c.History.validate(); err != nil {
+		return err
+	}
+	if err := c.SLA.validate(c.History.Enabled); err != nil {
+		return err
+	}
+	if err := c.CryptoLibs.validate(); err != nil {
 		return err
 	}
 	if d := c.Trivy.ParkDays(); d < 0 || d > MaxParkNoFixDays {
@@ -1106,6 +1287,14 @@ func (c *Config) validatePlaybookRepo() error {
 
 func (c *Config) validateNotify() error {
 	n := c.Notify
+	if n.Digest.Enabled {
+		if !n.Enabled || !n.Email.isSet() {
+			return errors.New("config: notify.digest needs notify.enabled and a [notify.email] section: the digest is sent by email")
+		}
+		if err := n.Digest.validate(); err != nil {
+			return err
+		}
+	}
 	if !n.Enabled {
 		return nil
 	}
@@ -1117,8 +1306,13 @@ func (c *Config) validateNotify() error {
 	}
 	rc, mx := n.RocketChat.WebhookFile != "", n.Matrix
 	matrixAny := mx.Homeserver != "" || mx.RoomID != "" || mx.TokenFile != ""
-	if !rc && !matrixAny && len(n.Targets) == 0 {
-		return errors.New("config: notify.enabled needs notify.rocketchat.webhook_file and/or notify.matrix")
+	if !rc && !matrixAny && !n.Email.isSet() && len(n.Targets) == 0 {
+		return errors.New("config: notify.enabled needs notify.rocketchat.webhook_file, notify.matrix and/or notify.email")
+	}
+	if n.Email.isSet() {
+		if err := validateEmail(n.Email, n.Timeout.Duration); err != nil {
+			return fmt.Errorf("config: notify.email: %w", err)
+		}
 	}
 	if matrixAny {
 		if mx.Homeserver == "" || mx.RoomID == "" || mx.TokenFile == "" {
@@ -1129,6 +1323,54 @@ func (c *Config) validateNotify() error {
 		}
 	}
 	return nil
+}
+
+// validateEmail checks the static parts of an email target. The files are
+// read when the notifier is built.
+func validateEmail(e NotifyEmail, timeout time.Duration) error {
+	if e.Host == "" || e.From == "" || len(e.To) == 0 {
+		return errors.New("needs host, from and to")
+	}
+	if e.TLS != "" && e.TLS != "starttls" && e.TLS != "implicit" {
+		return errors.New("tls must be starttls or implicit")
+	}
+	if (e.Username == "") != (e.PasswordFile == "") {
+		return errors.New("username and password_file go together")
+	}
+	if e.Port < 0 || e.Port > 65535 {
+		return errors.New("port must be between 1 and 65535")
+	}
+	_, err := notify.NewEmail(emailConfig(e, nil, secret.New("x"), timeout))
+	return err
+}
+
+func emailConfig(e NotifyEmail, ca []byte, pass secret.Secret, timeout time.Duration) notify.EmailConfig {
+	cfg := notify.EmailConfig{Host: e.Host, Port: e.Port, Implicit: e.TLS == "implicit", CAPEM: ca,
+		Username: e.Username, From: e.From, To: e.To, Timeout: timeout}
+	if e.Username != "" {
+		cfg.Password = pass
+	}
+	return cfg
+}
+
+func buildEmail(e NotifyEmail, n Notify) (notify.Notifier, error) {
+	var ca []byte
+	if e.CAFile != "" {
+		b, err := os.ReadFile(e.CAFile) // #nosec G304 -- the path comes from the admin's config file
+		if err != nil {
+			return nil, fmt.Errorf("read ca_file: %w", err)
+		}
+		ca = b
+	}
+	var pass secret.Secret
+	if e.PasswordFile != "" {
+		p, err := secret.FromFile(e.PasswordFile)
+		if err != nil {
+			return nil, err
+		}
+		pass = p
+	}
+	return notify.NewEmail(emailConfig(e, ca, pass, n.Timeout.Duration))
 }
 
 // validateNotifyTargets checks [[notify.target]] and [[tenant]].notify, also
@@ -1147,8 +1389,8 @@ func (c *Config) validateNotifyTargets() error {
 		if !notifyTargetNameRe.MatchString(t.Name) {
 			return fmt.Errorf("%s: name must match [a-z0-9:-]{1,64}", where)
 		}
-		if t.Name == "rocketchat" || t.Name == "matrix" {
-			return fmt.Errorf("%s: the names rocketchat and matrix are reserved for the global targets", where)
+		if t.Name == "rocketchat" || t.Name == "matrix" || t.Name == "email" {
+			return fmt.Errorf("%s: the names rocketchat, matrix and email are reserved for the global targets", where)
 		}
 		if _, dup := targets[t.Name]; dup {
 			return fmt.Errorf("%s: name is used twice", where)
@@ -1156,18 +1398,25 @@ func (c *Config) validateNotifyTargets() error {
 		targets[t.Name] = t
 		switch t.Kind {
 		case "rocketchat":
-			if t.WebhookFile == "" || t.Homeserver != "" || t.RoomID != "" || t.TokenFile != "" {
+			if t.WebhookFile == "" || t.Homeserver != "" || t.RoomID != "" || t.TokenFile != "" || t.NotifyEmail.isSet() {
 				return fmt.Errorf("%s: kind rocketchat needs webhook_file and nothing else", where)
 			}
 		case "matrix":
-			if t.Homeserver == "" || t.RoomID == "" || t.TokenFile == "" || t.WebhookFile != "" {
+			if t.Homeserver == "" || t.RoomID == "" || t.TokenFile == "" || t.WebhookFile != "" || t.NotifyEmail.isSet() {
 				return fmt.Errorf("%s: kind matrix needs homeserver, room_id and token_file", where)
 			}
 			if _, err := notify.NewMatrix(t.Homeserver, t.RoomID, secret.New("x"), n.AllowHTTP, time.Second); err != nil {
 				return fmt.Errorf("%s: %w", where, err)
 			}
+		case "email":
+			if t.WebhookFile != "" || t.Homeserver != "" || t.RoomID != "" || t.TokenFile != "" {
+				return fmt.Errorf("%s: kind email takes only host, port, tls, ca_file, username, password_file, from and to", where)
+			}
+			if err := validateEmail(t.NotifyEmail, n.Timeout.Duration); err != nil {
+				return fmt.Errorf("%s: %w", where, err)
+			}
 		default:
-			return fmt.Errorf("%s: kind must be rocketchat or matrix", where)
+			return fmt.Errorf("%s: kind must be rocketchat, matrix or email", where)
 		}
 	}
 	usedBy := map[string]string{}
@@ -1217,6 +1466,13 @@ func (c *Config) Notifier() (notify.Fanout, error) {
 		}
 		f.Targets = append(f.Targets, mx)
 	}
+	if n.Email.isSet() {
+		em, err := buildEmail(n.Email, n)
+		if err != nil {
+			return notify.Fanout{}, fmt.Errorf("notify.email: %w", err)
+		}
+		f.Targets = append(f.Targets, em)
+	}
 	return f, nil
 }
 
@@ -1260,9 +1516,12 @@ func (c *Config) TenantNotifiers() ([]TenantNotifier, error) {
 			t := byName[name]
 			var nt notify.Notifier
 			var err error
-			if t.Kind == "rocketchat" {
+			switch t.Kind {
+			case "rocketchat":
 				nt, err = buildRocketChat(t.WebhookFile, n)
-			} else {
+			case "email":
+				nt, err = buildEmail(t.NotifyEmail, n)
+			default:
 				nt, err = buildMatrix(t.Homeserver, t.RoomID, t.TokenFile, n)
 			}
 			if err != nil {

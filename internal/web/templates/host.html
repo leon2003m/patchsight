@@ -58,6 +58,24 @@
 {{else}}<p>No templates configured.</p>{{end}}
 </div></details>{{end}}
 
+{{with $.HostCrypto}}<section class="card" id="crypto" aria-label="Crypto"><div class="ch"><h2>Crypto</h2><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span><span class="cnt">{{len .Eps}} endpoint{{if ne (len .Eps) 1}}s{{end}}{{if .LastProbe}} &middot; last scan {{ts .LastProbe}}{{end}}</span><span class="sp"></span><a href="/crypto">All crypto endpoints</a></div>
+{{if .Reason}}<p class="cb warn" role="note"><strong>No crypto result for this host.</strong> {{.Reason}} UNKNOWN means not covered: it is not clean.</p>{{end}}
+{{if .Eps}}<div class="tw"><table class="compact"><tr><th class="num">Port</th><th>Protocol</th><th>Worst verdict</th><th>Key</th><th>Last scan</th></tr>
+{{range .Eps}}<tr><td class="num" data-label="Port"><a href="/crypto/endpoints/{{.ID}}" title="All observations of this endpoint">{{.Port}}</a></td><td class="wr" data-label="Protocol">{{.Protocol}}{{if .SNI}}<br><small>{{.SNI}}</small>{{end}}</td><td data-label="Worst verdict"><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span>{{if .Plain}}<br><small>plaintext: no TLS</small>{{else if and .QV (not .PQ)}}<br><small>quantum-vulnerable</small>{{end}}{{if eq .Status "error"}}<br><small>not readable</small>{{end}}</td><td class="wr" data-label="Key">{{if .Key}}{{.Key}}{{else if .Plain}}none (not encrypted){{else}}<span class="unk">unknown</span>{{end}}</td><td data-label="Last scan">{{ts .LastProbe}}</td></tr>
+{{end}}</table></div>{{end}}
+</section>{{end}}
+
+{{with $.HostFirmware}}<section class="card" id="firmware" aria-label="Firmware"><div class="ch"><h2>Firmware</h2>{{if .Covered}}<span class="cnt">{{len .Rows}} component{{if ne (len .Rows) 1}}s{{end}}{{if .Host.SysProduct}} &middot; {{.Host.SysVendor}} {{.Host.SysProduct}}{{end}} &middot; last scan {{ts .Host.Generated}}</span>{{end}}<span class="sp"></span><a href="/firmware?host={{$.Host.Name}}">All firmware</a></div>
+{{if .Virtual}}<p class="cb">This is a virtual machine ({{.Host.Virt}}): no firmware, nothing to check.</p>{{end}}
+{{if .Reason}}<p class="cb warn" role="note"><strong>No current firmware data for this host.</strong> {{.Reason}} The firmware is unknown, it is not up to date.</p>{{end}}
+{{if .Rows}}<div class="tw"><table class="compact"><tr><th>Component</th><th>Vendor</th><th>Model</th><th>Version</th><th>Date</th></tr>
+{{range .Rows}}<tr><td class="wr" data-label="Component">{{.Name}}<br><small>{{.KindLabel}}</small></td><td class="wr" data-label="Vendor">{{if .Vendor}}{{.Vendor}}{{else}}&ndash;{{end}}</td><td class="wr" data-label="Model">{{if .Model}}{{.Model}}{{else}}&ndash;{{end}}</td><td class="ver wr" data-label="Version">{{.Version}}</td><td data-label="Date">{{if .Date}}{{.Date}}{{else}}&ndash;{{end}}</td></tr>
+{{end}}</table></div>{{end}}
+{{if .Changes}}<div class="tw"><table class="compact"><tr><th>Time</th><th>Component</th><th>Change</th><th>Version</th></tr>
+{{range .Changes}}<tr><td data-label="Time">{{ts .Time}}</td><td class="wr" data-label="Component">{{.Name}}<br><small>{{.KindLabel}}</small></td><td data-label="Change">{{.What}}</td><td class="ver wr" data-label="Version">{{if .OldVersion}}{{.OldVersion}} &rarr; {{end}}{{if .NewVersion}}{{.NewVersion}}{{else}}removed{{end}}</td></tr>
+{{end}}</table></div>{{end}}
+</section>{{end}}
+
 {{if $.Kernels}}<section class="card" id="kernels"><div class="ch"><h2>Kernels</h2><span class="cnt">{{len $.Kernels}} installed</span></div>
 <div class="tw"><table class="dense plain"><tr><th>Kernel build</th><th>State</th><th class="num">CVEs</th><th class="num">Fixed in a newer build</th></tr>
 {{range $.Kernels}}<tr{{if eq .State "booted"}} class="cur"{{end}}><td class="ver full lead" data-label="Kernel build">{{.Label}}</td><td data-label="State">{{if eq .State "booted"}}<strong>running</strong>{{else if eq .State "not booted"}}<span class="state-open">installed, not booted</span>{{else}}{{.State}}{{end}}</td><td class="num" data-label="CVEs">{{.CVEs}}</td><td class="num" data-label="Fixed in a newer build">{{.Fixed}}</td></tr>{{end}}</table></div>

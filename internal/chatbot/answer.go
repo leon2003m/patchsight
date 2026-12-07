@@ -1,6 +1,7 @@
 package chatbot
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -46,12 +47,12 @@ func plural(n int, one, many string) string {
 
 // compose builds the reply for a message. It returns nil only if there is
 // nothing to say.
-func (b *Bot) compose(ctx context.Context, room Room, cves []string, urls []*url.URL) *reply {
+func (b *Bot) compose(ctx context.Context, room Room, cves []string, urls []*url.URL, limits []*line) *reply {
 	rp := &reply{}
 
 	// Article links come first: they need the network and the allowlist, not the
 	// database, so their notes survive a database failure.
-	var notes []*line
+	notes := limits
 	var products []llm.ArticleProduct
 	for _, u := range urls {
 		facts, note := b.readArticle(ctx, u)
@@ -503,7 +504,7 @@ func verdict(installed string, p llm.ArticleProduct) (text string, possible bool
 }
 
 func (b *Bot) productSection(ctx context.Context, room Room, p llm.ArticleProduct) section {
-	head := newLine().T("From the article (AI-extracted): ").B("").U(p.Name, maxFieldRunes).T(", affected versions ")
+	head := newLine().T("From the article (AI-extracted): ").U(p.Name, maxFieldRunes).T(", affected versions ")
 	if p.Affected != "" {
 		head.U(p.Affected, maxFieldRunes)
 	} else {
@@ -535,11 +536,8 @@ func (b *Bot) productSection(ctx context.Context, room Room, p llm.ArticleProduc
 	}
 	poss := 0
 	var lines []*line
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].Host != rows[j].Host {
-			return rows[i].Host < rows[j].Host
-		}
-		return rows[i].Version < rows[j].Version
+	slices.SortFunc(rows, func(x, y instRow) int {
+		return cmp.Or(cmp.Compare(x.Host, y.Host), cmp.Compare(x.Version, y.Version))
 	})
 	for _, r := range rows {
 		t, possible := verdict(r.Version, p)

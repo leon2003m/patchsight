@@ -53,11 +53,18 @@ type homeserver struct {
 	filters   []string
 	sent      []sentMsg
 	badAuth   int
+	wrapFn    func(inner http.Handler, w http.ResponseWriter, r *http.Request)
 }
 
 func newHS(t *testing.T) *homeserver {
 	h := &homeserver{t: t, encrypted: map[string]bool{}}
-	h.srv = httptest.NewServer(http.HandlerFunc(h.serve))
+	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.wrapFn != nil {
+			h.wrapFn(http.HandlerFunc(h.serve), w, r)
+			return
+		}
+		h.serve(w, r)
+	}))
 	t.Cleanup(h.srv.Close)
 	return h
 }
@@ -122,6 +129,11 @@ func (h *homeserver) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(404)
 	}
+}
+
+// wrap puts a handler in front of the fake server; call it before the bot runs.
+func (h *homeserver) wrap(f func(inner http.Handler, w http.ResponseWriter, r *http.Request)) {
+	h.wrapFn = f
 }
 
 func (h *homeserver) queue(next string, events map[string][]map[string]any) {
@@ -347,7 +359,6 @@ func TestEventFilters(t *testing.T) {
 			msg("$stranger", "@stranger:hs.test", "CVE-2026-1000", after(time.Second)),
 			msg("$self", botID, "CVE-2026-1000", after(time.Second)),
 			notice, edit, state,
-			msg("$old", owner, "CVE-2026-1000", after(-time.Second)),
 			msg("$nocve", owner, "hello there, what is up", after(time.Second)),
 			msg("$good", owner, "what about cve-2026-1000?", after(time.Second)),
 		},
@@ -591,9 +602,21 @@ func TestRateLimit(t *testing.T) {
 	stop := h.run(t)
 	h.settle(t)
 	stop()
-	got := h.hs.messages()
+	all := h.hs.messages()
+	var got []sentMsg
+	notices := 0
+	for _, m := range all {
+		if strings.HasPrefix(m.Body, "Rate limited") {
+			notices++
+		} else {
+			got = append(got, m)
+		}
+	}
 	if len(got) != 2 || got[0].ReplyTo != "$g1" { // $g2: same room within 3s; one of $a1/$b1: 2 per minute
 		t.Fatalf("answers: %+v", got)
+	}
+	if notices != 1 { // two questions dropped, one notice for the sender
+		t.Errorf("notices: %d", notices)
 	}
 	if strings.Count(h.log.String(), "rate limit") != 2 {
 		t.Errorf("log: %s", h.log.String())

@@ -1,9 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -81,11 +83,8 @@ func histImageGroups(fs []Finding) []imgGroup {
 			out[j] = g
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].vuln != out[j].vuln {
-			return out[i].vuln < out[j].vuln
-		}
-		return out[i].pkg < out[j].pkg
+	slices.SortFunc(out, func(x, y imgGroup) int {
+		return cmp.Or(cmp.Compare(x.vuln, y.vuln), cmp.Compare(x.pkg, y.pkg))
 	})
 	return out
 }

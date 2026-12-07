@@ -717,12 +717,7 @@ func replaceDigestCounts(ctx context.Context, tx *sql.Tx, digest string, f *dige
 // imageScanOK is the scan state of a digest: 1 = last scan succeeded, 0 = failed
 // or never scanned.
 func imageScanOK(ctx context.Context, tx *sql.Tx, digest string) (int, error) {
-	var ok int
-	err := tx.QueryRowContext(ctx, `SELECT ok FROM image_scans WHERE digest=?1`, digest).Scan(&ok)
-	if err == sql.ErrNoRows {
-		return 0, nil
-	}
-	return ok, err
+	return scalarOrZero[int](ctx, tx, `SELECT ok FROM image_scans WHERE digest=?1`, digest)
 }
 
 // containerMultiplicity is m per digest for a list of snapshot container entries

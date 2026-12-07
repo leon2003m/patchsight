@@ -64,7 +64,7 @@ func appliedMigrations(t *testing.T, s *Store, from string) []string {
 	return out
 }
 
-var integMigrations = "0070_sort_side_data.sql 0071_container_seen.sql 0072_repair_container_deploy.sql 0073_tier_watch.sql 0074_rule_days_and_syscontainer_proposals.sql 0075_containers_stale.sql 0080_image_tier_stored.sql 0081_funnel_units.sql 0082_key_class_cells.sql 0090_funnel_act.sql 0100_repair_container_deploy_gap.sql 0110_funnel_images.sql 0120_rowcols_dirty.sql"
+var integMigrations = "0070_sort_side_data.sql 0071_container_seen.sql 0072_repair_container_deploy.sql 0073_tier_watch.sql 0074_rule_days_and_syscontainer_proposals.sql 0075_containers_stale.sql 0080_image_tier_stored.sql 0081_funnel_units.sql 0082_key_class_cells.sql 0090_funnel_act.sql 0100_repair_container_deploy_gap.sql 0110_funnel_images.sql 0120_rowcols_dirty.sql 0130_digest_state.sql 0131_out_of_distro_origin.sql 0133_sla_clock.sql 0134_sla_images.sql 0135_sla_sort_indexes.sql 0140_digest_act.sql 0141_hist_open_cache.sql 0142_memo_versions.sql 0143_il_sla_digest_first.sql 0145_image_life_run.sql 0147_pkg_last_good_orphans.sql 0148_harbor_missing_retry.sql 0149_crypto_inventory.sql 0150_crypto_libs_image_pkg_idx.sql 0151_crypto_source.sql 0152_firmware.sql 0153_asset_hardware.sql 0154_out_of_distro_source.sql 0155_digest_act_cve.sql"
 
 // On an empty database the migrations 0070 to 0100 apply in order and the derived tables are consistent.
 func TestIntegMigrationsOnEmptyDatabase(t *testing.T) {

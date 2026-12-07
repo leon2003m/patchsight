@@ -75,7 +75,7 @@ func histGapLabel(g string) string {
 // ----- tables -----
 
 var histDaysSpec = listSpec{
-	Path: "/history/cve", DefSort: "day", DefDesc: true, DefPer: 50,
+	Path: "/history/cve", DefSort: "day", DefDesc: true, DefPer: 25,
 	Cols: []listCol{
 		{Key: "day", Label: "Day (UTC)", DescFirst: true},
 		{Key: "hosts", Label: "Hosts affected", Num: true, DescFirst: true},
@@ -86,7 +86,7 @@ var histDaysSpec = listSpec{
 }
 
 var histHostLivesSpec = listSpec{
-	Path: "/history/cve", DefSort: "opened", DefDesc: true, DefPer: 50,
+	Path: "/history/cve", DefSort: "opened", DefDesc: true, DefPer: 25,
 	Cols: []listCol{
 		{Key: "host", Label: "Host"},
 		{Key: "pkg", Label: "Package"},
@@ -100,7 +100,7 @@ var histHostLivesSpec = listSpec{
 }
 
 var histCtrLivesSpec = listSpec{
-	Path: "/history/cve", DefSort: "since", DefDesc: true, DefPer: 50,
+	Path: "/history/cve", DefSort: "since", DefDesc: true, DefPer: 25,
 	Cols: []listCol{
 		{Key: "host", Label: "Host"},
 		{Key: "container", Label: "Container"},
@@ -113,7 +113,7 @@ var histCtrLivesSpec = listSpec{
 }
 
 var histOpenHostsSpec = listSpec{
-	Path: "/history/cve", DefSort: "host", DefPer: 50,
+	Path: "/history/cve", DefSort: "host", DefPer: 25,
 	Cols: []listCol{
 		{Key: "host", Label: "Host"},
 		{Key: "pkg", Label: "Package"},
@@ -125,7 +125,7 @@ var histOpenHostsSpec = listSpec{
 }
 
 var histOpenCtrsSpec = listSpec{
-	Path: "/history/cve", DefSort: "host", DefPer: 50,
+	Path: "/history/cve", DefSort: "host", DefPer: 25,
 	Cols: []listCol{
 		{Key: "host", Label: "Host"},
 		{Key: "container", Label: "Container"},
@@ -137,7 +137,7 @@ var histOpenCtrsSpec = listSpec{
 }
 
 var histUnknownSpec = listSpec{
-	Path: "/history/cve", DefSort: "host", DefPer: 50,
+	Path: "/history/cve", DefSort: "host", DefPer: 25,
 	Cols: []listCol{
 		{Key: "host", Label: "Host"},
 		{Key: "container", Label: "Container"},
@@ -146,7 +146,7 @@ var histUnknownSpec = listSpec{
 }
 
 var histDaySpec = listSpec{
-	Path: "/history/day", DefSort: "total", DefDesc: true, DefPer: 100,
+	Path: "/history/day", DefSort: "total", DefDesc: true, DefPer: 25,
 	Cols: []listCol{
 		{Key: "host", Label: "Host"},
 		{Key: "state", Label: "State"},
@@ -162,6 +162,11 @@ var histDaySpec = listSpec{
 		{Key: "total", Label: "Host findings", Num: true, DescFirst: true},
 		{Key: "ctr", Label: "Container image findings", Num: true, DescFirst: true},
 	},
+}
+
+// histBy turns a column accessor into a compare func for histSort.
+func histBy[T any, K cmp.Ordered](f func(T) K) func(a, b T) int {
+	return func(a, b T) int { return cmp.Compare(f(a), f(b)) }
 }
 
 // histCmp compares with a stable tie-break handled by the caller (slices.SortStableFunc).
@@ -559,9 +564,7 @@ func (s *Server) histDateSection(p *histCVEPage, as *store.HistAsOf, at time.Tim
 			un = append(un, histUnknownRow{Host: c.Host, Container: c.Container, Why: histGapLabel(c.Gap)})
 		}
 	}
-	str := func(f func(a histOpenHostRow) string) func(a, b histOpenHostRow) int {
-		return func(a, b histOpenHostRow) int { return strings.Compare(f(a), f(b)) }
-	}
+	str := histBy[histOpenHostRow, string]
 	hp := active("dhosts", histOpenHostsSpec)
 	histSort(oh, hp, map[string]func(a, b histOpenHostRow) int{
 		"host": str(func(a histOpenHostRow) string { return a.Host }), "pkg": str(func(a histOpenHostRow) string { return a.Pkg }),
@@ -570,9 +573,7 @@ func (s *Server) histDateSection(p *histCVEPage, as *store.HistAsOf, at time.Tim
 		"present": func(a, b histOpenHostRow) int { return cmp.Compare(a.presentKey, b.presentKey) },
 	})
 	p.OpenHostsV, p.OpenHosts = hp.view(filters("dhosts"), len(oh)), histPage(oh, hp)
-	cs := func(f func(a histOpenCtrRow) string) func(a, b histOpenCtrRow) int {
-		return func(a, b histOpenCtrRow) int { return strings.Compare(f(a), f(b)) }
-	}
+	cs := histBy[histOpenCtrRow, string]
 	cpp := active("dctrs", histOpenCtrsSpec)
 	histSort(oc, cpp, map[string]func(a, b histOpenCtrRow) int{
 		"host": cs(func(a histOpenCtrRow) string { return a.Host }), "container": cs(func(a histOpenCtrRow) string { return a.Container }),
@@ -581,9 +582,7 @@ func (s *Server) histDateSection(p *histCVEPage, as *store.HistAsOf, at time.Tim
 		"from": func(a, b histOpenCtrRow) int { return cmp.Compare(a.fromKey, b.fromKey) },
 	})
 	p.OpenCtrsV, p.OpenCtrs = cpp.view(filters("dctrs"), len(oc)), histPage(oc, cpp)
-	us := func(f func(a histUnknownRow) string) func(a, b histUnknownRow) int {
-		return func(a, b histUnknownRow) int { return strings.Compare(f(a), f(b)) }
-	}
+	us := histBy[histUnknownRow, string]
 	up := active("dunk", histUnknownSpec)
 	histSort(un, up, map[string]func(a, b histUnknownRow) int{
 		"host": us(func(a histUnknownRow) string { return a.Host }), "container": us(func(a histUnknownRow) string { return a.Container }),
@@ -770,9 +769,7 @@ func (s *Server) handleHistoryDay(w http.ResponseWriter, r *http.Request, sess S
 		rows = append(rows, row)
 	}
 	p.NHosts = len(rows)
-	byInt := func(f func(r histDayHostRow) int) func(a, b histDayHostRow) int {
-		return func(a, b histDayHostRow) int { return cmp.Compare(f(a), f(b)) }
-	}
+	byInt := histBy[histDayHostRow, int]
 	histSort(rows, lp, map[string]func(a, b histDayHostRow) int{
 		"host":     func(a, b histDayHostRow) int { return strings.Compare(a.Host, b.Host) },
 		"state":    func(a, b histDayHostRow) int { return strings.Compare(a.State+a.Note, b.State+b.Note) },

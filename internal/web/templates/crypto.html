@@ -1,0 +1,68 @@
+{{define "content"}}
+{{with .Crypto}}
+{{template "cryptonav" "endpoints"}}
+{{if .Empty}}<div class="card empty"><p>No crypto scan result yet.</p><p>The crypto scanner probes the TLS and SSH endpoints of the hosts and records which algorithms they offer. Nothing is recorded, so nothing is known: this is not a clean result.</p></div>
+{{else}}
+<section class="card" aria-label="Endpoints by verdict">
+<div class="ch"><h2>Endpoints by verdict</h2><span class="cnt">{{thousands .EndpointsTotal}} endpoint{{if ne .EndpointsTotal 1}}s{{end}}{{if .LastProbe}} &middot; last scan {{ts .LastProbe}}{{end}}</span></div>
+<div class="tiles">
+{{range .Tiles}}<a class="tile" href="{{.Href}}"{{if .Hint}} title="{{.Hint}}"{{end}}><span class="tn">{{thousands .N}}</span><span class="tl"><span class="chip {{.Class}}">{{.Label}}</span></span></a>
+{{end}}<a class="tile" href="{{.QVTile.Href}}" title="{{.QVTile.Hint}}"><span class="tn">{{thousands .QVTile.N}}</span><span class="tl">{{.QVTile.Label}}</span></a>
+</div>
+{{if .UnknownHosts}}<p class="cardnote"><span><strong>{{thousands .UnknownHosts}} host{{if ne .UnknownHosts 1}}s are{{else}} is{{end}} not covered</strong>{{if .Unprobed}}: {{thousands .NotCoveredTotal}} probed without a usable result, {{thousands .Unprobed}} not probed yet{{end}}. UNKNOWN is not clean.{{if .NotCovered}} <a href="#notcovered">See the probed hosts</a>.{{end}}</span></p>{{end}}
+</section>
+
+<section class="card" id="algorithms" aria-label="Algorithms in use">
+<div class="ch"><h2>Algorithms in use</h2><span class="cnt">{{thousands .AlgTotal}}{{if gt .AlgList.Pages 1}}, page {{.AlgList.Page}} of {{.AlgList.Pages}}{{end}}</span></div>
+{{if .Algs}}{{template "pagesize" .AlgList}}
+<div class="tw"><table class="compact" data-serversort>
+<tr>{{template "sorthead" .AlgList}}</tr>
+{{range .Algs}}<tr><td data-label="Verdict"><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span></td>
+<td data-label="Category">{{.Category}}</td>
+<td class="lead wr" data-label="Algorithm"><a href="{{.URL}}"><strong>{{.Algorithm}}</strong></a>{{range .Tags}} <span class="chip chip-info">{{.}}</span>{{end}}</td>
+<td class="wr" data-label="Parameter">{{if .Param}}{{.Param}}{{else}}&ndash;{{end}}</td>
+<td class="num" data-label="Endpoints">{{.Endpoints}}</td><td class="num" data-label="Hosts">{{.Hosts}}</td></tr>
+{{end}}</table></div>
+{{template "pager" .AlgList}}
+{{else}}<p class="cb">No algorithm recorded yet.</p>{{end}}
+</section>
+
+<section class="card" id="endpoints" aria-label="Endpoints">
+<div class="ch"><h2>Endpoints</h2><span class="cnt">{{thousands .EpTotal}}{{if .Filter.Active}} matching{{end}}{{if gt .EpList.Pages 1}}, page {{.EpList.Page}} of {{.EpList.Pages}}{{end}}</span>{{if .Filter.Active}}<span class="sp"></span><a href="/crypto#endpoints">Clear filters</a>{{end}}</div>
+<form method="get" action="/crypto#endpoints" class="filter inline">
+<label>Verdict <select name="verdict"><option value="">all</option>{{range .Verdicts}}<option value="{{.}}"{{if eq . $.Crypto.Filter.Verdict}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+<label>Category <select name="category"><option value="">all</option>{{range .Categories}}<option value="{{.}}"{{if eq . $.Crypto.Filter.Category}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+<label>Algorithm <input name="algorithm" value="{{.Filter.Algorithm}}" maxlength="64" size="16" placeholder="rsa"></label>
+<label>Parameter <input name="param" value="{{.Filter.Param}}" maxlength="32" size="10" placeholder="2048"></label>
+<label>Host <input name="host" value="{{.Filter.Host}}" maxlength="100" size="16" placeholder="host-a"></label>
+<label><input type="checkbox" name="qv" value="1"{{if .Filter.QV}} checked{{end}}> Quantum-vulnerable, no post-quantum key exchange</label>
+{{range .EpList.Sticky}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}{{range .AlgList.Sticky}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+<button type="submit">Filter</button>
+</form>
+{{if .Eps}}{{template "pagesize" .EpList}}
+<div class="tw"><table class="compact" data-serversort>
+<tr>{{template "sorthead" .EpList}}</tr>
+{{range .Eps}}<tr><td class="lead wr" data-label="Host">{{if .HostURL}}<a href="{{.HostURL}}">{{.Host}}</a>{{else}}{{.Host}}{{end}}{{if ne .Kind "host"}} <small>({{.Kind}})</small>{{end}}</td>
+<td class="num" data-label="Port"><a href="/crypto/endpoints/{{.ID}}" title="All observations of this endpoint">{{.Port}}</a></td>
+<td class="wr" data-label="Protocol">{{.Protocol}}{{if .SNI}}<br><small>{{.SNI}}</small>{{end}}</td>
+<td data-label="Worst verdict"><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span>{{if .Plain}}<br><small>plaintext: no TLS</small>{{else if and .QV (not .PQ)}}<br><small>quantum-vulnerable</small>{{end}}{{if eq .Status "error"}}<br><small>not readable</small>{{end}}</td>
+<td class="wr" data-label="Key">{{if .Key}}{{.Key}}{{else if .Plain}}none (not encrypted){{else}}<span class="unk">unknown</span>{{end}}</td>
+<td class="wr" data-label="Key exchange">{{range $i, $k := .Kex}}{{if lt $i 2}}{{if $i}}<br>{{end}}{{$k}}{{end}}{{end}}{{if gt (len .Kex) 2}}<br><small>+{{sub (len .Kex) 2}} more</small>{{else if not .Kex}}{{if .Plain}}none (not encrypted){{else}}<span class="unk">none seen</span>{{end}}{{end}}{{if .PQ}}<br><small>post-quantum hybrid</small>{{end}}</td>
+<td data-label="Last scan">{{ts .LastProbe}}</td></tr>
+{{end}}</table></div>
+{{template "pager" .EpList}}
+{{else}}<p class="cb">No endpoint matches{{if .Filter.Active}} these filters{{end}}.</p>{{end}}
+</section>
+
+{{if .NotCovered}}<section class="card" id="notcovered" aria-label="Probed hosts without a usable result">
+<div class="ch"><h2>Probed hosts without a usable result</h2><span class="cnt">{{thousands .NotCoveredTotal}}</span></div>
+<p class="cb">UNKNOWN means not covered. These hosts have no usable crypto result: it is unknown, not clean.{{if .NotCoveredMore}} The first {{len .NotCovered}} are listed.{{end}}</p>
+<details class="fold"><summary>Show {{len .NotCovered}} host{{if ne (len .NotCovered) 1}}s{{end}}</summary>
+<div class="tw"><table class="compact">
+<tr><th>Host</th><th>Reason</th><th>Last probe</th></tr>
+{{range .NotCovered}}<tr><td class="lead wr" data-label="Host">{{if .HostURL}}<a href="{{.HostURL}}">{{.Host}}</a>{{else}}{{.Host}}{{end}}{{if ne .Kind "host"}} <small>({{.Kind}})</small>{{end}}</td><td class="wr" data-label="Reason">{{.Reason}}</td><td data-label="Last probe">{{if .LastProbe}}{{ts .LastProbe}}{{else}}never{{end}}</td></tr>
+{{end}}</table></div></details>
+</section>{{end}}
+{{end}}
+{{end}}
+{{end}}

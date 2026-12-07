@@ -226,21 +226,11 @@ func (s *Store) appendAuditTx(ctx context.Context, tx *sql.Tx, actor, action, ta
 
 // AuditList returns the newest entries first.
 func (s *Store) AuditList(ctx context.Context, limit int) ([]AuditEntry, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id,ts,actor,action,target,params,prev_hash,hash,keyed FROM audit_log ORDER BY id DESC LIMIT ?`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []AuditEntry
-	for rows.Next() {
-		var e AuditEntry
-		if err := rows.Scan(&e.ID, &e.TS, &e.Actor, &e.Action, &e.Target, &e.Params, &e.PrevHash, &e.Hash, &e.Keyed); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	return queryAll(ctx, s.db,
+		`SELECT id,ts,actor,action,target,params,prev_hash,hash,keyed FROM audit_log ORDER BY id DESC LIMIT ?`,
+		func(r *sql.Rows, e *AuditEntry) error {
+			return r.Scan(&e.ID, &e.TS, &e.Actor, &e.Action, &e.Target, &e.Params, &e.PrevHash, &e.Hash, &e.Keyed)
+		}, limit)
 }
 
 // Verify walks the whole chain and returns an error describing the first

@@ -15,6 +15,7 @@ import (
 	"patchsight/internal/inventory"
 	"slices"
 	"strings"
+	"time"
 
 	"modernc.org/sqlite"
 )
@@ -460,6 +461,7 @@ const (
 	SoftSortUpdate  = "update"
 	SoftSortCVEs    = "cves"
 	SoftSortPath    = "path"
+	SoftSortChanged = "changed"
 )
 
 // HostSoftwareFilter filters and orders the software inventory of one host.
@@ -495,10 +497,29 @@ type SoftwareRow struct {
 	// Build is its source name and version, separated by the byte 0x1f ("" otherwise).
 	Binaries int
 	Build    string
+	// ChangedAt is the Unix time of the last install or version change of the package on this
+	// host in the package change log (0 = none observed: unknown, not "never updated").
+	ChangedAt int64
 }
 
 // BuildLabel is the kernel build of the row as "linux 6.8.0-87.88" ("" for another item).
 func (r SoftwareRow) BuildLabel() string { return strings.Replace(r.Build, "\x1f", " ", 1) }
+
+// ChangedLabel is the day of the last observed change ("" = none observed).
+func (r SoftwareRow) ChangedLabel() string {
+	if r.ChangedAt <= 0 {
+		return ""
+	}
+	return time.Unix(r.ChangedAt, 0).UTC().Format("2006-01-02")
+}
+
+// ChangedTitle is the exact time of the last observed change for a tooltip.
+func (r SoftwareRow) ChangedTitle() string {
+	if r.ChangedAt <= 0 {
+		return ""
+	}
+	return time.Unix(r.ChangedAt, 0).UTC().Format("2006-01-02 15:04") + " UTC"
+}
 
 // HasUpdateColumn reports whether the row is a package that apt can offer an update for.
 func (r SoftwareRow) HasUpdateColumn() bool { return r.Kind == "dist" || r.Kind == "outside" }
@@ -527,6 +548,8 @@ const hostSoftCTE = `WITH cur AS MATERIALIZED (
   MIN(CASE severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END) AS worst,
   MAX(CASE WHEN fixed_version<>'' THEN fixed_version END) AS fix
  FROM findings WHERE host=?1 AND vuln_id NOT IN (SELECT v FROM cur) GROUP BY ecosystem, pkg
+), pc AS MATERIALIZED (
+ SELECT kind, name, MAX(observed_at) AS t FROM pkg_changes WHERE host_id=(SELECT id FROM hist_hosts WHERE name=?1) AND new_version<>'' GROUP BY kind, name
 ), od AS MATERIALIZED (
  SELECT name, MIN(origin) AS origin FROM out_of_distro WHERE host=?1 GROUP BY name
 ), up AS MATERIALIZED (
@@ -540,8 +563,8 @@ const hostSoftCTE = `WITH cur AS MATERIALIZED (
   CASE WHEN od.name IS NOT NULL AND (SELECT origin_state FROM hh)='ok' THEN 'Other repository ' || od.origin ELSE 'Distribution' END AS origin,
   COALESCE(up.cand,'') AS upd, '' AS path, p.arch AS arch,
   CASE WHEN od.name IS NOT NULL AND (SELECT origin_state FROM hh)='ok' THEN COALESCE(fc.n,0)>0 AND (SELECT scanned FROM hh) ELSE (SELECT scanned FROM hh) END AS scanned,
-  CASE WHEN kg.k<>'' THEN COALESCE(fk.n,0) ELSE COALESCE(fc.n,0) END AS n, CASE WHEN kg.k<>'' THEN COALESCE(fk.worst,5) ELSE COALESCE(fc.worst,5) END AS worst, 'os' AS fsrc, kg.k AS kg, p.source_version AS sv
- FROM packages p LEFT JOIN od ON od.name=p.name LEFT JOIN up ON up.name=p.name LEFT JOIN fc ON fc.eco='deb' AND fc.pkg=p.name
+  CASE WHEN kg.k<>'' THEN COALESCE(fk.n,0) ELSE COALESCE(fc.n,0) END AS n, CASE WHEN kg.k<>'' THEN COALESCE(fk.worst,5) ELSE COALESCE(fc.worst,5) END AS worst, 'os' AS fsrc, kg.k AS kg, p.source_version AS sv, COALESCE(dc.t,0) AS chg
+ FROM packages p LEFT JOIN pc dc ON dc.kind='deb' AND dc.name=p.name LEFT JOIN od ON od.name=p.name LEFT JOIN up ON up.name=p.name LEFT JOIN fc ON fc.eco='deb' AND fc.pkg=p.name
  JOIN (SELECT p2.rowid AS rid, CASE WHEN p2.name GLOB 'linux-image-[0-9]*' OR p2.name GLOB 'linux-image-unsigned-[0-9]*' OR p2.name GLOB 'linux-headers-[0-9]*' OR p2.name GLOB 'linux-modules-[0-9]*'
    OR p2.name GLOB 'linux-modules-extra-[0-9]*' OR p2.name GLOB 'linux-modules-iwlwifi-[0-9]*' OR p2.name GLOB 'linux-buildinfo-[0-9]*' OR p2.name GLOB 'linux-source-[0-9]*'
    OR p2.name GLOB 'linux-tools-[0-9]*' OR p2.name GLOB 'linux-cloud-tools-[0-9]*' OR p2.name GLOB 'proxmox-kernel-[0-9]*' OR p2.name GLOB 'proxmox-headers-[0-9]*'
@@ -552,10 +575,10 @@ const hostSoftCTE = `WITH cur AS MATERIALIZED (
  LEFT JOIN fk ON fk.k=kg.k
  WHERE p.host=?1
  UNION ALL
- SELECT 'outside', o.name, o.version, 'Other repository ' || o.origin, '', '', '', 0, 0, 5, '', '', ''
+ SELECT 'outside', o.name, o.version, 'Other repository ' || o.origin, '', '', '', 0, 0, 5, '', '', '', 0
  FROM out_of_distro o WHERE o.host=?1 AND (SELECT origin_state FROM hh)='ok' AND NOT EXISTS (SELECT 1 FROM packages p WHERE p.host=?1 AND p.name=o.name)
  UNION ALL
- SELECT CASE u.kind WHEN 'file' THEN 'file' ELSE 'proc' END, u.path, '', CASE u.kind WHEN 'file' THEN 'File outside dpkg' ELSE 'Program outside dpkg' END, '', u.path, '', 0, 0, 5, '', '', ''
+ SELECT CASE u.kind WHEN 'file' THEN 'file' ELSE 'proc' END, u.path, '', CASE u.kind WHEN 'file' THEN 'File outside dpkg' ELSE 'Program outside dpkg' END, '', u.path, '', 0, 0, 5, '', '', '', 0
  FROM unmanaged u WHERE u.host=?1 AND ((u.kind='file' AND (SELECT files_state FROM hh)='ok') OR (u.kind='process' AND (SELECT procs_state FROM hh)='ok'))
  UNION ALL
  SELECT CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN 'php' ELSE l.ecosystem END, l.name, l.version,
@@ -565,17 +588,18 @@ const hostSoftCTE = `WITH cur AS MATERIALIZED (
   CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN (SELECT scanned FROM hh) AND l.name IN (SELECT value FROM json_each(?3)) ELSE (SELECT scanned FROM hh) END,
   CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN COALESCE(ga.n,0) ELSE COALESCE(lf.n,0) END,
   CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN COALESCE(ga.worst,5) ELSE COALESCE(lf.worst,5) END,
-  CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN 'php' ELSE 'lang' END, '', ''
- FROM lang_packages l LEFT JOIN fc lf ON lf.eco=l.ecosystem AND lf.pkg=l.name LEFT JOIN fc ga ON ga.eco=?4 AND ga.pkg=l.name
+  CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN 'php' ELSE 'lang' END, '', '', COALESCE(lc.t,0)
+ FROM lang_packages l LEFT JOIN pc lc ON lc.kind=l.ecosystem AND lc.name=l.name LEFT JOIN fc lf ON lf.eco=l.ecosystem AND lf.pkg=l.name LEFT JOIN fc ga ON ga.eco=?4 AND ga.pkg=l.name
  WHERE l.host=?1 AND (SELECT lang_state FROM hh)='ok'
 ), s1 AS (
  SELECT s0.*, CASE WHEN kg<>'' THEN ROW_NUMBER() OVER (PARTITION BY kg ORDER BY (name GLOB 'linux-image-[0-9]*' OR name GLOB 'linux-image-unsigned-[0-9]*' OR name GLOB 'proxmox-kernel-[0-9]*' OR name GLOB 'pve-kernel-[0-9]*') DESC, name) ELSE 1 END AS rn,
   CASE WHEN kg<>'' THEN COUNT(*) OVER (PARTITION BY kg) ELSE 1 END AS nb,
   CASE WHEN kg<>'' THEN group_concat(name, ' ') OVER (PARTITION BY kg) ELSE name END AS members,
-  CASE WHEN kg<>'' THEN MAX(upd) OVER (PARTITION BY kg) ELSE upd END AS gupd
+  CASE WHEN kg<>'' THEN MAX(upd) OVER (PARTITION BY kg) ELSE upd END AS gupd,
+  CASE WHEN kg<>'' THEN MAX(chg) OVER (PARTITION BY kg) ELSE chg END AS gchg
  FROM s0
 ), s AS (
- SELECT kind, name, version, origin, gupd AS upd, path, arch, scanned, n, worst, fsrc, nb, members, kg FROM s1 WHERE rn=1
+ SELECT kind, name, version, origin, gupd AS upd, path, arch, scanned, n, worst, fsrc, nb, members, kg, gchg AS chg FROM s1 WHERE rn=1
 )`
 
 // where builds the filter (parameters from ?5 on).
@@ -610,7 +634,7 @@ func (f HostSoftwareFilter) where(args []any) (string, []any) {
 func (f HostSoftwareFilter) order() string {
 	key := map[string]string{
 		SoftSortName: `name COLLATE NOCASE`, SoftSortVersion: `version COLLATE debver`, SoftSortOrigin: `origin`, SoftSortUpdate: `upd COLLATE debver`,
-		SoftSortCVEs: `CASE WHEN scanned THEN n ELSE -1 END`, SoftSortPath: `path`,
+		SoftSortCVEs: `CASE WHEN scanned THEN n ELSE -1 END`, SoftSortPath: `path`, SoftSortChanged: `chg`,
 	}[f.Sort]
 	dir := ` ASC`
 	if f.Desc {
@@ -643,10 +667,10 @@ func (s *Store) HostSoftwarePageScoped(ctx context.Context, sc Scope, host strin
 		return pg, nil
 	}
 	var err error
-	pg.Rows, err = queryAll(ctx, s.q(), hostSoftCTE+` SELECT kind, name, version, origin, upd, path, arch, scanned, n, worst, fsrc, nb, kg FROM s`+where+f.order()+
+	pg.Rows, err = queryAll(ctx, s.q(), hostSoftCTE+` SELECT kind, name, version, origin, upd, path, arch, scanned, n, worst, fsrc, nb, kg, chg FROM s`+where+f.order()+
 		` LIMIT `+itoa(limit)+` OFFSET `+itoa(offset), // #nosec G202 -- constant fragments, every value is bound
 		func(r *sql.Rows, x *SoftwareRow) error {
-			return r.Scan(&x.Kind, &x.Name, &x.Version, &x.Origin, &x.Update, &x.Path, &x.Arch, &x.Scanned, &x.Open, &x.Worst, &x.FindSource, &x.Binaries, &x.Build)
+			return r.Scan(&x.Kind, &x.Name, &x.Version, &x.Origin, &x.Update, &x.Path, &x.Arch, &x.Scanned, &x.Open, &x.Worst, &x.FindSource, &x.Binaries, &x.Build, &x.ChangedAt)
 		}, args...)
 	return pg, err
 }

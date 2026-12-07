@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"patchsight/internal/perffix"
 	"patchsight/internal/store"
+	"patchsight/internal/testsupport/perffix"
 )
 
 // fixColdAllocLimit is the most that a cold all-hosts computation of the small
@@ -26,6 +26,9 @@ const fixColdAllocLimit = 32 << 20
 func TestFixColdAllocationBounded(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a fleet")
+	}
+	if raceEnabled {
+		t.Skip("the race detector inflates allocations; the limit applies only without -race")
 	}
 	ctx := context.Background()
 	st, err := store.Open(t.TempDir() + "/f.db")

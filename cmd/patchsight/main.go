@@ -46,6 +46,12 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "trivy-db-refresh" {
 		os.Exit(runDBRefresh(os.Args[2:], os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "setup-zabbix" {
+		os.Exit(runSetupZabbix(os.Args[2:], os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "doctor" {
+		os.Exit(runDoctor(os.Args[2:], os.Stdout))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "diag" {
 		os.Exit(runDiag(os.Args[2:], os.Stderr))
 	}
@@ -87,13 +93,14 @@ func rolloutAfterVerify(enabled bool, verifyErr error, log *slog.Logger) (bool, 
 
 func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 	started := time.Now()
-	cfg, err := loadConfig(configPath, log)
+	cfg, err := loadConfig(configPath)
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	store.MigrationLog = log
 	st, err := store.OpenLazy(cfg.DBPath) // the catch-up work of an upgrade runs in the background (FinishStartup)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
@@ -165,6 +172,9 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 	startAssessmentSweep(ctx, st, assessmentSweepInterval, log)
 	startHistoryJobs(ctx, cfg.History.Enabled, historyStore{Store: st, r: readPool}, log)
 	startIntegrityJobs(ctx, st, readPool, cfg.DBPath, log)
+	if err := startDigest(ctx, cfg, st, readPool, log); err != nil {
+		return err
+	}
 
 	// Finish approvals that can no longer finish by themselves (crash between
 	// approval and task start, tasks nobody watches). This starts nothing: it
@@ -248,6 +258,9 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if _, err := setCryptoPolicy(cfg, st, readPool); err != nil {
+		return err
+	}
 	if cfg.Zabbix.URL != "" {
 		zToken, err := secret.FromFile(cfg.Zabbix.TokenFile)
 		if err != nil {
@@ -258,7 +271,9 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 		for _, t := range cfg.Tenants { // none configured = the implicit "default" tenant takes every host
 			rules = append(rules, collector.TenantRule{ID: t.ID, HostGroups: t.HostGroups})
 		}
-		col := &collector.Collector{Src: zc, Store: st, HostGroups: cfg.Zabbix.HostGroups, ExcludeHostGroups: cfg.Zabbix.ExcludeHostGroups, Tenants: rules, Images: imgPolicy, Log: log}
+		col := &collector.Collector{Src: zc, Store: st, HostGroups: cfg.Zabbix.HostGroups, ExcludeHostGroups: cfg.Zabbix.ExcludeHostGroups, Tenants: rules, Images: imgPolicy, Log: log,
+			CryptoAgent: cfg.Crypto.Enabled, CryptoMaxAge: cfg.Crypto.AgentMaxAge.Duration,
+			Firmware: cfg.Firmware.Enabled, FirmwareMaxAge: cfg.Firmware.AgentMaxAge.Duration}
 		go col.Run(ctx, cfg.Zabbix.PollInterval.Duration)
 	} else {
 		log.Warn("zabbix.url is empty: inventory polling disabled")
@@ -307,6 +322,9 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 		return err
 	}
 
+	if err := startCrypto(ctx, cfg, st, readPool, log); err != nil {
+		return err
+	}
 	ranking := startExploit(ctx, cfg, st, readPool, log)
 	// Keeps the stored proposal ranks current, so a page request rarely computes anything.
 	go (&proprank.Refresher{Store: st, Source: rankSource(ranking), Log: log}).Run(ctx)
@@ -322,11 +340,21 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 	for _, t := range cfg.Tenants {
 		tenantAccess = append(tenantAccess, web.TenantAccess{ID: t.ID, ViewerGroup: t.ViewerGroup, AdminGroup: t.AdminGroup})
 	}
+	var slaDays *[store.SLATiers]int
+	if cfg.SLA.Enabled {
+		d := cfg.SLA.Days()
+		slaDays = &d
+	}
+	cryptoSet, err := cfg.CryptoLibs.Set()
+	if err != nil {
+		return err
+	}
 	srv, err := web.New(web.Options{
-		Store: st, ReadStore: readPool, Runner: runner, Log: log,
+		CryptoLibs: cryptoSet,
+		Store:      st, ReadStore: readPool, Runner: runner, Log: log,
 		AdminGroup: cfg.AdminGroup, ViewerGroup: cfg.ViewerGroup, Tenants: tenantAccess,
 		PublicURL: cfg.PublicURL, CookieSecure: cfg.CookieSecure, LogoutURL: cfg.LogoutURL, VulnDB: dbStatus, RefreshMaxAge: store.RefreshMaxAge(cfg.Zabbix.PollInterval.Duration),
-		Assets: cfg.AssetsFile != "", History: cfg.History.Enabled, AssetsNVD: cfg.NVD.URL != "", AssetsCSAF: csafNames(cfg), Approvals: cfg.Semaphore.Enabled, SemaphoreURL: cfg.Semaphore.URL, Playbook: pb, PlaybookRepo: repoAdv,
+		Assets: cfg.AssetsFile != "", History: cfg.History.Enabled, SLA: slaDays, AssetsNVD: cfg.NVD.URL != "", AssetsCSAF: csafNames(cfg), Approvals: cfg.Semaphore.Enabled, SemaphoreURL: cfg.Semaphore.URL, Playbook: pb, PlaybookRepo: repoAdv,
 		AssessExpiry: cfg.Assessment.DefaultExpiry.Duration, AISuggest: cfg.LLM.Enabled,
 		RepoDetect: cfg.Advisories.Enabled && cfg.Advisories.DetectRepos, UpdateCheck: cfg.Advisories.Enabled && cfg.Advisories.UpdateCheck,
 		Rank: rankSource(ranking), RankStatus: rankStatus(ranking), UpdateCover: updCover,
@@ -351,7 +379,7 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 			_ = ln.Close()
 			return fmt.Errorf("status_listen: %w", err)
 		}
-		servers = append(servers, web.HTTPServer(statusapi.HandlerTenants(readPool, statusapi.Health{DB: dbStatus, Refresh: readPool.RefreshState, MaxAge: store.RefreshMaxAge(cfg.Zabbix.PollInterval.Duration), Started: started, Playbook: pb.Health, AuditOK: readPool.AuditVerifiedOK, Check: readPool.CheckResult, Assets: assetCounts(cfg, readPool)}, nil, tenantIDs(cfg))))
+		servers = append(servers, web.HTTPServer(statusapi.HandlerTenants(readPool, statusapi.Health{DB: dbStatus, Refresh: readPool.RefreshState, MaxAge: store.RefreshMaxAge(cfg.Zabbix.PollInterval.Duration), Started: started, Playbook: pb.Health, AuditOK: readPool.AuditVerifiedOK, Check: readPool.CheckResult, Assets: assetCounts(cfg, readPool), Crypto: cryptoCounts(cfg, readPool)}, nil, tenantIDs(cfg))))
 		listeners = append(listeners, sln)
 		log.Info("status api listening", "addr", cfg.StatusListen)
 	}
@@ -377,6 +405,9 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 	log.Info("listening", "addr", cfg.Listen, "rollout_enabled", rolloutEnabled)
 	// Last, so no start-up write waits for it: builds the derived tables an upgrade left stale
 	// (the pages compute them from the rows meanwhile) and analyzes the new tables.
+	// the read pool opens its connections now: a page reads in several goroutines only when the pool has
+	// idle connections (docs/SCALE.md section 17)
+	readPool.WarmConns(ctx)
 	go func() {
 		t0 := time.Now()
 		// first start after a migration, or a changed park or third-party setting: the pages
@@ -484,14 +515,6 @@ func startRepoTools(ctx context.Context, cfg *config.Config, st *store.Store, gh
 		log.Info("update check on", "targets", len(u.Targets), "interval", a.RepoInterval.Duration)
 	}
 	return nil
-}
-
-// startDiagnostics starts the optional diagnostics snapshot loop (development
-// and evaluation installs only, see docs/RUNBOOK.md). With
-// diagnostics.log_snapshot = false (the default) nothing is started. It
-// reports whether the loop was started.
-func startDiagnostics(ctx context.Context, cfg *config.Config, st *store.Store, dbStatus func() vuln.DBStatus, log *slog.Logger) bool {
-	return startDiagnosticsWith(ctx, cfg, st, dbStatus, nil, nil, nil, log)
 }
 
 // startDiagnosticsWith is startDiagnostics that also lists the playbook check
@@ -730,21 +753,13 @@ func tenantIDs(cfg *config.Config) []string {
 	return ids
 }
 
-// loadConfig resolves the default config path (with the fallback to the legacy
-// /etc/patchwarden/config.toml), loads it and logs which legacy fallbacks were used.
-func loadConfig(path string, log *slog.Logger) (*config.Config, error) {
-	path, note := config.ResolvePath(path)
-	if note != "" {
-		log.Warn(note)
-	}
-	cfg, err := config.Load(path)
-	if err != nil {
+// loadConfig loads the config file. It refuses the default path when only the pre-rename
+// /etc/patchwarden/config.toml exists, so an old install never starts on a missing config.
+func loadConfig(path string) (*config.Config, error) {
+	if err := config.CheckLegacyPath(path); err != nil {
 		return nil, err
 	}
-	for _, n := range cfg.Notes {
-		log.Warn(n)
-	}
-	return cfg, nil
+	return config.Load(path)
 }
 
 // tcpListenWarnings names the listeners that are plain TCP. The identity

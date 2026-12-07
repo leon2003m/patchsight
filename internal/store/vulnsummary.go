@@ -294,6 +294,9 @@ func (s *Store) VerifyAggregates(ctx context.Context) ([]string, error) {
 	if err := s.verifyRowCols(ctx, tx, &bad); err != nil {
 		return nil, err
 	}
+	if err := s.verifyHistOpen(ctx, tx, cmp); err != nil {
+		return nil, err
+	}
 	if missing, err := verifyVulnSearch(ctx, tx); err != nil {
 		return nil, err
 	} else if missing {
@@ -382,17 +385,6 @@ func (s *Store) refreshSnapshotSummary(ctx context.Context, tx *sql.Tx, before s
 	}
 	slices.Sort(seenHosts)
 	return s.refreshSeenHosts(ctx, tx, seenHosts)
-}
-
-// rollupScope is the count_rollup scope of a read scope, if it has one.
-func rollupScope(sc Scope) (string, bool) {
-	switch {
-	case sc.All:
-		return "*", true
-	case len(sc.Tenants) == 1 && sc.Tenants[0] != "" && sc.Tenants[0] != "*":
-		return sc.Tenants[0], true
-	}
-	return "", false
 }
 
 // rollupCounts is the count query over count_rollup for a filter without host,

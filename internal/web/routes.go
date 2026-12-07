@@ -27,19 +27,30 @@ func (s *Server) Routes() []Route {
 		{http.MethodGet, "/hosts/{name}/containers", RoleViewer, s.handleHostContainers},
 		{http.MethodGet, "/hosts/{name}/facts", RoleViewer, s.handleHostFacts},
 		{http.MethodGet, "/hosts/{name}/history", RoleViewer, s.handleHostHistory},
+		{http.MethodGet, "/hosts/{name}/report", RoleViewer, s.handleHostReport},
 		{http.MethodGet, "/vulns", RoleViewer, s.handleVulns},
 		{http.MethodGet, "/cves/{id}", RoleViewer, s.handleCVE},
 		{http.MethodGet, "/packages", RoleViewer, s.handlePackages},
+		{http.MethodGet, "/package", RoleViewer, s.handlePackageDetail},
+		{http.MethodGet, "/crypto/libraries", RoleViewer, s.handleCryptoLibraries},
+		{http.MethodGet, "/crypto/library", RoleViewer, s.handleCryptoLibrary},
 		{http.MethodGet, "/containers", RoleViewer, s.handleContainers},
+		{http.MethodGet, "/images/{digest}", RoleViewer, s.handleImage},
+		{http.MethodGet, "/sources", RoleViewer, s.handleSources},
+		{http.MethodGet, "/sources/{origin}", RoleViewer, s.handleSource},
 		{http.MethodGet, "/history", RoleViewer, s.handleHistoryOverview},
 		{http.MethodGet, "/history/package", RoleViewer, s.handleHistoryPackage},
 		{http.MethodGet, "/history/cve", RoleViewer, s.handleHistoryCVE},
 		{http.MethodGet, "/history/day", RoleViewer, s.handleHistoryDay},
 		{http.MethodGet, "/history/changes", RoleViewer, s.handleHistoryChanges},
 		{http.MethodGet, "/history/trends", RoleViewer, s.handleHistoryTrends},
+		{http.MethodGet, "/crypto", RoleViewer, s.handleCrypto},
+		{http.MethodGet, "/crypto/endpoints/{id}", RoleViewer, s.handleCryptoEndpoint},
+		{http.MethodGet, "/firmware", RoleViewer, s.handleFirmware},
 		// Display preference only (cookie, no state): a viewer may use it.
 		{http.MethodGet, "/theme", RoleViewer, s.handleTheme},
 		{http.MethodGet, "/palette", RoleViewer, s.handlePalette},
+		{http.MethodGet, "/skin", RoleViewer, s.handleSkin},
 		{http.MethodGet, "/proposals", RoleViewer, s.handleProposals},
 		{http.MethodGet, "/proposals/{id}", RoleViewer, s.handleProposal},
 		// Contextual assessment: independent of the approvals switch (it starts nothing).
@@ -50,6 +61,10 @@ func (s *Server) Routes() []Route {
 		// The same for one CVE on many hosts (and images) in one step.
 		{http.MethodGet, "/vulns/assess", RoleViewer, s.handleBulkAssess},
 		{http.MethodPost, "/vulns/assess", RoleAdmin, s.handleBulkAssessSave},
+	}
+	// The overdue list exists only when [sla] is on.
+	if s.sla != nil {
+		rs = append(rs, Route{http.MethodGet, "/overdue", RoleViewer, s.handleOverdue})
 	}
 	// External assets exist only when assets_file is set.
 	if s.assets {

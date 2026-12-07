@@ -350,3 +350,14 @@ func TestDefang(t *testing.T) {
 		t.Fatalf("%+v %v", m, err)
 	}
 }
+
+// A title must not be able to reorder the line it sits in: all bidi controls go.
+func TestSafeTextDropsBidiControls(t *testing.T) {
+	if got := SafeText("a\u202db\u2066c\u2069d\u200fe\u061cf\u202ag", 50); got != "abcdefg" {
+		t.Errorf("%q", got)
+	}
+	m, err := LinkPolicy{PublicURL: "https://pw.example"}.prepare(Message{Title: "x\u202dy\u2067z", Text: "a\u200eb", Link: "https://pw.example/p/1"})
+	if err != nil || m.Title != "xyz" || m.Text != "ab" {
+		t.Errorf("%q %q %v", m.Title, m.Text, err)
+	}
+}

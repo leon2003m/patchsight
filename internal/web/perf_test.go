@@ -17,11 +17,11 @@ import (
 	"time"
 
 	"patchsight/internal/mcpapi"
-	"patchsight/internal/perffix"
 	"patchsight/internal/rollout"
 	"patchsight/internal/secret"
 	"patchsight/internal/semaphore"
 	"patchsight/internal/store"
+	"patchsight/internal/testsupport/perffix"
 	"patchsight/internal/vuln"
 	"patchsight/internal/vulncheck"
 )
@@ -42,7 +42,7 @@ func perfServer(t *testing.T, st *store.Store) *env {
 		t.Fatal(err)
 	}
 	runner := rollout.New(rollout.Options{Sem: sem, Enabled: true, KillSwitchPath: filepath.Join(t.TempDir(), "KILL"), MaxPerHour: 100})
-	srv, err := New(Options{Assets: true, History: true, Store: st, ReadStore: testPool(t, st), Runner: runner, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	srv, err := New(Options{Assets: true, History: true, Store: st, ReadStore: perfPool(t, st), Runner: runner, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		AdminGroup: "patchsight-admin", ViewerGroup: "patchsight-viewer", Approvals: true,
 		Tenants: []TenantAccess{
 			{ID: "t1", ViewerGroup: "pw-t1-viewer", AdminGroup: "pw-t1-admin"},
@@ -146,7 +146,7 @@ func perfSortedPaths() []string {
 func perfPathsBase(fl perffix.Fleet) []string {
 	h := fl.SampleHost
 	return []string{
-		"/hosts", "/hosts?q=host01", "/hosts/" + h, "/hosts/" + fl.SampleHostWithImages,
+		"/", "/hosts", "/hosts?q=host01", "/hosts?state=actnow", "/hosts/" + h, "/hosts/" + fl.SampleHostWithImages,
 		// the host sub-pages (hostpages.go)
 		"/hosts/" + h + "/vulns", "/hosts/" + h + "/vulns?severity=HIGH&fix=available&sort=package&dir=desc&per=100&page=2", "/hosts/" + h + "/vulns?q=lib&status=all",
 		"/hosts/" + fl.SampleHostWithImages + "/vulns", "/hosts/" + fl.SampleHostWithImages + "/vulns?source=container",
@@ -322,4 +322,17 @@ func runPerf(t *testing.T, cfg perffix.Config) {
 			t.Errorf("%s took %s, limit %s", r.name, r.d, lim)
 		}
 	}
+}
+
+// perfWarm opens every connection of the read pool before the requests, as the server does at start
+// (the scale test sets it). A cold pool makes a page read in order.
+var perfWarm bool
+
+func perfPool(t *testing.T, st *store.Store) *store.Store {
+	t.Helper()
+	rp := testPool(t, st)
+	if perfWarm {
+		rp.WarmConns(context.Background())
+	}
+	return rp
 }

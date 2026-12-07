@@ -372,13 +372,13 @@ Why: your team sees new proposals in chat without opening PatchSight.
 
 A notification is a short message plus a link into the UI. A notification never approves anything.
 Approving means that an admin allows a proposal to run. It needs `public_url`.
-When enabled, you need at least one of Rocket.Chat or Matrix. Both are chat programs.
+When enabled, you need at least one of Rocket.Chat, Matrix or email. Rocket.Chat and Matrix are chat programs.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `enabled` | bool | `false` | Send notifications. |
-| `allow_http` | bool | `false` | Lab only: `http://` for `public_url`, the webhook and the homeserver. |
-| `timeout` | duration | `10s` | Time limit per request, `1s` to `1m`. PatchSight retries once on an HTTP 429 or 5xx error. It follows no redirects. |
+| `allow_http` | bool | `false` | Lab only: `http://` for `public_url`, the webhook and the homeserver. It has no effect on email. Email is always encrypted. |
+| `timeout` | duration | `10s` | Time limit per request, `1s` to `1m`. For email it is the limit for the whole SMTP session. PatchSight retries once on an HTTP 429 or 5xx error. It follows no redirects. |
 
 ### `[notify.rocketchat]` (EXPERIMENTAL)
 
@@ -398,16 +398,70 @@ The homeserver is the Matrix server that holds your account.
 | `room_id` | string | none | The internal room id, like `!abc:matrix.example.org`. Do not use the alias. The bot must have joined the room. |
 | `token_file` | string | none | File with the bot access token. You need all three keys together. |
 
+### `[notify.email]`
+
+Email is a third target. It sends the same events and the same text as the chat targets.
+It is off until you set `host`, `from` and `to`.
+
+The connection is always encrypted. PatchSight checks the server certificate against the system root certificates and, if you set `ca_file`, against that CA too.
+You cannot turn the check off. With `tls = "starttls"`, PatchSight refuses to send when the server does not offer STARTTLS.
+SMTP authentication (PLAIN) is used only inside the encrypted connection.
+The sender and the recipients are fixed in this file. A message text cannot change them.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `host` | string | empty (off) | The SMTP server name, for example `mail.example.org`. It must match the certificate. |
+| `port` | int | `587`, or `465` with `tls = "implicit"` | The SMTP port. |
+| `tls` | string | `starttls` | `starttls` starts with a plain connection and then switches to TLS. `implicit` uses TLS from the first byte (port 465). |
+| `ca_file` | string | empty | Optional file with extra CA certificates (PEM), for example your internal CA. |
+| `username` | string | empty | Optional. The SMTP user name. Leave it empty for a relay that needs no login. |
+| `password_file` | string | empty | File with the SMTP password. You need `username` and `password_file` together. The password is never a config value. |
+| `from` | string | none | The sender address, for example `patchsight@example.org`. |
+| `to` | list of strings | none | The recipient addresses. At least one. |
+
+The mail is plain text in UTF-8. The subject is `[SEVERITY] title`. The body has the title, the text and the link into the UI.
+
+### `[notify.digest]`
+
+The weekly digest is one short summary mail. It is off by default.
+It needs `[notify] enabled = true` and a `[notify.email]` section. It goes to the `to` addresses of `[notify.email]` and uses the same encrypted connection. There is no second mail path.
+The links in the mail use `public_url`.
+
+PatchSight sends at most one digest per week. Weeks run from Monday to Sunday in UTC. The time is in UTC, not in a local zone.
+The last sent week is saved in the database. A restart does not send the same week again.
+After a long downtime PatchSight sends one digest, not one for every missed week.
+When you switch the digest on after its time in the week, the first digest goes out at once.
+If the mail server fails, PatchSight tries again every 10 minutes, at most 4 times in a week.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Turns the digest on. |
+| `weekday` | string | `monday` | The day to send: `monday` to `sunday`. |
+| `hour` | int | `8` | The hour to send, 0 to 23, in UTC. |
+| `top` | int | `10` | The length of the top lists, 1 to 50. |
+
+The subject is `[PatchSight] Weekly digest <first day> to <last day>`. The mail is plain text. It covers the last 7 days:
+
+- how many CVEs ask for action now, and the change since the last digest;
+- the top act-now CVEs, each with a link;
+- new critical or KEV CVEs of the week;
+- findings fixed in the week (needs `[history]`; without it the mail says it does not know);
+- hosts with no scan, a failed scan or no good scan for 3 days;
+- proposals that wait for approval.
+
+When `[sla]` is on, the mail has one more part, "OVERDUE". It has two sub-parts: host findings and container image findings. Each gives the number of overdue findings, the number in each SLA tier and the most overdue findings, each with a link to `/cves/{id}`. A "more findings" line links to `/overdue`. See [`[sla]`](#sla-sla-clock). When `[sla]` is off, the mail has no such part.
+
 ### `[[notify.target]]` (EXPERIMENTAL, tenants only)
 
 These are named extra targets. A `[[tenant]] notify` list refers to them. A target belongs to exactly one tenant.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `name` | string | none | Unique. It matches `[a-z0-9:-]{1,64}`: lower-case letters, digits, `:` and `-`, 1 to 64 characters. It must not be `rocketchat` or `matrix`. See the note after this table. |
-| `kind` | string | none | `rocketchat` or `matrix`. |
+| `name` | string | none | Unique. It matches `[a-z0-9:-]{1,64}`: lower-case letters, digits, `:` and `-`, 1 to 64 characters. It must not be `rocketchat`, `matrix` or `email`. See the note after this table. |
+| `kind` | string | none | `rocketchat`, `matrix` or `email`. |
 | `webhook_file` | string | none | For kind `rocketchat` only. |
 | `homeserver`, `room_id`, `token_file` | string | none | For kind `matrix` only. |
+| `host`, `port`, `tls`, `ca_file`, `username`, `password_file`, `from`, `to` | | | For kind `email` only. They have the same meaning and checks as in `[notify.email]`. |
 
 Note for `name`: PatchSight stores what it already sent to each target under this name (the delivery state).
 If you rename a target, PatchSight starts a new state for it. Do not rename a target without a reason.
@@ -579,6 +633,115 @@ With `enabled = true`, you do nothing by hand. The first start fills the history
 
 See [HISTORY-DESIGN.md](HISTORY-DESIGN.md), H10.
 
+## `[sla]`: SLA clock
+
+Why: you can see how long findings that have a fix stay open, and which ones are overdue.
+
+The SLA clock only measures. It never blocks, changes or approves anything.
+The code default is off. It needs `[history] enabled = true`, because it reads the finding lives of the patch history. PatchSight refuses to start with `[sla] enabled = true` and `[history]` off.
+The overdue findings are in the web UI (see [Where it shows](#where-it-shows)) and in the weekly digest ([`[notify.digest]`](#notifydigest)). The digest has two parts: host findings and container image findings. It counts them apart, with the same tiers as the `/overdue` page.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Turns the clock on. This adds the "OVERDUE" part to the weekly digest and the overdue parts of the web UI. |
+| `act_now_days` | int | `7` | Days allowed to fix a finding of the act-now tier. 1 to 3650. 0 means the default. |
+| `high_days` | int | `30` | Days allowed for the high tier. 1 to 3650. 0 means the default. |
+| `rest_days` | int | `90` | Days allowed for all other tiers. 1 to 3650. 0 means the default. |
+
+### Rules
+
+- **Only fixable findings count.** A finding with no fixed version is never overdue. This includes a parked finding, because a parked finding has no fix.
+- **The clock starts when the fix first became available** for the finding on the host. It does not start at the first sighting of the finding.
+  - PatchSight takes this time from the patch history (`finding_life.fix_at`): the time of the first scan that showed a fixed version.
+  - The history only knows what it saw. A finding that was already open when the history started has no earlier record. For such a finding, the time is the first-seen time of the finding, and the history flags it as approximate. PatchSight does not make up an earlier time.
+  - The first scan after a long scan gap shows the fix late. The clock then starts late too. This is a known limit.
+- **The tiers.** The act-now tier is the priority tier "now" or a CVE on the CISA KEV list. The high tier is the priority tier "soon". The rest is the tier "plan". The EPSS score and the severity do not move a finding between SLA tiers.
+- **A tier change restarts the clock.** The clock starts again at the time of the scan that saw the new tier. A CVE that is new on KEV moves its findings to the act-now tier. The clock starts again at the time when PatchSight first saw the KEV entry (not at the date that CISA gives).
+- **An assessment pauses the clock.** A finding with a current `not_affected` assessment (the way to record an accepted risk) is exempt. When the assessment expires, the clock starts again at the expiry time. A newer assessment with another state (for example `affected`) ends the exemption. The clock then does not start again. It uses its earlier start.
+- **Container image findings follow the same rules** and are counted apart from host findings.
+  - The unit is one image digest, one CVE and one package. An image that runs in ten containers is one finding, because one new image fixes it.
+  - Only digests that a container runs now count. An image that no container runs any more is not measured.
+  - The clock starts at the scan that first showed a fixed version, or at the last tier change, or (for a CVE on KEV) at the time PatchSight first saw the KEV entry.
+  - An image assessment is valid on its host. A finding is exempt only while every host that runs the image has a current `not_affected` assessment of that CVE for the image. When the last assessment expires, the clock starts again at the latest expiry time.
+
+A finding is overdue when the time since its clock start is more than the limit of its tier.
+The count of a host finding is one per host and per CVE source package. This is the unit of the finding lives.
+
+### Where it shows
+
+The overdue parts exist only when `[sla]` is on. When it is off, the pages have no overdue number, and `/overdue` does not exist (404).
+
+- **Start page.** The card "Overdue" gives the host findings and the image findings past their limit, with the count of each tier. Each number links to the list.
+- **Overdue list** (`/overdue`). One table of overdue findings. The tabs "Hosts" and "Images" switch the source. The tier links (all, act now, high, rest) filter the list. Each column header sorts the whole list, not only the visible page, and "Items per page" sets the page size. The column "Overdue by (days)" is the time past the limit of the tier. Parameters: `source` (`hosts` or `images`), `tier` (0 act now, 1 high, 2 rest), `host`, `digest` (images only), `sort`, `dir`, `per`, `page`.
+- **Host page.** The facts line shows the overdue host findings of the host and the overdue image findings of the images that run on it. Each links to `/overdue` with the filter `host`.
+- **Image page** (`/images/{digest}`). The card "Overdue" lists the most overdue findings of the image. The column headers link to the full list of the image.
+- **Containers** (`/containers`). A note over the table gives the number of overdue image findings with a link to the list.
+
+The numbers on all pages come from the same query as the list, so a count and its list always have the same rows.
+
+### Limits and speed
+
+- The count does not change a finding. It is read at the time of the read. A new KEV entry, a new assessment or an expiry shows at once.
+- With history off, the count is 0.
+- The migration `0133_sla_clock.sql` adds a generated column and two indexes to `finding_life`. It stores no new data. At 1.5M findings, with more than 800 000 of them overdue (a worst case), the count takes about 170 ms for all hosts and about 125 ms for one tenant.
+- The migration `0134_sla_images.sql` does the same for `image_life` (the generated column and the index `il_sla`) and adds the index `hd_repo` on the image repository of a digest. It stores no new data.
+- The image findings use the same fields that the history already writes (`fix_at`, `tier_at`). No new tracking is needed.
+- The migration `0135_sla_sort_indexes.sql` adds five partial indexes (CVE, package and fixed version of the open lives with a fix). A list page sorted by CVE, host or image, package or fixed version reads the lives in the order of an index and stops after the page. It does this when most findings are overdue. With few overdue findings it sorts only those, which is quick.
+- Speed of the pages, measured on a generated fleet of 1.5M findings with a history, one page (page 3) of 100 rows, median of three runs:
+  - With 71 000 overdue host findings and 125 000 overdue image findings: the counts take 20 ms (hosts) and 66 ms (images). A page sorted by CVE, host or image, package or fixed version takes 24 to 30 ms (hosts) and 58 to 109 ms (images). A page sorted by tier or time over the limit takes about 50 ms (hosts) and 100 ms (images). The counts for one host or one image take 10 to 17 ms.
+  - Worst case, with 296 000 overdue host findings and 549 000 overdue image findings (nearly every finding with a fix is overdue): the counts take 34 ms and 140 ms. A page sorted by CVE, host or image, package or fixed version takes 23 to 25 ms (hosts) and 60 to 69 ms (images). A page sorted by tier or time takes 120 to 170 ms (hosts) and 285 to 295 ms (images).
+  - Before the indexes of 0135, the worst case for the sort by CVE, host or package took 270 ms (hosts) and 830 ms (images).
+  - The sort by tier or time reads the index parts of all tiers and sorts all overdue findings, so it grows with their number.
+
+## `[crypto]`: crypto inventory
+
+Why: the pages `/crypto` show which crypto algorithms your hosts offer (SSH, TLS, certificates, OpenSSL settings), and
+which of them are weak or quantum-vulnerable. See [CRYPTO-EXPOSURE.md](CRYPTO-EXPOSURE.md).
+
+The data comes from the Zabbix item `patchsight.crypto.host`. Each host tests its own TLS ports and its own SSH settings and
+sends the result (see [ZABBIX-KEYS.md](ZABBIX-KEYS.md), "Crypto inventory"). PatchSight does not connect to your hosts for
+this. A host without a current scan is UNKNOWN (not covered). This is never clean.
+The section is off by default.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Turns the crypto inventory on. PatchSight then reads the item and rates the data with the policy. |
+| `agent_max_age` | duration | `"72h"` | How old the scan of a host may be. An older scan makes the host not covered. 24h to 720h. |
+| `network_probe` | bool | not set | The optional network probe, where PatchSight connects to the hosts itself (handshake only). Not set: the probe runs as in older versions and PatchSight logs a warning at start (`patchsight doctor` shows it too). Set `false` after the Zabbix agent rollout. `true` keeps it on without the warning. This probe will be removed in a later version. |
+
+These keys apply only to the network probe (`network_probe` not `false`): `tls_ports`, `starttls_ports`, `ssh_ports`, `targets`,
+`deep`, `concurrency`, `timeout`, `interval`, `jitter`, `probe_public`, `public_include` and `exclude`.
+`targets` with `network_probe = false` is an error. The key `replace_default_rules` and the `[[crypto.rule]]` blocks apply to
+all data. All keys, with their defaults and limits, are in [config.example.toml](../config.example.toml) and
+[CRYPTO-EXPOSURE.md](CRYPTO-EXPOSURE.md).
+
+The upgrade changes nothing for an existing config: with `enabled = true` and no `network_probe`, the probe keeps running. Set `network_probe = false` when the agent data is complete.
+
+## `[firmware]`: firmware inventory
+
+Why: the page `/firmware` shows which firmware versions your physical hosts run (BIOS/UEFI, BMC, NICs, disks, fwupd
+devices). See [FIRMWARE.md](FIRMWARE.md).
+
+The data comes from the Zabbix item `patchsight.firmware`. Each host reads its own firmware and sends the result (see
+[ZABBIX-KEYS.md](ZABBIX-KEYS.md), "Firmware inventory"). PatchSight does not connect to your hosts for this. A host
+without a current scan is not covered. This is never "up to date". The section is off by default.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Turns the firmware inventory on. PatchSight then reads the item. |
+| `agent_max_age` | duration | `"72h"` | How old the scan of a host may be. An older scan makes the host not covered. 24h to 720h. |
+
+## `[crypto_libs]`: crypto library list
+
+Why: the page `/crypto/libraries` shows which hosts and images run which crypto library.
+The list of package names is built in and on by default. Change it here.
+See [CRYPTO-LIBRARIES.md](CRYPTO-LIBRARIES.md).
+
+- `disable` (list of text): names of built-in families to remove. An unknown name is an error.
+- `[[crypto_libs.family]]`: add a family, or replace the built-in family of the same name.
+  `name` is required. `os`, `pypi`, `npm`, `composer`, `golang`, `java`, `cargo` and `nuget` are lists of package names.
+  A name can end in one `*` to match a prefix. Case does not matter.
+
 ## External assets (`assets_file`)
 
 Why: some software runs on things that PatchSight cannot scan. It must still be watched.
@@ -602,7 +765,8 @@ See [EXTERNAL-ASSETS.md](EXTERNAL-ASSETS.md) and [assets.example.toml](../assets
 | `tenant` | string | `default` | Required when `[[tenant]]` blocks exist. It must name a configured tenant. |
 | `kind` | string | none | `manual`, `zabbix` or `saas`. |
 | `cpe` | string | none | A [CPE](GLOSSARY.md#cpe) 2.3 string with a vendor and a product. A CPE is a standard name for a product. PatchSight ignores the version part of the string. |
-| `version` | string | empty | For kind `manual` only. Empty means unknown. |
+| `hardware_cpe` | string | empty | Optional. A CPE 2.3 string of part `h` that names the hardware model of a firmware or software asset (part `o` or `a`). It is not allowed when `cpe` is itself part `h`. See docs/EXTERNAL-ASSETS.md, "Hardware assets". |
+| `version` | string | empty | For kind `manual` only. Empty means unknown. For a hardware asset (`cpe` part `h`) it is the firmware version. |
 | `owner` | string | empty | Free text, one line. |
 | `review_days` | int | `90` | `1` to `3650`. |
 | `csaf` | list of strings | `[]` | Names of `[[csaf_provider]]` blocks. |

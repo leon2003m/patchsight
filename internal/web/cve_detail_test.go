@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"patchsight/internal/perffix"
 	"patchsight/internal/store"
+	"patchsight/internal/testsupport/perffix"
 )
 
 // The CVE page lists every finding of the id with its hosts, the viewer of one

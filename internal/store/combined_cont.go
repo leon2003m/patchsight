@@ -128,7 +128,7 @@ func (cs *contSide) exceptions(ctx context.Context, cur map[[3]string]*Assessmen
 	}
 	if s.vexOn {
 		rs, err := queryAll(ctx, s.q(), `SELECT `+cols+` FROM image_findings i WHERE`+imageWhereFor(f.CVE, f.Query)+` AND i.digest IN (SELECT value FROM json_each(?12)) AND `+s.vexLoweredSQL("i."),
-			scan, searchArgs(append(slices.Clone(a9), f.CVE, "", digestsOfEdges(cs.edges)), f.Query)...)
+			scan, searchArgs(append(slices.Clone(a9), f.CVE, "", digestsOf(cs.edges)), f.Query)...)
 		if err != nil {
 			return nil, err
 		}
@@ -254,7 +254,7 @@ func (cs *contSide) digestBuckets(ctx context.Context) (map[cbKey]int, error) {
 	rs, err := queryAll(ctx, cs.s.q(), `SELECT d.digest,d.tier_rank,d.hasfix,d.attack_vector='unknown',d.impact='unknown',SUM(d.n) FROM digest_counts d
 WHERE `+digestFilterSQL+` AND d.digest IN (SELECT value FROM json_each(?12)) GROUP BY 1,2,3,4,5`,
 		func(r *sql.Rows, x *row) error { return r.Scan(&x.d, &x.tier, &x.hf, &x.uv, &x.ui, &x.n) },
-		append(slices.Clone(a9), cs.f.CVE, "", digestsOfEdges(cs.edges))...)
+		append(slices.Clone(a9), cs.f.CVE, "", digestsOf(cs.edges))...)
 	for _, r := range rs {
 		out[cbKey{r.tier, r.hf, r.uv, r.ui}] += r.n * len(cs.edges[r.d])
 	}
@@ -470,15 +470,7 @@ WHERE ` + col + `=?11 AND (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT v
 		}
 	}
 	q += ` LIMIT ` + itoa(k+drop)
-	rs, err := queryAll(ctx, cs.s.q(), q, func(r *sql.Rows, p *pageRow) error {
-		var rem int
-		p.src = 1
-		if err := r.Scan(&p.host, &p.cont, &p.ifid, &p.pkg, &p.vuln, &p.installed, &p.tier, &p.sev, &rem, &p.imp); err != nil {
-			return err
-		}
-		p.remote = rem == 1
-		return nil
-	}, cs.rowArgs(args)...)
+	rs, err := queryAll(ctx, cs.s.q(), q, scanContRow, cs.rowArgs(args)...)
 	if err != nil {
 		return nil, err
 	}
@@ -504,15 +496,7 @@ func (cs *contSide) fetchAll(ctx context.Context) ([]pageRow, error) {
 	q := `SELECT c.host,c.name,i.rowid,i.pkg,i.vuln_id,i.installed,i.tier_rank,i.sevrank,i.remote_unauth,i.impact_rank FROM containers c
 JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1 JOIN image_findings i ON i.digest=c.image_digest
 WHERE (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND c.scan_ref<>'' AND ` + hostScopeSQL("c.host", "?9") + cs.rowSQL()
-	rs, err := queryAll(ctx, cs.s.q(), q, func(r *sql.Rows, p *pageRow) error {
-		var rem int
-		p.src = 1
-		if err := r.Scan(&p.host, &p.cont, &p.ifid, &p.pkg, &p.vuln, &p.installed, &p.tier, &p.sev, &rem, &p.imp); err != nil {
-			return err
-		}
-		p.remote = rem == 1
-		return nil
-	}, cs.rowArgs(args)...)
+	rs, err := queryAll(ctx, cs.s.q(), q, scanContRow, cs.rowArgs(args)...)
 	if err != nil {
 		return nil, err
 	}
@@ -676,4 +660,36 @@ func addImageRows(irs []imgRow, f CombinedFilter) []imgAggRow {
 	}
 	flush()
 	return out
+}
+
+// scanContRow reads one container-side stream row of the combined list (source 1). The Seen and
+// Keyed variants read the extra sort columns of the "seen" and keyed orders.
+func scanContRow(r *sql.Rows, p *pageRow) error {
+	var rem int
+	p.src = 1
+	if err := r.Scan(&p.host, &p.cont, &p.ifid, &p.pkg, &p.vuln, &p.installed, &p.tier, &p.sev, &rem, &p.imp); err != nil {
+		return err
+	}
+	p.remote = rem == 1
+	return nil
+}
+
+func scanContRowSeen(r *sql.Rows, p *pageRow) error {
+	var rem int
+	p.src = 1
+	if err := r.Scan(&p.host, &p.cont, &p.ifid, &p.pkg, &p.vuln, &p.installed, &p.tier, &p.sev, &rem, &p.imp, &p.seen); err != nil {
+		return err
+	}
+	p.remote = rem == 1
+	return nil
+}
+
+func scanContRowKeyed(r *sql.Rows, p *pageRow) error {
+	var rem int
+	p.src = 1
+	if err := r.Scan(&p.host, &p.cont, &p.ifid, &p.pkg, &p.vuln, &p.installed, &p.tier, &p.sev, &rem, &p.imp, &p.kn, &p.ks); err != nil {
+		return err
+	}
+	p.remote = rem == 1
+	return nil
 }

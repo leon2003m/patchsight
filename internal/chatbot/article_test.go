@@ -127,7 +127,7 @@ func TestFetcherRefusesPrivateAddresses(t *testing.T) {
 	port := strings.TrimPrefix(srv.URL, "http://127.0.0.1")
 	for name, ip := range map[string]string{"loop": "127.0.0.1", "ten": "10.0.0.5", "lan": "192.168.1.9", "meta": "169.254.169.254",
 		"loop6": "::1", "ula": "fd00::5", "cgnat": "100.64.0.9", "mapped": "::ffff:10.0.0.1"} {
-		f := &Fetcher{Domains: mustAllow(t, "heise.de"), AllowHTTP: true, Resolver: resolver(map[string]string{name + ".heise.de": ip}), Timeout: 2 * time.Second}
+		f := &Fetcher{Domains: mustAllow(t, "heise.de"), AllowHTTP: true, AnyPort: true, Resolver: resolver(map[string]string{name + ".heise.de": ip}), Timeout: 2 * time.Second}
 		u, _ := url.Parse("http://" + name + ".heise.de" + port + "/x")
 		if _, err := f.Fetch(context.Background(), u); err == nil {
 			t.Errorf("%s (%s) was fetched", name, ip)
@@ -163,7 +163,7 @@ func lab(t *testing.T, domains []string, h http.HandlerFunc) (*Fetcher, string) 
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	port := strings.TrimPrefix(srv.URL, "http://127.0.0.1")
-	f := &Fetcher{Domains: mustAllow(t, domains...), AllowHTTP: true, Timeout: 3 * time.Second,
+	f := &Fetcher{Domains: mustAllow(t, domains...), AllowHTTP: true, AnyPort: true, Timeout: 3 * time.Second,
 		Resolver: func(context.Context, string) ([]net.IP, error) { return []net.IP{net.ParseIP("127.0.0.1")}, nil },
 		AllowIP:  func(ip net.IP) bool { return ip.IsLoopback() }} // the lab server is on loopback; nothing else is allowed
 	return f, port
@@ -445,6 +445,25 @@ func TestParseArticleStrict(t *testing.T) {
 		`{"cves":[],"products":[{"name":"x","affected":"","fixed":"1.0\n2"}]}`} {
 		if _, err := llm.ParseArticle(bad); err == nil {
 			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+// Only the default port of the scheme may be fetched: an allowed host must not
+// open its other services (admin ports, metrics) to the bot.
+func TestFetcherRefusesOtherPorts(t *testing.T) {
+	f := &Fetcher{Domains: mustAllow(t, "heise.de"), AllowHTTP: true}
+	for _, raw := range []string{"https://www.heise.de:8443/x", "https://www.heise.de:80/x", "http://www.heise.de:443/x", "http://www.heise.de:22/x"} {
+		u, _ := url.Parse(raw)
+		var na *NotAllowedError
+		if err := f.check(u); !errors.As(err, &na) || na.Reason != "port" {
+			t.Errorf("%s: got %v, want a port refusal", raw, err)
+		}
+	}
+	for _, raw := range []string{"https://www.heise.de/x", "https://www.heise.de:443/x", "http://www.heise.de:80/x"} {
+		u, _ := url.Parse(raw)
+		if err := f.check(u); err != nil {
+			t.Errorf("%s: %v", raw, err)
 		}
 	}
 }

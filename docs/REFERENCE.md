@@ -484,12 +484,17 @@ PatchSight uses the report only if all of these are true:
 
 - The Harbor scan of exactly this digest is finished (`Success`).
 - The report names the scanned digest.
-- The report is at most 7 days old.
 - The report lists findings.
 
-Otherwise the image stays "not scanned / scan failing", with the reason and the original pull error. It is never clean. Reasons: missing, running, stale, empty, wrong digest.
+An old report (more than 7 days) is used too, but the image is marked "scanned, not fully covered". The reason is "Harbor report from <date>, older than 7 days: findings may be out of date". The source text says "stale Harbor report of <digest> from <date>". The findings are real known CVEs, so a false alarm is better than a missed vulnerability. PatchSight logs this at WARN, not ERROR. It also asks Harbor to scan the artifact again (`POST .../artifacts/<digest>/scan`) once for each use. If the account is not allowed to do this (HTTP 401 or 403), PatchSight writes one INFO line and goes on. The request never fails the scan.
 
-One reason has its own state. If Harbor answers 404 for the artifact of the digest, the digest is not in the registry any more. Typically it left the proxy cache. Harbor can never scan it. The image shows as **not in registry**, with the hint "Image no longer in the registry: redeploy the container on a current image". The container is not covered and never clean. These old images are often the most vulnerable ones. The coverage note on `/vulns` counts them apart. PatchSight tries such a digest again after 24 hours. A 404 for the report of an artifact that exists is not this state: it stays a scan failure.
+An old report that lists no finding is no evidence. The image shows as **not in registry** (missing), with a WARN log line, and is never clean.
+
+In all other cases the image stays "not scanned / scan failing", with the reason and the original pull error. It is never clean. Reasons: scan not finished, no report (404), empty, wrong digest, network error, HTTP 5xx, access refused. These real failures log at ERROR.
+
+One reason has its own state. If Harbor answers 404 for the artifact of the digest, the digest is not in the registry any more. Typically it left the proxy cache. Before PatchSight decides this, it looks in the artifact list for an index that lists the digest as a platform child. It uses the report of that index (an old report is marked, see above). The same is true for the report of the platform child of an index. A stale or empty result for one of these digests never hides a 404 for the scanned digest. If the index has more than one platform, Harbor reports the platforms together, so the report can include findings of other platforms. A false alarm is better than a missed vulnerability, so the report is used, and the source text of the image says so. Harbor can never scan a digest without an artifact or index. The image shows as **not in registry**, with the hint "Image no longer in the registry: redeploy the container on a current image". The container is not covered and never clean. These old images are often the most vulnerable ones. The coverage note on `/vulns` counts them apart. PatchSight tries such a digest again after 24 hours. A 404 for the report of an artifact that exists is not this state: it stays a scan failure.
+
+If Harbor's own scan of the artifact (or of a child or index hop) ended with the status `Error`, `Failed` or `Stopped`, the image stays not scanned and never clean. It is not the "not in registry" state, because the artifact exists. The reason reads "Harbor's own scan of <digest> failed (status Error): not scanned". PatchSight logs WARN, not ERROR, asks Harbor to scan the artifact again, and writes the result in one INFO line. A scan that is still pending or running keeps the old behavior.
 
 Other rules:
 
@@ -536,6 +541,13 @@ The page of one host (`/hosts/{name}`) has a header and six tabs. Every tab has 
 The two big tables are sorted and paged on the server over all rows (default 25 rows, "Items per page" changes it). Every header sorts.
 
 Filters of the "Vulnerabilities" tab (query parameters): `severity`, `source` (`os`, `lang`, `php`, `container`, `container:NAME`), `fix` (`available`, `none`), `status`, `q` (CVE, package or title) and `package` (one exact package name). The values of `status` are: open (the default), `ai` (findings with an AI hint), `parked`, `assessed` (assessed not affected) and `all`. Like `/vulns`, the default view leaves parked findings out, and `fix=none` lists them.
+
+The header of every host tab has two download links, "JSON" and "CSV". They call `GET /hosts/{name}/report?format=json` (the default) and `?format=csv`. The user needs the same role as for the host page, and a host outside the user's scope gives "404 not found". The answer is an attachment (`Content-Disposition: attachment`) and is not cached.
+
+- The JSON report has the style of the status API: snake_case keys and times in ISO 8601. It has the sections `host` (key facts and coverage), `summary`, `findings` (with `tier` and `act_now`), `packages` (with `last_updated`), `assessments`, `facts` and `package_changes` (the last 90 days, newest 500). The list `limits` names every section that is cut or not available. A missing section means unknown, not empty.
+- `act_now` is true when a fix exists, no valid assessment silences the finding, and the finding is critical, in the tier "now", or on KEV or at the EPSS floor. This is the rule of the status API.
+- The CSV report is the findings table only, because one flat table opens in a spreadsheet. A cell that starts with `=`, `+`, `-` or `@` gets a leading apostrophe.
+- The report has no token, key or Zabbix id. It has only what the host pages show to a viewer. A report holds at most 20000 findings and 20000 packages.
 
 Filters of the "Software" tab: `origin` (`upgradable`, `outside`, `unmanaged`, `language`, `php`) and `q` (name, version or path). The chips show how many items each origin has. "Open CVEs" shows "not scanned" for files and programs outside dpkg, for packages from other repositories without a finding and for PHP applications without a confirmed advisory source. It shows 0 only where the scan covers the item and found nothing.
 
@@ -691,6 +703,7 @@ Why: you often need to ask "where is this package installed?" or "which hosts ru
 - You can filter by kind.
 - Without a search, the page is a paged overview: name, kind, number of versions, number of hosts.
 - With a search, each package shows every version in use with its hosts (the first 50 names, then "and N more"). It flags packages that run in more than one version. It links to `/vulns` for that name.
+- The name of a package opens its page, `/package?kind=KIND&name=NAME`. The page lists every host that has the package, with the installed version and the day of the last change on that host. The table is sorted and paged on the server (`sort` is `host`, `version` or `updated`). The last change comes from the package change log of the patch history. An empty cell means that no change was seen since PatchSight started to record. It does not mean "never updated". The "Software" tab of a host has the same column, "Last updated".
 
 `/containers` groups the containers:
 
@@ -890,6 +903,22 @@ The payload is `{"text": ...}` only. Unit tests check this.
 
 Real-homeserver test (opt-in, lab, needs docker): `lab/scripts/notify-integration.sh`.
 
+**Email**
+
+Email is optional. It is off until `[notify.email]` has `host`, `from` and `to`. See `docs/CONFIG.md`.
+
+1. Get an SMTP server name, for example `mail.example.org`, and an address to send from.
+2. If the server needs a login, save the password in the file `secrets/smtp_password`.
+3. If the server certificate comes from an internal CA, save the CA certificate (PEM) in a file and set `ca_file`.
+4. Set `host`, `from`, `to` and, if needed, `tls`, `port`, `username` and `password_file` in `[notify.email]`.
+
+Rules:
+
+- The connection is always encrypted: STARTTLS (default) or implicit TLS (port 465). PatchSight does not send when STARTTLS is missing.
+- The server certificate is always checked. There is no option to turn this off.
+- The sender and the recipients come from the config only. Line breaks in the subject or any header are removed.
+- The mail is plain text, UTF-8. Unit tests use a local fake SMTP server with a test CA.
+
 - It starts continuwuity (a small Matrix server) on `127.0.0.1:18448`.
 - It registers a bot and a room, and writes the token to `lab/.secrets/matrix.token`.
 - It runs `TestIntegrationMatrix`. The test sends a hostile message and reads it back.
@@ -899,7 +928,7 @@ Real-homeserver test (opt-in, lab, needs docker): `lab/scripts/notify-integratio
 
 Why: a person can ask the bot about a CVE in the chat. The bot answers from the data of PatchSight. This is faster than opening the web UI.
 
-The Matrix bot can also answer. Post a message with a CVE ID in the room of the bot. Examples: `CVE-2026-12345`, or "what about cve-2026-12345?". The bot replies by itself as a threaded notice. Nobody must ask it to.
+The Matrix bot can also answer. Post a message with a CVE ID in the room of the bot. Examples: `CVE-2026-12345`, or "what about cve-2026-12345?". The bot replies by itself with a notice that answers your message. Nobody must ask it to. A message can hold at most 5 CVE IDs. If it holds more, the reply says how many were looked up.
 
 The reply tells you one of these things:
 
@@ -922,7 +951,7 @@ PatchSight caches NVD answers for 24 h. After a failure it waits 30 min.
 
 ### Links to articles
 
-A link in a message (at most 2 for each message) is never silently ignored.
+A link in a message is never silently ignored. The bot reads at most 2 links for each message. If there are more, the reply says how many were read. A link may start with `HTTPS://` in any case.
 
 - A link to a site on `chatbot.article_domains` is fetched. PatchSight finds the CVE IDs in its text by pattern. It looks them up like any CVE. The reply says: "Article <domain>: read (CVE ids found in the text: N; AI product extraction off)".
 - With `[llm]` enabled, the local LLM also extracts product names with affected and fixed versions. The reply then says "from the article (AI-extracted): product X versions ...". It also says what we run: hosts, versions, and whether the installed version lies in the stated range ("possibly affected" when unsure). The CVE IDs that the pattern found are always merged in.
@@ -933,12 +962,15 @@ A link in a message (at most 2 for each message) is never silently ignored.
 ### Who and where
 
 - Only messages of `chatbot.allowed_senders` (Matrix user IDs) get an answer. The homeserver authenticates the senders. The bot compares the sender field.
-- Only the Matrix notify rooms are used. Only messages newer than the start of the bot are used. The first start answers nothing from history.
+- Only the Matrix notify rooms are used. The first start answers nothing from history. The bot saves its sync position. It uses the position, not the clock, to skip old messages. A message that arrives while the bot is stopped is answered after the restart (the reply links to the question). If the homeserver cuts a long gap (more than 100 messages), the bot reads back at most 3 pages of 100 messages in that run. Older messages are not answered. Ask again.
+- The bot ignores edits, notices and its own messages. So it cannot answer itself in a loop.
 - The global `[notify.matrix]` room answers about all hosts.
 - The Matrix room of a tenant's `[[notify.target]]` answers only about that tenant.
 - A room that is both, or is ambiguous, gets no answer.
 - The bot cannot read end-to-end encrypted rooms. It logs an error and skips them.
-- Rate limit: one reply for each 3 s for each room, and 20 for each minute.
+- Rate limit: one reply for each 3 s for each room, and 20 for each minute. A message over the limit gets no answer to its question. The bot sends one short notice ("Rate limited ... ask again in N s") for each sender for each minute, and a log line. Ask again later.
+- The homeserver can answer 429 (M_LIMIT_EXCEEDED). The bot waits for `retry_after_ms` or `Retry-After`, at most 60 s, and tries again. A send is tried up to 4 times. A sync call is tried up to 3 times.
+- The clock of the bot and the homeserver need not match. The bot does not compare message times with its own clock.
 
 ### Run it
 
@@ -974,7 +1006,7 @@ Each message links to `public_url/proposals/{id}`. It never approves anything.
 
 How delivery works:
 
-- Delivery is **at-least-once**. "At-least-once" means a message is sent one time or more, and never zero times. PatchSight tracks it for each target in the table `notify_cursor`. The cursor is the last `proposal_events.id` that PatchSight handed to Rocket.Chat or Matrix.
+- Delivery is **at-least-once**. "At-least-once" means a message is sent one time or more, and never zero times. PatchSight tracks it for each target in the table `notify_cursor`. The cursor is the last `proposal_events.id` that PatchSight handed to Rocket.Chat, Matrix or email.
 - PatchSight stores the cursor after the target accepted the message. So a restart does not resend. Only a crash between the send and the store resends one message.
 - A failing target is retried with exponential backoff (30 s, then longer, up to 15 min). "Exponential backoff" means the wait time doubles after each failure. The retry neither delays nor repeats messages to the other target.
 - PatchSight keeps the backoff (failure count and next attempt) in the table `notify_backoff`. So a restart neither bursts against a down target nor starts the ladder over. A delivered message deletes the row.
@@ -1159,7 +1191,7 @@ These are folders of the source code. You do not need them to run the tool.
     internal/collector  Zabbix -> parsers -> store
     internal/vuln       SBOM builder, trivy runner, scan loop
     internal/semaphore  allowlisted task starter
-    internal/notify     Rocket.Chat + Matrix notifications (link only)
+    internal/notify     Rocket.Chat + Matrix + email notifications (link only)
     internal/proposalnotify  AI summary + notification loop for fix proposals
     internal/rollout    kill switch + rate limit around semaphore
     internal/store      SQLite, migrations, audit chain

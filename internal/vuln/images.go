@@ -199,6 +199,12 @@ func (s *ImageScanner) Once(ctx context.Context) {
 				// upstream): not scanned, retried rarely. Not a scanner fault.
 				msg = NotFoundPrefix + ": " + msg
 				s.Log.Warn("image digest not found at the registry: not scanned", "ref", t.Ref, "err", err)
+			} else if strings.HasPrefix(msg, store.NotInRegistryPrefix) {
+				// Harbor has no artifact (and no usable index) for the digest: a
+				// known state shown as "not in the registry", retried rarely.
+				s.Log.Warn("image digest not in Harbor: not scanned", "ref", t.Ref, "err", err)
+			} else if errors.Is(err, ErrHarborScanFailed) {
+				// Already logged at WARN, with the rescan result.
 			} else {
 				s.Log.Error("image scan failed", "ref", t.Ref, "err", err)
 			}
@@ -207,7 +213,7 @@ func (s *ImageScanner) Once(ctx context.Context) {
 			}
 			continue
 		}
-		if source == store.SourceHarbor {
+		if strings.HasPrefix(source, store.SourceHarbor) {
 			s.Log.Info("image scan from harbor report", "ref", t.Ref, "findings", len(rep.Findings), "rejected", rep.Rejected, "limits", limits)
 			continue
 		}
@@ -233,9 +239,37 @@ func (s *ImageScanner) scanRef(ctx context.Context, ref string, t store.ImageTar
 		hrep, herr := he.HarborReport(ctx, ref)
 		if herr == nil {
 			rep, err, source = hrep, nil, store.SourceHarbor
+			if hrep.Note != "" {
+				source += " (" + hrep.Note + ")"
+			}
+			if !hrep.StaleAt.IsZero() {
+				// Real findings, but old: shown as not fully covered.
+				s.Log.Warn("image scan uses a stale Harbor report: findings may be out of date", "ref", ref, "report", hrep.HarborDigest, "generated", hrep.StaleAt.UTC().Format(time.RFC3339))
+				if hrep.Rescan != "" {
+					s.Log.Info("harbor rescan of the stale report", "ref", ref, "report", hrep.HarborDigest, "result", hrep.Rescan)
+				}
+			} else if hrep.Note != "" {
+				s.Log.Info("image scan uses the Harbor report of a multi-arch index", "ref", ref, "note", hrep.Note)
+			}
 		} else {
-			s.Log.Warn("harbor report fallback failed", "ref", ref, "err", herr)
-			if errors.Is(herr, ErrHarborArtifactGone) {
+			var se *harborScanError
+			if errors.As(herr, &se) {
+				// Harbor's own scanner failed on the artifact: external state,
+				// not scanned (never clean). The artifact exists, so not "missing".
+				s.Log.Warn("harbor's own scan of the artifact failed: not scanned", "ref", ref, "report", se.Digest, "status", se.Status)
+				if se.Rescan != "" {
+					s.Log.Info("harbor rescan of the failed scan", "ref", ref, "report", se.Digest, "result", se.Rescan)
+				}
+				err = fmt.Errorf("%w; pull blocked by the Harbor project policy (%v)", se, orig)
+			} else {
+				s.Log.Warn("harbor report fallback failed", "ref", ref, "err", herr)
+			}
+			if se != nil {
+				// handled above
+			} else if errors.Is(herr, errHarborStale) {
+				// Only an old, empty report: no evidence, never clean.
+				err = fmt.Errorf("%s: Harbor blocked the pull by policy and its only report is old and empty (%v); original error: %w", store.NotInRegistryPrefix, herr, orig)
+			} else if errors.Is(herr, ErrHarborArtifactGone) {
 				// The digest left the registry: no report can ever exist. A
 				// distinct, stored reason (store.ImageMissing).
 				err = fmt.Errorf("%s: Harbor blocked the pull by policy and has no artifact for this digest (%v); original error: %w", store.NotInRegistryPrefix, herr, orig)
@@ -245,7 +279,7 @@ func (s *ImageScanner) scanRef(ctx context.Context, ref string, t store.ImageTar
 		}
 	}
 	var limits []string
-	if err == nil && source == store.SourceHarbor {
+	if err == nil && strings.HasPrefix(source, store.SourceHarbor) {
 		limits = harborLimits(rep)
 	} else if err == nil {
 		limits, err = s.imageLimits(ctx, rep)

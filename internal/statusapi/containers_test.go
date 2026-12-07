@@ -64,7 +64,7 @@ func TestContainersInStatus(t *testing.T) {
 		}
 	}
 	// 1 host CVE + 2 containers x (1 critical + 1 low); pending and local are not covered.
-	if string(w1["findings"]) != `{"critical":2,"high":1,"medium":0,"low":2,"unknown":0}` {
+	if string(w1["findings"]) != `{"critical":2,"high":1,"medium":0,"low":2,"unknown":0,"act_now":0}` {
 		t.Errorf("findings: %s", w1["findings"])
 	}
 	if string(w1["coverage_state"]) != `"ok"` || string(w1["not_covered"]) != "2" {

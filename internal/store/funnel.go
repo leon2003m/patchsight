@@ -243,6 +243,16 @@ func (u *unitAcc) family() string {
 	return ""
 }
 
+// update is the level 1 row of the unit under key k.
+func (u *unitAcc) update(k unitKey) FunnelUpdate {
+	worst := 4
+	for _, r := range u.cves {
+		worst = min(worst, r)
+	}
+	return FunnelUpdate{Host: k.host, Ecosystem: k.eco, Package: k.pkg, Kernel: u.kernel, KernelFamily: u.family(),
+		Installed: pickDeb(u.installed, -1), FixedIn: pickDeb(u.fixd, 1), CVEs: len(u.cves), Worst: severityOf(worst)}
+}
+
 func versionList(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' })
 }
@@ -399,7 +409,7 @@ func (s *Store) funnelSeverities(ctx context.Context, f CombinedFilter, exc []ex
 				hf, n  int
 			}) error {
 				return r.Scan(&x.d, &x.sev, &x.hf, &x.n)
-			}, digestsOfEdges(edges))
+			}, digestsOf(edges))
 		if err != nil {
 			return err
 		}

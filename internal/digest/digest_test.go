@@ -1,0 +1,307 @@
+package digest
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"patchsight/internal/store"
+)
+
+func openStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+// fixtureStore: two scanned hosts and one never scanned. The scanned hosts have a critical finding
+// with a fix, a medium finding on KEV and a low finding.
+func fixtureStore(t *testing.T, now time.Time) *store.Store {
+	t.Helper()
+	st := openStore(t)
+	st.SetClock(func() time.Time { return now })
+	ctx := context.Background()
+	if err := st.ReplaceSnapshot(ctx, []store.HostSnapshot{
+		{Name: "web1", ZabbixID: "1"}, {Name: "web2", ZabbixID: "2"}, {Name: "new1", ZabbixID: "3"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f := func(id, sev, fix string) store.Finding {
+		x := store.Finding{Pkg: "libx", Installed: "1", VulnID: id, Severity: sev, FixedVersion: fix, Status: "affected", Title: "title of " + id + "\nsecond line",
+			AttackVector: store.VecLocal, PrivRequired: store.PrivLow, UserInteraction: store.UINone, Impact: store.ImpactDoS}
+		if sev == "CRITICAL" { // tier now: remote code execution without login
+			x.AttackVector, x.PrivRequired, x.Impact, x.RemoteUnauth = store.VecNetwork, store.PrivNone, store.ImpactCodeExec, true
+		}
+		return x
+	}
+	for _, h := range []string{"web1", "web2"} {
+		if err := st.SaveScan(ctx, h, "h", "db", []store.Finding{
+			f("CVE-2026-0001", "CRITICAL", "2"), f("CVE-2026-0002", "MEDIUM", "2"), f("CVE-2026-0003", "LOW", "2"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.ReplaceKEV(ctx, []store.KEVRow{{CVE: "CVE-2026-0002", DateAdded: "2026-01-01"}}, "2026-01-01"); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func TestBuildAndRender(t *testing.T) {
+	now := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC) // Monday
+	st := fixtureStore(t, now)
+	d, err := Build(context.Background(), st, now, 5, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.ActNow != 2 || len(d.Top) != 2 {
+		t.Fatalf("act now = %d, top = %d, want 2 and 2", d.ActNow, len(d.Top))
+	}
+	if d.NewCritical != 2 {
+		t.Errorf("new critical = %d, want 2 (one critical, one KEV)", d.NewCritical)
+	}
+	if d.FixedKnown {
+		t.Error("history is off: fixed must be unknown")
+	}
+	if d.Unscanned != 1 || d.UnscannedHosts[0].Name != "new1" {
+		t.Errorf("unscanned = %+v", d.UnscannedHosts)
+	}
+	subj, body := d.Render("https://ps.example")
+	if subj != "[PatchSight] Weekly digest 2026-11-30 to 2026-12-06" {
+		t.Errorf("subject = %q", subj)
+	}
+	for _, want := range []string{
+		"2 CVEs ask for action now (down 3 since the last digest), on 2 hosts.",
+		"https://ps.example/cves/CVE-2026-0001", "https://ps.example/cves/CVE-2026-0002", "KEV",
+		"2 new critical or KEV CVEs", "Not known: the patch history is off.",
+		"new1 (never", "https://ps.example/hosts/new1", "https://ps.example/proposals",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "\nsecond line") {
+		t.Error("untrusted title keeps a second line")
+	}
+	if strings.Contains(body, "CVE-2026-0003") {
+		t.Error("a low finding is in the digest")
+	}
+}
+
+func TestTopListIsCapped(t *testing.T) {
+	now := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	st := fixtureStore(t, now)
+	d, err := Build(context.Background(), st, now, -1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Top) != 1 || len(d.NewCriticalItems) != 1 || d.NewCritical != 2 {
+		t.Fatalf("top %d items %d total %d", len(d.Top), len(d.NewCriticalItems), d.NewCritical)
+	}
+	_, body := d.Render("https://ps.example")
+	if !strings.Contains(body, "All of them: https://ps.example/vulns") || strings.Contains(body, "since the last digest") {
+		t.Errorf("body:\n%s", body)
+	}
+}
+
+// fake is a Source with a saved state and counters.
+type fake struct {
+	week     int64
+	act      int
+	builds   int
+	saveErr  error
+	buildErr error
+}
+
+func (f *fake) ListCVEGroupsScoped(context.Context, store.Scope, store.CombinedFilter, int) (store.CVEGroupList, error) {
+	f.builds++
+	if f.buildErr != nil {
+		return store.CVEGroupList{}, f.buildErr
+	}
+	l := store.CVEGroupList{}
+	l.ActNow.CVEs = 7
+	return l, nil
+}
+
+func (f *fake) DigestNewCritical(context.Context, time.Time, int) (int, []store.DigestCVE, error) {
+	return 0, nil, nil
+}
+
+func (f *fake) DigestFixed(context.Context, time.Time, time.Time) (int, bool, error) {
+	return 12, true, nil
+}
+
+func (f *fake) HostStatusScoped(context.Context, store.Scope) ([]store.HostStatus, error) {
+	return nil, nil
+}
+
+func (f *fake) DigestState(context.Context) (int64, int, error) {
+	if f.week == 0 {
+		return 0, -1, nil
+	}
+	return f.week, f.act, nil
+}
+
+func (f *fake) SetDigestState(_ context.Context, w int64, a int) error {
+	if f.saveErr != nil {
+		return f.saveErr
+	}
+	f.week, f.act = w, a
+	return nil
+}
+
+type sink struct {
+	subjects []string
+	bodies   []string
+	err      error
+}
+
+func (s *sink) SendText(_ context.Context, subj, body string) error {
+	if s.err != nil {
+		return s.err
+	}
+	s.subjects = append(s.subjects, subj)
+	s.bodies = append(s.bodies, body)
+	return nil
+}
+
+func newJob(src Source, snd Sender, clock *time.Time) *Job {
+	return &Job{Src: src, Send: snd, PublicURL: "https://ps.example", Weekday: time.Monday, Hour: 8, Top: 5,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return *clock }}
+}
+
+func TestScheduleOncePerWeek(t *testing.T) {
+	clock := time.Date(2026, 12, 7, 7, 59, 0, 0, time.UTC) // Monday before 08:00
+	src, snd := &fake{}, &sink{}
+	j := newJob(src, snd, &clock)
+	if j.Tick(context.Background()) {
+		t.Fatal("sent before the hour")
+	}
+	clock = clock.Add(2 * time.Minute)
+	if !j.Tick(context.Background()) || len(snd.subjects) != 1 {
+		t.Fatal("not sent at the hour")
+	}
+	for _, d := range []time.Duration{time.Minute, 3 * time.Hour, 50 * time.Hour} { // later the same week
+		clock = clock.Add(d)
+		if j.Tick(context.Background()) {
+			t.Fatal("sent twice in one week")
+		}
+	}
+	// a restart: a new job with the same saved state
+	j2 := newJob(src, snd, &clock)
+	if j2.Tick(context.Background()) || len(snd.subjects) != 1 {
+		t.Fatal("a restart sent the week again")
+	}
+	// next week
+	clock = time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	if !j2.Tick(context.Background()) || len(snd.subjects) != 2 {
+		t.Fatal("next week was not sent")
+	}
+	if !strings.Contains(snd.bodies[1], "(no change since the last digest)") {
+		t.Errorf("no change line:\n%s", snd.bodies[1])
+	}
+	if snd.subjects[1] != "[PatchSight] Weekly digest 2026-12-07 to 2026-12-13" {
+		t.Errorf("subject %q", snd.subjects[1])
+	}
+}
+
+func TestScheduleNoCatchUpFlood(t *testing.T) {
+	clock := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	src, snd := &fake{week: Week(clock.AddDate(0, 0, -35)), act: 3}, &sink{}
+	j := newJob(src, snd, &clock)
+	for i := 0; i < 5; i++ { // five weeks of downtime, many ticks
+		j.Tick(context.Background())
+	}
+	if len(snd.subjects) != 1 {
+		t.Fatalf("sent %d digests after downtime, want 1", len(snd.subjects))
+	}
+}
+
+func TestScheduleWeekdayAndHour(t *testing.T) {
+	clock := time.Date(2026, 12, 9, 23, 0, 0, 0, time.UTC) // Wednesday
+	snd := &sink{}
+	j := newJob(&fake{}, snd, &clock)
+	j.Weekday, j.Hour = time.Thursday, 6
+	if j.Tick(context.Background()) {
+		t.Fatal("sent before the weekday")
+	}
+	clock = time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	if !j.Tick(context.Background()) {
+		t.Fatal("not sent on Thursday 06:00")
+	}
+	// Sunday is the last day of the UTC week (Monday to Sunday).
+	clock = time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC) // Monday of next week
+	j.Weekday, j.Hour = time.Sunday, 8
+	if j.Tick(context.Background()) {
+		t.Fatal("Sunday target fired on Monday")
+	}
+	clock = time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	if !j.Tick(context.Background()) {
+		t.Fatal("Sunday target did not fire on Sunday")
+	}
+}
+
+func TestFailedSendRetriesThenStops(t *testing.T) {
+	clock := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	src, snd := &fake{}, &sink{err: errors.New("smtp down")}
+	j := newJob(src, snd, &clock)
+	for i := 0; i < 20; i++ {
+		j.Tick(context.Background())
+	}
+	if src.builds != maxTries {
+		t.Errorf("tried %d times, want %d", src.builds, maxTries)
+	}
+	if src.week != 0 {
+		t.Error("state saved after a failed send")
+	}
+	snd.err = nil
+	clock = clock.AddDate(0, 0, 7)
+	if !j.Tick(context.Background()) {
+		t.Error("next week did not send")
+	}
+}
+
+func TestStateSaveFailureDoesNotResend(t *testing.T) {
+	clock := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	src, snd := &fake{saveErr: errors.New("db")}, &sink{}
+	j := newJob(src, snd, &clock)
+	for i := 0; i < 5; i++ {
+		j.Tick(context.Background())
+	}
+	if len(snd.subjects) != 1 {
+		t.Fatalf("sent %d times", len(snd.subjects))
+	}
+}
+
+func TestStoreStateSurvivesReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if w, a, err := st.DigestState(ctx); err != nil || w != 0 || a != -1 {
+		t.Fatalf("empty state %d %d %v", w, a, err)
+	}
+	if err := st.SetDigestState(ctx, 2900, 14); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	st, err = store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if w, a, err := st.DigestState(ctx); err != nil || w != 2900 || a != 14 {
+		t.Fatalf("state after reopen %d %d %v", w, a, err)
+	}
+}

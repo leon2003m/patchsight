@@ -105,7 +105,7 @@ func (s *Store) pkgChunkCounts(ctx context.Context, f CombinedFilter, names []st
 			q = `SELECT i.pkg,i.digest,COUNT(*) FROM json_each(?11) j CROSS JOIN image_findings i ON i.pkg=j.value GROUP BY 1,2`
 		}
 		rs, err := queryAll(ctx, s.q(), q,
-			func(r *sql.Rows, x *prow) error { return r.Scan(&x.pkg, &x.digest, &x.n) }, searchArgs(append(slices.Clone(a9), f.CVE, string(nj)), f.Query)...)
+			func(r *sql.Rows, x *prow) error { return r.Scan(&x.pkg, &x.digest, &x.n) }, imageJSONArgs(a9, f, string(nj))...)
 		if err != nil {
 			return nil, err
 		}
@@ -279,15 +279,7 @@ func (s *Store) smallPkgRows(ctx context.Context, f CombinedFilter, names []stri
 		_, a9 := f.where(false)
 		rows, err := queryAll(ctx, s.q(), `SELECT c.host,c.name,i.rowid,i.pkg,i.vuln_id,i.installed,i.tier_rank,i.sevrank,i.remote_unauth,i.impact_rank FROM json_each(?11) j CROSS JOIN image_findings i ON i.pkg=j.value
 CROSS JOIN image_scans s ON s.digest=i.digest AND s.ok=1 CROSS JOIN containers c ON c.image_digest=i.digest AND c.scan_ref<>''
-WHERE (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND `+hostScopeSQL("c.host", "?9")+cs.rowSQL(), func(r *sql.Rows, p *pageRow) error {
-			var rem int
-			p.src = 1
-			if err := r.Scan(&p.host, &p.cont, &p.ifid, &p.pkg, &p.vuln, &p.installed, &p.tier, &p.sev, &rem, &p.imp); err != nil {
-				return err
-			}
-			p.remote = rem == 1
-			return nil
-		}, cs.rowArgs(append(slices.Clone(a9), f.CVE, string(nj)))...)
+WHERE (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND `+hostScopeSQL("c.host", "?9")+cs.rowSQL(), scanContRow, cs.rowArgs(append(slices.Clone(a9), f.CVE, string(nj)))...)
 		if err != nil {
 			return nil, err
 		}

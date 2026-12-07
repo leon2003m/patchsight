@@ -30,6 +30,18 @@ func withoutPrefilter(cond, alias, query string) string {
 	return cond
 }
 
+// withoutPrefilterAny is withoutPrefilter for a whole query text, also when the prefilter is written with
+// the index switch off (+alias.vuln_id). The part queries of the kept reads read the rows of a few hosts: the
+// exact LIKE conditions decide there, and the dictionary list of every matching CVE need not be built.
+func withoutPrefilterAny(q, alias, query string) string {
+	c := searchCandidates(alias, query)
+	if c == "" {
+		return q
+	}
+	q = strings.Replace(q, c, "", 1)
+	return strings.Replace(q, strings.Replace(c, " AND "+alias+".vuln_id", " AND +"+alias+".vuln_id", 1), "", 1)
+}
+
 func searchPhrase(query string) string {
 	r := []rune(query)
 	if len(r) > maxQueryRunes {

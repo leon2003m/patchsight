@@ -37,6 +37,12 @@ type ScopedSource interface {
 	HostStatusScoped(ctx context.Context, sc store.Scope) ([]store.HostStatus, error)
 }
 
+// FleetSource is a Source that can count the act-now CVEs and images of a scope;
+// *store.Store implements it. Without it the act-now fleet numbers are null.
+type FleetSource interface {
+	ActNowFleetScoped(ctx context.Context, sc store.Scope) (store.ActNowFleet, error)
+}
+
 // tenantPrefix is the path prefix of the per-tenant endpoint; the rest of the
 // path is exactly one tenant id.
 const tenantPrefix = "/api/v1/status/tenant/"
@@ -69,6 +75,9 @@ type Health struct {
 	// Check returns the result of the last consistency check of a family (store.Check*;
 	// global endpoint only); nil = reported as ok.
 	Check func(family string) store.HistoryCheckResult
+	// Crypto returns the crypto inventory counts of a scope and the last run (docs/CRYPTO-EXPOSURE.md);
+	// nil = the crypto inventory is off, and the response has no "crypto" object.
+	Crypto func(ctx context.Context, sc store.Scope) (store.CryptoFleet, store.CryptoRunInfo, error)
 }
 
 type response struct {
@@ -76,8 +85,55 @@ type response struct {
 	GeneratedAt string        `json:"generated_at"`
 	Health      healthObject  `json:"health"`
 	Hosts       []host        `json:"hosts"`
+	Fleet       fleetObject   `json:"fleet"`
 	Assets      *assetsObject `json:"assets,omitempty"`
 	Feeds       *feedsObject  `json:"feeds,omitempty"`
+	Crypto      *cryptoObject `json:"crypto,omitempty"`
+}
+
+// fleetObject holds the numbers an operator acts on, counted once for the whole scope. null is
+// unknown, never 0: a number that cannot be known (no host scanned, no usable package data) is
+// null, and UnscannedHosts / UpdatesUnknownHosts / ImagesUnscanned say how much is not covered.
+// The known numbers are lower bounds while those are above 0.
+type fleetObject struct {
+	ActNowCVEs          *int `json:"act_now_cves"`          // distinct CVEs with an act-now finding; null until a host scan succeeded
+	ImagesActNow        *int `json:"images_act_now"`        // distinct scanned container images with an act-now finding; null as above
+	ImagesUnscanned     int  `json:"images_unscanned"`      // containers whose image has no successful scan (not counted above)
+	UnscannedHosts      int  `json:"unscanned_hosts"`       // hosts without a successful newest scan (not counted above)
+	HostsUpdatesPending *int `json:"hosts_updates_pending"` // hosts with at least one package update; null when no host has usable package data
+	PackagesToUpdate    *int `json:"packages_to_update"`    // packages with a pending update, all hosts; null as above
+	UpdatesUnknownHosts int  `json:"updates_unknown_hosts"` // hosts whose package data is missing, stale or cut off (not counted above)
+}
+
+// convertFleet builds the fleet object from the host list and the act-now counts (nil = not available).
+func convertFleet(hs []store.HostStatus, af *store.ActNowFleet) fleetObject {
+	var fo fleetObject
+	var known, hosts, pkgs int
+	scanned := false
+	for _, h := range hs {
+		fo.ImagesUnscanned += h.ContainersNotScanned
+		if h.ScanState == store.ScanOK && h.Findings != nil {
+			scanned = true
+		} else {
+			fo.UnscannedHosts++
+		}
+		if h.Upgradable == nil {
+			fo.UpdatesUnknownHosts++
+			continue
+		}
+		known++
+		pkgs += *h.Upgradable
+		if *h.Upgradable > 0 {
+			hosts++
+		}
+	}
+	if known > 0 {
+		fo.HostsUpdatesPending, fo.PackagesToUpdate = &hosts, &pkgs
+	}
+	if af != nil && scanned {
+		fo.ActNowCVEs, fo.ImagesActNow = &af.CVEs, &af.Images
+	}
+	return fo
 }
 
 // assetsObject counts the external assets that need attention: numbers only,
@@ -208,15 +264,13 @@ type findings struct {
 	Medium   int `json:"medium"`
 	Low      int `json:"low"`
 	Unknown  int `json:"unknown"`
+	// ActNow is set on the host's "findings" object only: the part of the findings that has a
+	// fix available and is on CISA KEV, has a high EPSS score or is critical, minus the ones a
+	// valid assessment silences. It is the number to alert on. Omitted from "parked".
+	ActNow *int `json:"act_now,omitempty"`
 }
 
-// Handler serves GET /api/v1/status from src. now is injectable for tests
-// (nil = time.Now). It has no per-tenant endpoint (see HandlerTenants).
-func Handler(src Source, health Health, now func() time.Time) http.Handler {
-	return HandlerTenants(src, health, now, nil)
-}
-
-// HandlerTenants is Handler plus GET /api/v1/status/tenant/{id} for each id in
+// HandlerTenants serves GET /api/v1/status from src (now is injectable for tests, nil = time.Now) plus GET /api/v1/status/tenant/{id} for each id in
 // tenants (the configured tenant ids, or "default" without [[tenant]] blocks).
 // The tenant endpoint needs src to be a ScopedSource, else it answers 404.
 // Same JSON shape as /api/v1/status, but only the tenant's hosts and a health
@@ -277,6 +331,21 @@ func HandlerTenants(src Source, health Health, now func() time.Time, tenants []s
 		for _, h := range hs {
 			hosts = append(hosts, convert(h))
 		}
+		var af *store.ActNowFleet
+		if fs, ok := src.(FleetSource); ok {
+			sc := store.AllScope
+			if tenant != "" {
+				sc = store.TenantScope(tenant)
+			}
+			c, err := fs.ActNowFleetScoped(r.Context(), sc)
+			if err != nil {
+				slog.Error("status api fleet", "err", err)
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			af = &c
+		}
+		fleet := convertFleet(hs, af)
 		var ao *assetsObject
 		var fo *feedsObject
 		if health.Assets != nil {
@@ -293,18 +362,32 @@ func HandlerTenants(src Source, health Health, now func() time.Time, tenants []s
 			ao = &assetsObject{Affected: c.Affected, Assess: c.Assess, ReviewDue: c.ReviewDue, VersionUnknown: c.VersionUnknown}
 			fo = &feedsObject{Stale: c.FeedsStale}
 		}
+		var co *cryptoObject
+		if health.Crypto != nil {
+			sc := store.AllScope
+			if tenant != "" {
+				sc = store.TenantScope(tenant)
+			}
+			f, run, err := health.Crypto(r.Context(), sc)
+			if err != nil {
+				slog.Error("status api crypto", "err", err)
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			co = convertCrypto(f, run, t)
+		}
 		var resp any
 		if tenant == "" {
 			ho := checkHealth(health.Check)
-			resp = response{Version: Version, GeneratedAt: t.Format(time.RFC3339), Hosts: hosts,
+			resp = response{Version: Version, GeneratedAt: t.Format(time.RFC3339), Hosts: hosts, Fleet: fleet,
 				Health: healthObject{HistoryOK: ho.HistoryOK, HistoryViolations: ho.HistoryViolations, HistoryFailingSince: ho.HistoryFailingSince,
 					AggregatesOK: ho.AggregatesOK, AggregatesViolations: ho.AggregatesViolations, AggregatesFailingSince: ho.AggregatesFailingSince,
 					RollupsOK: ho.RollupsOK, RollupsViolations: ho.RollupsViolations, RollupsFailingSince: ho.RollupsFailingSince,
 					TrivyDB: convertDB(health.DB), Inventory: convertRefresh(rs, t, health.MaxAge, health.Started), HostCount: len(hs),
-					PlaybookCheck: convertPlaybook(health.Playbook), AuditOK: health.AuditOK == nil || health.AuditOK()}, Assets: ao, Feeds: fo}
+					PlaybookCheck: convertPlaybook(health.Playbook), AuditOK: health.AuditOK == nil || health.AuditOK()}, Assets: ao, Feeds: fo, Crypto: co}
 		} else {
-			resp = tenantResponse{Version: Version, GeneratedAt: t.Format(time.RFC3339), Hosts: hosts,
-				Health: tenantHealthObject{TrivyDB: convertDB(health.DB), Inventory: tenantInventory(convertRefresh(rs, t, health.MaxAge, health.Started)), HostCount: len(hs)}, Assets: ao, Feeds: fo}
+			resp = tenantResponse{Version: Version, GeneratedAt: t.Format(time.RFC3339), Hosts: hosts, Fleet: fleet,
+				Health: tenantHealthObject{TrivyDB: convertDB(health.DB), Inventory: tenantInventory(convertRefresh(rs, t, health.MaxAge, health.Started)), HostCount: len(hs)}, Assets: ao, Feeds: fo, Crypto: co}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -321,8 +404,10 @@ type tenantResponse struct {
 	GeneratedAt string             `json:"generated_at"`
 	Health      tenantHealthObject `json:"health"`
 	Hosts       []host             `json:"hosts"`
+	Fleet       fleetObject        `json:"fleet"`
 	Assets      *assetsObject      `json:"assets,omitempty"`
 	Feeds       *feedsObject       `json:"feeds,omitempty"`
+	Crypto      *cryptoObject      `json:"crypto,omitempty"`
 }
 
 // tenantHealthObject is the health of the per-tenant endpoint. Per field:
@@ -426,10 +511,10 @@ func convert(h store.HostStatus) host {
 		out.LastScanOK = &s
 	}
 	if f := h.Findings; f != nil {
-		out.Findings = &findings{f.Critical, f.High, f.Medium, f.Low, f.Unknown}
+		out.Findings = &findings{f.Critical, f.High, f.Medium, f.Low, f.Unknown, h.ActNow}
 		out.Parked = &findings{}
 		if p := h.Parked; p != nil {
-			out.Parked = &findings{p.Critical, p.High, p.Medium, p.Low, p.Unknown}
+			out.Parked = &findings{p.Critical, p.High, p.Medium, p.Low, p.Unknown, nil}
 		}
 	}
 	if h.CoverageState == store.StateOK {

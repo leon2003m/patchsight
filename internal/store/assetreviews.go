@@ -306,30 +306,17 @@ func (s *Store) AssetEventsAfter(ctx context.Context, after int64, limit int) ([
 // for the first time starts at the current maximum, so existing history is not
 // announced (like NotifyCursor).
 func (s *Store) AssetCursor(ctx context.Context, target string) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	var id int64
-	err = tx.QueryRowContext(ctx, `SELECT event_id FROM asset_cursor WHERE target=?`, target).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id),0) FROM asset_events`).Scan(&id); err != nil {
-			return 0, err
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO asset_cursor(target,event_id,updated_at) VALUES (?,?,?)`, target, id, s.ts())
-	}
-	if err != nil {
-		return 0, err
-	}
-	return id, tx.Commit()
+	return s.eventCursor(ctx, assetCursorSQL, target)
 }
 
 // AdvanceAssetCursor moves the cursor of target forward; never backwards.
 func (s *Store) AdvanceAssetCursor(ctx context.Context, target string, eventID int64) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO asset_cursor(target,event_id,updated_at) VALUES (?1,?2,?3)
-		 ON CONFLICT(target) DO UPDATE SET event_id=excluded.event_id, updated_at=excluded.updated_at
-		 WHERE excluded.event_id > asset_cursor.event_id`, target, eventID, s.ts())
-	return err
+	return s.advanceCursor(ctx, assetCursorSQL, target, eventID)
+}
+
+var assetCursorSQL = cursorSQL{
+	get:     `SELECT event_id FROM asset_cursor WHERE target=?`,
+	max:     `SELECT COALESCE(MAX(id),0) FROM asset_events`,
+	insert:  `INSERT INTO asset_cursor(target,event_id,updated_at) VALUES (?,?,?)`,
+	advance: `INSERT INTO asset_cursor(target,event_id,updated_at) VALUES (?1,?2,?3) ON CONFLICT(target) DO UPDATE SET event_id=excluded.event_id, updated_at=excluded.updated_at WHERE excluded.event_id > asset_cursor.event_id`,
 }

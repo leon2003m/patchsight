@@ -60,14 +60,7 @@ func (l *Loop) deliverAssets(ctx context.Context, t Target) bool {
 		return false
 	}
 	advance := func(last int64) bool {
-		if last == cur {
-			return true
-		}
-		if err := src.AdvanceAssetCursor(ctx, t.Name, last); err != nil {
-			l.fail(ctx, b, t.Name, "store asset cursor", err)
-			return false
-		}
-		return true
+		return l.advanceWith(ctx, b, t.Name, "store asset cursor", src.AdvanceAssetCursor, cur, last)
 	}
 	last, skipped := cur, 0
 	for _, ev := range evs {

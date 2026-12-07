@@ -71,7 +71,7 @@ const (
 )
 
 func histWeekHostsSpec() listSpec {
-	return listSpec{Path: "/history/changes", DefSort: "pkgs", DefDesc: true, DefPer: 50, Cols: []listCol{
+	return listSpec{Path: "/history/changes", DefSort: "pkgs", DefDesc: true, DefPer: 25, Cols: []listCol{
 		{Key: "host", Label: "Host"},
 		{Key: "pkgs", Label: "Packages changed", Num: true, DescFirst: true},
 		{Key: "fixed", Label: "CVEs fixed", Num: true, DescFirst: true},
@@ -82,7 +82,7 @@ func histWeekHostsSpec() listSpec {
 }
 
 func histWeekPkgsSpec() listSpec {
-	return listSpec{Path: "/history/changes", DefSort: store.HistSortHosts, DefDesc: true, DefPer: 50, Cols: []listCol{
+	return listSpec{Path: "/history/changes", DefSort: store.HistSortHosts, DefDesc: true, DefPer: 25, Cols: []listCol{
 		{Key: store.HistSortPkg, Label: "Package"},
 		{Key: store.HistSortHosts, Label: "Hosts", Num: true, DescFirst: true},
 		{Key: store.HistSortChanges, Label: "Changes", Num: true, DescFirst: true},
@@ -177,9 +177,7 @@ func (s *Server) handleHistoryChanges(w http.ResponseWriter, r *http.Request, se
 		p.TotGaps += h.Gaps
 	}
 	p.NHosts, p.NScope = len(rows), wk.HostsInScope
-	byInt := func(f func(r histWeekHostRow) int) func(a, b histWeekHostRow) int {
-		return func(a, b histWeekHostRow) int { return cmp.Compare(f(a), f(b)) }
-	}
+	byInt := histBy[histWeekHostRow, int]
 	histSort(rows, hp, map[string]func(a, b histWeekHostRow) int{
 		"host":   func(a, b histWeekHostRow) int { return strings.Compare(a.Host, b.Host) },
 		"pkgs":   byInt(func(r histWeekHostRow) int { return r.Pkgs }),
@@ -205,7 +203,7 @@ var histTrendRanges = []struct {
 	Days       int
 }{{"30d", "30 days", 30}, {"90d", "90 days", 90}, {"180d", "180 days", 180}, {"365d", "1 year", 365}, {"all", "All", 0}}
 
-var histTrendSpec = listSpec{Path: "/history/trends", DefSort: "week", DefDesc: true, DefPer: 50, Cols: []listCol{
+var histTrendSpec = listSpec{Path: "/history/trends", DefSort: "week", DefDesc: true, DefPer: 25, Cols: []listCol{
 	{Key: "week", Label: "Week from (UTC)", DescFirst: true},
 	{Key: "snapshot", Label: "Snapshot day", DescFirst: true},
 	{Key: "now", Label: store.TierLabel(store.TierNow), Num: true, DescFirst: true},
@@ -308,9 +306,7 @@ func (s *Server) handleHistoryTrends(w http.ResponseWriter, r *http.Request, ses
 	}
 	p.Weeks = len(rows)
 	lp := parseList(q, histTrendSpec)
-	byInt := func(f func(r histTrendRow) int) func(a, b histTrendRow) int {
-		return func(a, b histTrendRow) int { return cmp.Compare(f(a), f(b)) }
-	}
+	byInt := histBy[histTrendRow, int]
 	histSort(rows, lp, map[string]func(a, b histTrendRow) int{
 		"week":     func(a, b histTrendRow) int { return cmp.Compare(a.WeekKey, b.WeekKey) },
 		"snapshot": func(a, b histTrendRow) int { return cmp.Compare(a.SnapKey, b.SnapKey) },
@@ -374,7 +370,7 @@ func newFleetChart() fleetChart {
 // newPanelChart is the canvas of one small multiple: the panel header carries the
 // name and the current value, so the plot needs no caption.
 func newPanelChart() fleetChart {
-	return fleetChart{W: 260, H: 150, PlotL: 32, PlotR: 260 - 12, PlotT: 12, PlotB: 150 - 28}
+	return fleetChart{W: 480, H: 300, PlotL: 40, PlotR: 480 - 14, PlotT: 14, PlotB: 300 - 36}
 }
 
 // newWeekChart is the canvas of the per-week line charts: room on the right for the

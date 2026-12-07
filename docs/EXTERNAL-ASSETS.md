@@ -155,6 +155,35 @@ Asset-level flags are shown next to the CVE states:
 
 **SaaS assets** only get KEV and CSAF entries (no NVD request). Every finding of a SaaS asset is `assess`, whatever its severity, because the vendor, not us, applies the fix. A SaaS finding stays `assess` until the vendor's advisory no longer lists the asset, or until a review (`not_affected` or `mitigated`) states that the vendor has confirmed the fix. Nothing automatic ever sets those verdicts, for SaaS and version-less assets alike.
 
+## Hardware assets
+
+NVD stores a hardware product as a configuration with the operator AND. One node holds the vulnerable firmware, for example `cpe:2.3:o:acme:gw_firmware` with version ranges. A second node holds the hardware, for example `cpe:2.3:h:acme:gw-200`, with `vulnerable` set to false. NVD calls this "running on".
+
+An asset with a `cpe` of part `h` matches as follows:
+
+- PatchSight sends the `h` CPE as `virtualMatchString`. NVD returns the CVEs that name this CPE in any node, also in a node with `vulnerable` false. (The NVD parameter `isVulnerable` would remove them. PatchSight does not set it.) The recorded test fixture is `internal/assetfeed/testdata/nvd_hardware.json`.
+- For each configuration that holds the hardware in a "running on" node, the vulnerable entries of the same configuration give the version ranges. The finding names the firmware entry (for example `o:acme:gw_firmware`) in its reason.
+- The asset `version` is the firmware version. The matcher compares it with these ranges, as for any other asset.
+- If the firmware version is unknown, the state follows the normal rules for a missing version (assess for KEV or CRITICAL, else info), and the reason says that the match is not verified.
+- If a vulnerable entry of the configuration cannot be read, the result is assess, never "not affected".
+- A CVE whose configurations hold the hardware only in nodes without a vulnerable entry gives no finding.
+- A CVE that lists the `h` CPE itself as vulnerable keeps the old rule: its own version ranges apply.
+
+An asset with a `cpe` of part `o` or `a` keeps matching every configuration, also those that need other hardware. This can give a false alarm. It is accepted, because a missed vulnerability is worse. To narrow this, set the optional `hardware_cpe` (part `h`) to the model of the device. A configuration that names hardware models and does not name this model then does not count for this asset (only that configuration). A configuration with a wildcard hardware entry, or without hardware, always counts.
+
+<!-- example:hardware-cpe -->
+```toml
+[[asset]]
+id           = "gw-office"
+name         = "Office gateway"
+tenant       = "acme"
+kind         = "manual"
+cpe          = "cpe:2.3:o:acme:gw_firmware:*:*:*:*:*:*:*:*"
+hardware_cpe = "cpe:2.3:h:acme:gw-200:-:*:*:*:*:*:*:*"
+version      = "3.2.0"
+owner        = "it"
+```
+
 ## Data model
 
 A new migration, with the next free number:
@@ -199,7 +228,7 @@ As built, `asset_reviews` also has an `id` (the order of rows, and the "latest w
   - The AI summary uses the existing summarizer. At most 3 requests per tick; a failure, a disabled summarizer or an exhausted budget sends the message without a summary. A message is never held back for it.
 - **Status API.** New counters `assets.affected`, `assets.assess`, `assets.review_due`, `assets.version_unknown` and `feeds.stale` in `/api/v1/status`, and filtered in `/api/v1/status/tenant/{id}`. A stale feed counts as a problem in the Zabbix template.
   - As built, the `assets` and `feeds` objects exist only when `assets_file` is set (see `docs/DATA-CONTRACT.md`). `affected` and `assess` count CVEs (a CVE with several source rows counts once, at its worst state) that no valid review silences. `feeds.stale` counts the distinct stale or never-fetched feeds of the counted assets. The tenant endpoint counts through the tenant scope in SQL.
-  - `lab/zabbix/patchsight-status-template.yaml` (and the legacy `patchwarden-status-template.yaml`) have one dependent item per counter (a missing object gives no value, not an unsupported item) and five triggers: affected (HIGH), assess (AVERAGE), review due (WARNING), version unknown (WARNING) and feed stale (HIGH).
+  - `lab/zabbix/patchsight-status-template.yaml` have one dependent item per counter (a missing object gives no value, not an unsupported item) and five triggers: affected (HIGH), assess (AVERAGE), review due (WARNING), version unknown (WARNING) and feed stale (HIGH).
 
 ## Build order
 

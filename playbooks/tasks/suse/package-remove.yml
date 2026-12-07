@@ -1,0 +1,6 @@
+---
+- name: Remove the packages with zypper
+  community.general.zypper:
+    name: "{{ pw_present }}"
+    state: absent
+    clean_deps: false

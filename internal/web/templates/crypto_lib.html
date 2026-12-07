@@ -1,0 +1,14 @@
+{{define "content"}}{{with .CryptoLib}}{{template "cryptonav" "libraries"}}
+<p><a href="{{.BackURL}}">&lsaquo; All versions of {{.Lib.Name}}</a></p>
+{{if .Page.NoDpkgHosts}}{{if eq .Lib.Kind "os"}}<div class="note warn"><strong>{{.Page.NoDpkgHosts}} host{{if eq .Page.NoDpkgHosts 1}} has{{else}}s have{{end}} no current package list, so they are not listed.</strong> The library may still be installed there.</div>{{end}}{{end}}
+{{if .Page.NoLangHosts}}{{if ne .Lib.Kind "os"}}<div class="note warn"><strong>{{.Page.NoLangHosts}} host{{if eq .Page.NoLangHosts 1}} has{{else}}s have{{end}} no known language-package list, so they are not listed.</strong></div>{{end}}{{end}}
+<div class="card"><div class="ch"><h2>{{.Lib.Name}} <small>{{.Lib.Version}}</small></h2><span class="cnt">{{.Page.HostN}} {{if eq .Page.HostN 1}}host{{else}}hosts{{end}}, {{.Page.ImageN}} {{if eq .Page.ImageN 1}}image{{else}}images{{end}}</span></div>
+<div class="cb"><p><small>Family {{.Page.Family}}, {{if eq .Lib.Kind "os"}}operating-system package{{else}}{{.Lib.Kind}} package{{end}}. A host lists a package it has installed. An image lists a package with a known vulnerability finding; the Hosts column then shows the hosts that run a container of the image.</small></p></div>
+{{if .Page.Rows}}<div class="pagebar">{{template "pagesize" .List}}{{template "pager" .List}}</div>
+<div class="tw"><table data-serversort class="dense"><tr>{{template "sorthead" .List}}</tr>
+{{range .Page.Rows}}<tr><td data-label="Type">{{if eq .Type "host"}}Host{{else if eq .Type "image"}}Image{{else}}{{.Type}}{{end}}</td><td class="lead wr" data-label="Name">{{if eq .Type "host"}}<a href="/hosts/{{.Name}}">{{.Name}}</a>{{else}}<a href="/images/{{.Digest}}">{{wbr (shortdigest .Name)}}</a><br><small class="mut">{{shortdigest .Digest}}</small>{{end}}</td><td class="num" data-label="Hosts">{{.Hosts}}</td></tr>
+{{end}}</table></div>
+<div class="pagebar end">{{template "pagesize" .List}}{{template "pager" .List}}</div>
+{{else}}<p class="cb">No host or image in your scope runs this version.</p>{{end}}
+</div>
+{{end}}{{end}}

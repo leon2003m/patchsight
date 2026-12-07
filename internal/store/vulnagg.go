@@ -169,33 +169,7 @@ func fastStats(b []byte, pred cellPred) (cellStats, error) {
 		lists = append(lists, start[:len(start)-len(r)])
 		counts = append(counts, nh)
 		cc := int64(c) // #nosec G115 -- bounded counts
-		st.n += cc
-		if int(k.tier) < len(st.t) { // tier watch is in n only
-			st.t[k.tier] += cc
-		}
-		if int(k.sev) < len(st.s) {
-			st.s[k.sev] += cc
-		}
-		if int(k.kind) < len(st.f) {
-			st.f[k.kind] += cc
-		}
-		if k.tier == 0 {
-			if int(k.sev) < len(st.sn) {
-				st.sn[k.sev] += cc
-			}
-			if int(k.kind) < len(st.fn) {
-				st.fn[k.kind] += cc
-			}
-		}
-		if k.rem != 0 {
-			st.rem += cc
-		}
-		if first || int64(k.tier) < st.wt {
-			st.wt = int64(k.tier)
-		}
-		if first || int64(k.sev) < st.ws {
-			st.ws = int64(k.sev)
-		}
+		st.addCell(k, cc, first)
 		first = false
 	}
 	switch len(lists) {

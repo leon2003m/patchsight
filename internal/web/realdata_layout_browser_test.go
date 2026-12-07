@@ -6,12 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"patchsight/internal/inventory"
 	"patchsight/internal/store"
@@ -35,19 +32,9 @@ type layout struct {
 	Doc     bool
 }
 
-func layoutOf(t *testing.T, browser, base, path string) layout {
-	return layoutAt(t, browser, base, path, 1440)
-}
-
 func layoutAt(t *testing.T, browser, base, path string, width int) layout {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, browser, "--headless", "--no-sandbox", "--disable-gpu", "--user-data-dir="+filepath.Join(t.TempDir(), "profile"),
-		fmt.Sprintf("--window-size=%d,900", width), "--virtual-time-budget=4000", "--dump-dom", base+path).Output()
-	if err != nil {
-		t.Fatalf("%s: browser: %v", path, err)
-	}
+	out := dumpDOM(t, browser, base+path, fmt.Sprintf("--window-size=%d,900", width), "--virtual-time-budget=4000")
 	m := regexp.MustCompile(`(?s)<pre id="LAYOUT">(.*?)</pre>`).FindSubmatch(out)
 	if m == nil {
 		t.Fatalf("%s: no probe output", path)
@@ -77,6 +64,9 @@ func TestLayoutOfRealFleetShapes(t *testing.T) {
 			OS:       inventory.OS{ID: "debian", Version: "12", Pretty: "Debian GNU/Linux 12 (bookworm)"},
 			Stale:    []string{"patchsight.apt.upgradable", "patchsight.docker.containers", "patchsight.lang"},
 			Packages: []inventory.Package{{Name: "libx", Version: "1.0", Arch: "amd64", SourceName: "libx", SourceVersion: "1.0"}, {Name: "liby", Version: "1.0", Arch: "amd64", SourceName: "liby", SourceVersion: "1.0"}}}
+		if i < 3 {
+			s.Origin = &inventory.Origins{Known: true, Packages: []inventory.OutOfDistro{{Name: "a-very-long-third-party-package-name-for-the-layout-check", Version: "2:8.0.0-1+vendor1~bpo12+1.long-build-suffix-0123456789", Origin: "A-Long-Vendor-Origin-Name"}}}
+		}
 		if i == 0 {
 			s.ContainersKnown = true
 			s.Containers = []inventory.Container{{Name: "examplestackdockerized-service-example-1", ImageRef: long, ImageDigest: d, State: "running", ScanRef: long + "@" + d}}
@@ -129,7 +119,7 @@ func TestLayoutOfRealFleetShapes(t *testing.T) {
 		t.Fatal(err)
 	}
 	ps, _ := e.st.ListProposals(ctx, 5)
-	paths := []string{"/hosts", "/vulns", "/vulns?view=findings", "/packages", "/containers", "/proposals", "/vulns/assess?cve=CVE-2026-0005", "/cves/CVE-2026-0005", "/cves/CVE-2026-0004", "/approvals"}
+	paths := []string{"/", "/hosts", "/vulns", "/vulns?view=findings", "/packages", "/package?kind=dpkg&name=libx", "/containers", "/containers?view=containers", "/images/" + d, "/sources", "/sources/A-Long-Vendor-Origin-Name", "/sources/A-Long-Vendor-Origin-Name?tab=packages", "/proposals", "/vulns/assess?cve=CVE-2026-0005", "/cves/CVE-2026-0005", "/cves/CVE-2026-0004", "/approvals"}
 	for _, h := range snaps[:2] {
 		for _, sub := range []string{"", "/vulns", "/software", "/containers", "/facts", "/history"} {
 			paths = append(paths, "/hosts/"+h.Name+sub)

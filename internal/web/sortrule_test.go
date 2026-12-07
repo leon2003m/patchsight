@@ -2,7 +2,7 @@ package web
 
 import (
 	"net/url"
-	"patchsight/internal/perffix"
+	"patchsight/internal/testsupport/perffix"
 	"regexp"
 	"strings"
 	"testing"

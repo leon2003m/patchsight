@@ -57,7 +57,7 @@ func (p listParams) Offset() int { return (p.Page - 1) * p.Per }
 func parseList(q url.Values, spec listSpec) listParams {
 	p := listParams{spec: spec, Sort: spec.DefSort, Desc: spec.DefDesc, Per: spec.DefPer}
 	if p.Per == 0 {
-		p.Per = 100
+		p.Per = 25
 	}
 	if i := slices.IndexFunc(spec.Cols, func(c listCol) bool { return c.Key != "" && c.Key == q.Get("sort") }); i >= 0 {
 		c := spec.Cols[i]
@@ -112,6 +112,7 @@ type listField struct{ Name, Value string }
 type ListView struct {
 	Path        string
 	Heads       []listHead
+	HasBarOnly  bool // some sort keys are no column: the page may show them with the "sortmore" template
 	Total       int
 	Page, Pages int
 	// First and Last are the numbers of the first and the last row of the page
@@ -163,6 +164,9 @@ func (p listParams) view(filters url.Values, total int) *ListView {
 		sortKey = p.Sort
 	}
 	v.firstURL = link(sortKey, p.Desc, 1)
+	for _, c := range p.spec.Cols {
+		v.HasBarOnly = v.HasBarOnly || c.BarOnly
+	}
 	for _, c := range p.spec.Cols {
 		h := listHead{Label: c.Label, Num: c.Num, NoSort: c.NoSort, BarOnly: c.BarOnly}
 		if c.Key == "" {

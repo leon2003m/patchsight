@@ -33,7 +33,7 @@ func runChatbot(args []string, stderr io.Writer) int {
 		return 2
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
-	cfg, err := loadConfig(*configPath, log)
+	cfg, err := loadConfig(*configPath)
 	if err != nil {
 		log.Error("fatal", "err", err)
 		return 1

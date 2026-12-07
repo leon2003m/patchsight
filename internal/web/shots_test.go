@@ -4,17 +4,20 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"html"
 	"io/fs"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"patchsight/internal/perffix"
 	"patchsight/internal/store"
+	"patchsight/internal/testsupport/perffix"
 )
 
 // TestUIShots renders the main pages with fixture data into PW_SHOTS=<dir>:
@@ -37,7 +40,10 @@ func writeSnapshots(t *testing.T, dir string, hosts int) []string {
 	cfg.MinFind, cfg.MaxFind = 20, 60
 	st, fl := perfStore(t, cfg)
 	seedShotHistory(t, perfDBPath)
+	seedShotOverdue(t, st, perfDBPath)
 	e := perfServer(t, st)
+	e.srv.sla = &[store.SLATiers]int{7, 30, 90} // the overdue page and the overdue parts of the other pages are shot too
+	e.h = e.srv.Handler()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -63,34 +69,52 @@ func writeSnapshots(t *testing.T, dir string, hosts int) []string {
 		t.Fatal(err)
 	}
 	seedShotHostFacts(t, st, fl.SampleHostWithImages)
+	seedCrypto(t, st, fl.SampleHostWithImages)
+	seedFirmwareShots(t, st, fl.SampleHostWithImages)
 	pages := map[string]string{
-		"hosts":           "/hosts",
-		"vulns":           "/vulns",
-		"packages":        "/packages",
-		"packages-q":      "/packages?q=lib",
-		"containers":      "/containers",
-		"proposals":       "/proposals",
-		"assets":          "/assets",
-		"host":            "/hosts/" + fl.SampleHostWithImages,
-		"host-vulns":      "/hosts/" + fl.SampleHostWithImages + "/vulns",
-		"host-software":   "/hosts/" + fl.SampleHostWithImages + "/software",
-		"host-containers": "/hosts/" + fl.SampleHostWithImages + "/containers",
-		"host-facts":      "/hosts/" + fl.SampleHostWithImages + "/facts",
-		"assess":          "/vulns/assess?cve=" + url.QueryEscape(fl.SampleCVE),
-		"vulns-drill":     "/vulns?severity=CRITICAL",
-		"vulns-host":      "/vulns?host=" + url.QueryEscape(fl.SampleHostWithImages),
-		"proposal":        "/proposals/" + strconv.FormatInt(fl.SampleProposal, 10),
-		"approvals":       "/approvals",
-		"history":         "/history",
-		"history-cve":     "/history/cve?id=" + url.QueryEscape(fl.SampleCVE),
-		"history-package": "/history/package?name=" + url.QueryEscape("libc6"),
-		"history-day":     "/history/day",
-		"history-changes": "/history/changes",
-		"history-trends":  "/history/trends",
-		"host-history":    "/hosts/" + fl.SampleHostWithImages + "/history",
-		"vulns-filtered":  "/vulns?severity=CRITICAL&fix=available",
-		"vulns-findings":  "/vulns?view=findings",
-		"cve":             "/cves/" + url.PathEscape(fl.SampleCVE),
+		"hosts":             "/hosts",
+		"vulns":             "/vulns",
+		"packages":          "/packages",
+		"packages-q":        "/packages?q=lib",
+		"containers":        "/containers",
+		"proposals":         "/proposals",
+		"assets":            "/assets",
+		"host":              "/hosts/" + fl.SampleHostWithImages,
+		"host-vulns":        "/hosts/" + fl.SampleHostWithImages + "/vulns",
+		"host-software":     "/hosts/" + fl.SampleHostWithImages + "/software",
+		"host-containers":   "/hosts/" + fl.SampleHostWithImages + "/containers",
+		"host-facts":        "/hosts/" + fl.SampleHostWithImages + "/facts",
+		"assess":            "/vulns/assess?cve=" + url.QueryEscape(fl.SampleCVE),
+		"vulns-drill":       "/vulns?severity=CRITICAL",
+		"vulns-host":        "/vulns?host=" + url.QueryEscape(fl.SampleHostWithImages),
+		"proposal":          "/proposals/" + strconv.FormatInt(fl.SampleProposal, 10),
+		"approvals":         "/approvals",
+		"history":           "/history",
+		"history-cve":       "/history/cve?id=" + url.QueryEscape(fl.SampleCVE),
+		"history-package":   "/history/package?name=" + url.QueryEscape("libc6"),
+		"history-day":       "/history/day",
+		"history-changes":   "/history/changes",
+		"history-trends":    "/history/trends",
+		"host-history":      "/hosts/" + fl.SampleHostWithImages + "/history",
+		"vulns-filtered":    "/vulns?severity=CRITICAL&fix=available",
+		"vulns-findings":    "/vulns?view=findings",
+		"cve":               "/cves/" + url.PathEscape(fl.SampleCVE),
+		"start":             "/",
+		"crypto":            "/crypto",
+		"crypto-plaintext":  fmt.Sprintf("/crypto/endpoints/%d", cryptoEndpointID(t, st, "host-f.example.test", 25)),
+		"crypto-filtered":   "/crypto?category=pubkey&algorithm=rsa",
+		"crypto-endpoint":   fmt.Sprintf("/crypto/endpoints/%d", cryptoEndpointID(t, st, "host-c.example.test", 22)),
+		"firmware":          "/firmware",
+		"firmware-filtered": "/firmware?vendor=dell&sort=version&dir=desc",
+		"overdue":           "/overdue",
+		"overdue-images":    "/overdue?source=images",
+		"overdue-tier":      "/overdue?tier=0&sort=due&dir=desc&per=25",
+		"overdue-host":      "/overdue?host=" + url.QueryEscape(fl.SampleHostWithImages),
+	}
+	// the crypto library list and the drill-down of its first row
+	pages["crypto-libs"] = "/crypto/libraries"
+	if m := regexp.MustCompile(`href="(/crypto/library\?[^"]+)"`).FindStringSubmatch(do(e, "GET", "/crypto/libraries", hdr("a@x", "patchsight-admin"), nil).Body.String()); m != nil {
+		pages["crypto-lib"] = html.UnescapeString(m[1])
 	}
 	var names []string
 	for name, p := range pages {
@@ -107,6 +131,17 @@ func writeSnapshots(t *testing.T, dir string, hosts int) []string {
 		dark := strings.Replace(html, `<html lang="en">`, `<html lang="en" data-theme="dark">`, 1)
 		if err := os.WriteFile(filepath.Join(dir, name+"-dark.html"), []byte(dark), 0o644); err != nil {
 			t.Fatal(err)
+		}
+		// panel variants render with the look cookie, so the Look switch shows Panel as active
+		pw := do(e, "GET", p, hdr("a@x", "patchsight-admin"), nil, &http.Cookie{Name: skinCookie, Value: "panel"})
+		panel := strings.ReplaceAll(pw.Body.String(), `"/static/`, `"static/`)
+		const root = `<html lang="en" data-skin="panel">`
+		for suffix, attrs := range map[string]string{"-panel": ``, "-panel-dark": ` data-theme="dark"`, "-panel-grey": ` data-theme="grey"`,
+			"-panel-classic-grey": ` data-theme="grey" data-palette="classic"`, "-panel-classic": ` data-palette="classic"`, "-panel-classic-dark": ` data-theme="dark" data-palette="classic"`} {
+			h := strings.Replace(panel, root, `<html lang="en"`+attrs+` data-skin="panel">`, 1)
+			if err := os.WriteFile(filepath.Join(dir, name+suffix+".html"), []byte(h), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if classicShots[name] {
 			classic := strings.Replace(html, `<html lang="en">`, `<html lang="en" data-palette="classic">`, 1)
@@ -168,7 +203,7 @@ func seedShotHostFacts(t *testing.T, st *store.Store, host string) {
 }
 
 // classicShots are the pages that are also written with the classic colour palette.
-var classicShots = map[string]bool{"host": true, "host-vulns": true, "host-software": true, "host-containers": true, "host-facts": true, "host-history": true, "hosts": true, "vulns": true, "history": true, "history-trends": true, "cve": true}
+var classicShots = map[string]bool{"host": true, "host-vulns": true, "host-software": true, "host-containers": true, "host-facts": true, "host-history": true, "hosts": true, "vulns": true, "history": true, "history-trends": true, "cve": true, "start": true, "crypto": true, "crypto-endpoint": true}
 
 // shotDays is the number of days of the shot history: nine weeks, so the week charts are drawn.
 const shotDays = 64
@@ -260,5 +295,32 @@ func seedShotShort(t *testing.T, path string) {
 	}
 	if _, err := db.Exec(`UPDATE history_state SET v = ? WHERE k = 'recording_since'`, fmt.Sprint(cut*86400)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// seedShotOverdue makes the fixable lives of the fixture 100 days old, so every tier has overdue findings for the overdue pages.
+func seedShotOverdue(t *testing.T, st *store.Store, path string) {
+	t.Helper()
+	st.SetHistory(store.HistoryOptions{Enabled: true}) // the fixture was built without a history: build the lives from its findings
+	if err := st.HistoryBackfillLives(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.HistoryBackfillImages(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`INSERT INTO container_deploy(host_id, container, digest_id, image_ref, from_at, from_after)
+ SELECT h.id, c.name, d.id, c.image_ref, 1, 0 FROM containers c JOIN hist_hosts h ON h.name=c.host JOIN hist_digests d ON d.digest=c.image_digest WHERE c.image_digest<>'' AND NOT EXISTS (SELECT 1 FROM container_deploy x WHERE x.host_id=h.id AND x.container=c.name)`); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Unix() - 100*86400
+	for _, q := range []string{`UPDATE finding_life SET fix_at=?1, tier_at=?1 WHERE fix_at IS NOT NULL`, `UPDATE image_life SET fix_at=?1, tier_at=?1 WHERE fix_at IS NOT NULL`} {
+		if _, err := db.Exec(q, at); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

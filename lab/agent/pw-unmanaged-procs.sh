@@ -30,7 +30,6 @@ note() {   # normalise and remember a candidate path
   case "$p" in /*) ;; *) return 0 ;; esac
   p=$(realpath -m -- "$p" 2>/dev/null) || return 0
   case "$p" in /usr/local/lib/patchsight|/usr/local/lib/patchsight/*) return 0 ;; esac
-  case "$p" in /usr/local/lib/patchwarden|/usr/local/lib/patchwarden/*) return 0 ;; esac # legacy name, remove after migration
   if [ -z "${seen[$p]:-}" ]; then seen[$p]=1; cand+=("$p"); fi
 }
 lookup() {   # argv0 without slash -> absolute path via the standard PATH

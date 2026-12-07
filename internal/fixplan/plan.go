@@ -88,12 +88,6 @@ func (p Plan) Packages() []string {
 	return out
 }
 
-// Build derives the plan from the proposal's CVE targets. pkgs is the host's
-// dpkg inventory (may be nil: no source grouping then).
-func Build(targets []store.ProposalTarget, pkgs []inventory.Package) Plan {
-	return BuildWith(targets, pkgs, Opts{})
-}
-
 // BuildWith is Build with the host's apt data and kernel state.
 func BuildWith(targets []store.ProposalTarget, pkgs []inventory.Package, o Opts) Plan {
 	type acc struct {

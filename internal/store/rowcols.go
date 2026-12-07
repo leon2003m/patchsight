@@ -146,13 +146,18 @@ func newColsDicts() *colsDicts {
 
 // rowColsHolder is the shared slot of one database file.
 type rowColsHolder struct {
-	build sync.Mutex // serializes the builds
-	mu    sync.Mutex // guards the fields below
-	dvdb  *sql.DB    // a connection of its own that only reads data_version
-	cur   *rowCols
-	vm    map[string]*vulnMapMemo // the package vulnerability map by scope (packages.go)
-	feed  *feedMemo               // the KEV and EPSS values of the CVEs asked for (feedmemo.go)
-	bad   bool                    // the version probe cannot be opened: no copy
+	build  sync.Mutex // serializes the builds
+	mu     sync.Mutex // guards the fields below
+	dvdb   *sql.DB    // a connection of its own that only reads data_version
+	cur    *rowCols
+	vm     map[string]*vulnMapMemo // the package vulnerability map by scope (packages.go)
+	feed   *feedMemo               // the KEV and EPSS values of the CVEs asked for (feedmemo.go)
+	dvm    map[string]dvEntry      // results of reads of stored tables by key, valid at one data version (dvmemo.go)
+	dvTick int64                   // the clock of the uses of dvm
+	la     map[string]*laEntry     // the host side of the kept aggregations of searches by key (vulnlive_kept.go)
+	mvs    *mvSchema               // the tracked tables (memover.go)
+	snap   *mvSnap                 // the write counters at one data version (memover.go)
+	bad    bool                    // the version probe cannot be opened: no copy
 }
 
 var rowColsHolders sync.Map // database path -> *rowColsHolder
@@ -207,7 +212,7 @@ func closeRowCols(path string) {
 		if h.dvdb != nil {
 			_ = h.dvdb.Close()
 		}
-		h.cur, h.vm, h.feed = nil, nil, nil
+		h.cur, h.vm, h.feed, h.dvm, h.mvs, h.snap, h.la = nil, nil, nil, nil, nil, nil, nil
 		h.mu.Unlock()
 		h.build.Unlock()
 	}
@@ -511,7 +516,8 @@ func (c *rowCols) profKey(key []byte) uint16 {
 	return i
 }
 
-// colsDict returns the index of b in the dictionary (m, list), adding it when it is new.
+// colsDict returns the index of b in the dictionary (m, list), adding it when it is new. One copy of
+// the text serves the map and the list.
 func colsDict(m map[string]int32, list *[]string, b []byte) int32 {
 	if i, ok := m[string(b)]; ok { // no allocation for a known key
 		return i
@@ -523,23 +529,16 @@ func colsDict(m map[string]int32, list *[]string, b []byte) int32 {
 	return i
 }
 
-// colsClass returns the number of the text class key in (m, list), adding it when it is new.
-func colsClass(m map[string]int32, list *[]string, key []byte) int32 {
-	if i, ok := m[string(key)]; ok {
-		return i
-	}
-	i := int32(len(*list)) // #nosec G115 -- bounded by the rows
-	str := string(key)
-	m[str] = i // one copy of the text serves the map and the list
-	*list = append(*list, str)
-	return i
+// allocGroupCols starts empty group columns with room for hint rows.
+func (c *rowCols) allocGroupCols(hint int) {
+	c.gV, c.gH, c.gSt, c.gSeen, c.gCls, c.gProf = make([]int32, 0, hint), make([]int32, 0, hint), make([]uint32, 0, hint), make([]int32, 0, hint), make([]int32, 0, hint), make([]uint16, 0, hint)
+	c.gPkg = make([]int32, 0, hint)
 }
 
 // loadGroups reads finding_groups rows (where: a condition on g, with args) and appends them to the group columns.
 func (c *rowCols) loadGroups(ctx context.Context, q querier, where string, args []any, hint int) error {
 	if where == "" {
-		c.gV, c.gH, c.gSt, c.gSeen, c.gCls, c.gProf = make([]int32, 0, hint), make([]int32, 0, hint), make([]uint32, 0, hint), make([]int32, 0, hint), make([]int32, 0, hint), make([]uint16, 0, hint)
-		c.gPkg = make([]int32, 0, hint)
+		c.allocGroupCols(hint)
 	}
 	rows, err := q.QueryContext(ctx, `SELECT g.vuln_id,g.host,g.tier_rank|(g.sevrank<<2)|(g.hasfix<<5)|(g.remote_unauth<<6)|
  ((CASE WHEN g.hasfix=0 THEN 0 WHEN g.ecosystem='deb' THEN 1 ELSE 3 END)<<7)|((g.attack_vector='unknown')<<9)|((g.impact='unknown')<<10)|((g.ecosystem='deb')<<11)|(g.impact_rank<<13),
@@ -564,7 +563,7 @@ func (c *rowCols) loadGroups(ctx context.Context, q querier, where string, args 
 			c.hosts = append(c.hosts, string(hb))
 		}
 		key = appendLowerClass(key[:0], vb, tb, bb, nb)
-		cl := colsClass(d.gcid, &c.gText, key)
+		cl := colsDict(d.gcid, &c.gText, key)
 		pk = append(append(append(append(append(pk[:0], sb...), 0), ab...), 0), ib...)
 		pr := c.profKey(pk)
 		c.gV, c.gH, c.gSt = append(c.gV, v), append(c.gH, h), append(c.gSt, uint32(st)) // #nosec G115 -- 16 bits
@@ -597,7 +596,7 @@ func (c *rowCols) loadImages(ctx context.Context, q querier, where string, args 
 		v := colsDict(d.ivid, &c.ivulns, vb)
 		dg := colsDict(d.did, &c.digests, hb)
 		key = appendLowerClass(key[:0], vb, tb, bb)
-		cl := colsClass(d.icid, &c.iText, key)
+		cl := colsDict(d.icid, &c.iText, key)
 		pk = append(append(append(append(append(pk[:0], vsb...), 0), ab...), 0), imb...)
 		pr := c.profKey(pk)
 		c.iV, c.iD, c.iSt, c.iCls, c.iProf = append(c.iV, v), append(c.iD, dg), append(c.iSt, uint16(st)), append(c.iCls, cl), append(c.iProf, pr) // #nosec G115 -- 12 bits
@@ -689,8 +688,7 @@ func (n *rowCols) patchGroups(ctx context.Context, q querier, hosts []string, ol
 		return errTooMany
 	}
 	hint := kept + 2048
-	n.gV, n.gH, n.gSt, n.gSeen, n.gCls, n.gProf = make([]int32, 0, hint), make([]int32, 0, hint), make([]uint32, 0, hint), make([]int32, 0, hint), make([]int32, 0, hint), make([]uint16, 0, hint)
-	n.gPkg = make([]int32, 0, hint)
+	n.allocGroupCols(hint)
 	for i, h := range old.gH {
 		if !drop[h] {
 			n.gV, n.gH, n.gSt = append(n.gV, old.gV[i]), append(n.gH, h), append(n.gSt, old.gSt[i])
@@ -858,6 +856,11 @@ func (s *Store) hostSelect(ctx context.Context, c *rowCols, f CombinedFilter) ([
 
 // groupScanCols is groupScan answered from the copy (see groupScan for the semantics).
 func (s *Store) groupScanCols(ctx context.Context, c *rowCols, f CombinedFilter) (*grpScan, error) {
+	return s.groupScanColsOf(ctx, c, f, nil)
+}
+
+// groupScanColsOf is groupScanCols for the rows of some hosts: only is by host number of c (nil: every host).
+func (s *Store) groupScanColsOf(ctx context.Context, c *rowCols, f CombinedFilter, only []bool) (*grpScan, error) {
 	sel, err := s.selFor(ctx, c, f, true)
 	if err != nil {
 		return nil, err
@@ -866,14 +869,16 @@ func (s *Store) groupScanCols(ctx context.Context, c *rowCols, f CombinedFilter)
 	cutoff := f.parkCutoff
 	sc := &grpScan{vulns: c.vulns, hosts: c.hosts}
 	n := 0
-	for i := range c.gCls {
-		if sel.group(c, i) {
-			n++
+	if only == nil {
+		for i := range c.gCls {
+			if sel.group(c, i) {
+				n++
+			}
 		}
 	}
 	sc.v, sc.h, sc.st = make([]int32, 0, n), make([]int32, 0, n), make([]uint32, 0, n)
 	for i := range c.gCls {
-		if !sel.group(c, i) {
+		if (only != nil && !only[c.gH[i]]) || !sel.group(c, i) {
 			continue
 		}
 		st := c.gSt[i]
@@ -1090,21 +1095,62 @@ func (s *Store) keyedClassRows(ctx context.Context, c *rowCols, f CombinedFilter
 		if m <= 0 {
 			break
 		}
-		var rows []pageRow
+		// the first m rows of the class by host, package, CVE, container and version: a bounded heap
+		// over all rows of the class (a class can hold hundreds of thousands), not a sort of all of them
+		less := func(a, b classCand) bool {
+			if r := cmp.Or(strings.Compare(a.host, b.host), strings.Compare(c.pkgs[c.iPkg[a.i]], c.pkgs[c.iPkg[b.i]]), strings.Compare(c.ivulns[c.iV[a.i]], c.ivulns[c.iV[b.i]]),
+				strings.Compare(a.cont, b.cont), strings.Compare(c.insts[c.iInst[a.i]], c.insts[c.iInst[b.i]])); r != 0 {
+				return r < 0
+			}
+			return c.iRowid[a.i] < c.iRowid[b.i]
+		}
+		top := make([]classCand, 0, min(m, len(byClass[u])))
 		for _, i := range byClass[u] {
-			x := c.iSt[i]
 			for _, ct := range edges[c.digests[c.iD[i]]] {
-				p := pageRow{src: 1, host: ct.host, cont: ct.name, ifid: c.iRowid[i], pkg: c.pkgs[c.iPkg[i]], vuln: c.ivulns[c.iV[i]], installed: c.insts[c.iInst[i]],
-					tier: int(x & 3), sev: int(x >> 2 & 7), remote: x>>8&1 == 1, imp: int(x >> 9 & 7)}
-				if !excl[pairKey{p.host, p.cont, p.ifid}] {
-					rows = append(rows, p)
+				if excl[pairKey{ct.host, ct.name, c.iRowid[i]}] {
+					continue
+				}
+				x := classCand{host: ct.host, cont: ct.name, i: i}
+				switch {
+				case len(top) < m:
+					top = append(top, x)
+					for k := len(top) - 1; k > 0 && less(top[(k-1)/2], top[k]); k = (k - 1) / 2 { // sift up: the largest at the root
+						top[(k-1)/2], top[k] = top[k], top[(k-1)/2]
+					}
+				case less(x, top[0]):
+					top[0] = x
+					for k := 0; ; {
+						l, big := 2*k+1, k
+						if l < len(top) && less(top[big], top[l]) {
+							big = l
+						}
+						if l+1 < len(top) && less(top[big], top[l+1]) {
+							big = l + 1
+						}
+						if big == k {
+							break
+						}
+						top[k], top[big] = top[big], top[k]
+						k = big
+					}
 				}
 			}
 		}
-		slices.SortFunc(rows, func(a, b pageRow) int {
-			return cmp.Or(strings.Compare(a.host, b.host), strings.Compare(a.pkg, b.pkg), strings.Compare(a.vuln, b.vuln), strings.Compare(a.cont, b.cont), strings.Compare(a.installed, b.installed))
+		slices.SortFunc(top, func(a, b classCand) int {
+			if less(a, b) {
+				return -1
+			}
+			if less(b, a) {
+				return 1
+			}
+			return 0
 		})
-		out = append(out, rows[:min(len(rows), m)]...)
+		for _, t := range top {
+			i := t.i
+			x := c.iSt[i]
+			out = append(out, pageRow{src: 1, host: t.host, cont: t.cont, ifid: c.iRowid[i], pkg: c.pkgs[c.iPkg[i]], vuln: c.ivulns[c.iV[i]], installed: c.insts[c.iInst[i]],
+				tier: int(x & 3), sev: int(x >> 2 & 7), remote: x>>8&1 == 1, imp: int(x >> 9 & 7)})
+		}
 	}
 	return out, nil
 }

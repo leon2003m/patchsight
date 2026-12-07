@@ -120,8 +120,6 @@ func TestVulnsTypeFilter(t *testing.T) {
 	}
 }
 
-var findingTotalRE = regexp.MustCompile(`inventory: (\d+) findings`)
-
 // the count of the CVE view header: "n of m CVEs (k findings)"
 var cveCountRE = regexp.MustCompile(`(\d+) CVEs? and (\d+) findings? match`)
 

@@ -1,0 +1,23 @@
+{{define "content"}}
+{{with .SLA}}
+<p>Findings that have a fix and stay open longer than the SLA limit of their tier: act now {{index .Days 0}} days, high {{index .Days 1}} days, rest {{index .Days 2}} days. The clock starts when the fix first showed up, not when the finding was first seen. A current <em>not affected</em> assessment pauses it. A finding with no fix is never overdue. The numbers only measure: they change nothing.</p>
+{{if .Host}}<p>Only {{if eq .Source "images"}}the images that run on{{else}}the findings of{{end}} the host <a href="/hosts/{{.Host}}">{{.Host}}</a>. <a href="{{if eq .Source "images"}}/overdue?source=images{{else}}/overdue{{end}}">Show all hosts</a></p>{{end}}
+{{if .Digest}}<p>Only the image <a href="/images/{{.Digest}}"><code>{{shortdigest .Digest}}</code></a>. <a href="/overdue?source=images">Show all images</a></p>{{end}}
+{{if .Sources}}<div class="kindbar"><span>Findings in</span><div class="seg" role="group" aria-label="Source">{{range .Sources}}<a href="{{.URL}}"{{if .On}} class="on" aria-current="true"{{end}}>{{.Label}} <span class="tb">{{.N}}</span></a>{{end}}</div></div>{{end}}
+<div class="kindbar"><span>Tier</span><div class="seg" role="group" aria-label="Tier">{{range .Tiers}}<a href="{{.URL}}"{{if .On}} class="on" aria-current="true"{{end}}>{{.Label}} <span class="tb">{{.N}}</span></a>{{end}}</div></div>
+{{if eq .Source "images"}}<p><small>An image finding is counted once per image digest, CVE and package, however many containers run the image. A new image fixes it.</small></p>{{end}}
+{{if .Rows}}<p>{{$.List.Total}} overdue finding{{if ne $.List.Total 1}}s{{end}}{{if gt $.List.Pages 1}}, page {{$.List.Page}} of {{$.List.Pages}}{{end}}.</p>
+{{template "pagesize" $.List}}
+<div class="card tw"><table class="compact" data-serversort>
+<tr>{{template "sorthead" $.List}}</tr>
+{{range .Rows}}<tr><td data-label="Tier">{{index $.SLA.TierNames .Tier}}</td>
+<td class="vid" data-label="CVE"><a href="/cves/{{.VulnID}}">{{.VulnID}}</a>{{if .Title}}<br><span class="vtitle">{{.Title}}</span>{{end}}</td>
+<td class="wr" data-label="{{if eq $.SLA.Source "images"}}Image{{else}}Host{{end}}">{{if .Digest}}<a href="/images/{{.Digest}}" title="{{.Where}}">{{wbr (shortdigest .Where)}}</a>{{else}}<a href="/hosts/{{.Where}}">{{.Where}}</a>{{end}}</td>
+<td class="wr" data-label="Package">{{.Pkg}} <small><code>{{.Installed}}</code></small></td>
+<td data-label="Fixed in"><code>{{.Fixed}}</code></td>
+<td class="num" data-label="Overdue by (days)">{{.Days}}</td></tr>
+{{end}}</table></div>
+{{template "pager" $.List}}
+{{else}}<p>No overdue finding{{if .Host}} for this host{{end}}{{if ge .Tier 0}} in this tier{{end}}.</p>{{end}}
+{{end}}
+{{end}}

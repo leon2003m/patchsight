@@ -61,13 +61,6 @@ type Overview struct {
 	VersionUnknown int // Zabbix assets without a usable version
 }
 
-// Summarize joins assets, findings and feed states. nvdOn tells whether an NVD
-// URL is configured: without it the NVD feed of a non-SaaS asset is missing
-// (never fetched), so the asset is never shown as current.
-func Summarize(assets []store.AssetRow, findings []store.AssetFinding, feeds map[string]store.FeedState, nvdOn bool, now time.Time) ([]AssetView, Overview) {
-	return SummarizeWith(assets, findings, feeds, nvdOn, nil, now)
-}
-
 // SummarizeWith is Summarize that also knows which CSAF providers are
 // configured (by name). A provider an asset names but that is not configured
 // shows as a feed that was never fetched, so the asset is never shown current.

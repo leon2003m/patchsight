@@ -174,6 +174,8 @@ func (s *Store) listCombinedPage(ctx context.Context, sc Scope, f CombinedFilter
 	}
 	f.scope = sc
 	f.setPark(s)
+	early := f.early
+	f.early = nil
 	out := CombinedList{Counts: map[string]TierCount{}}
 	acc := &combAcc{f: f, out: &out}
 	curHost, err := s.currentAssessments(ctx, sc)
@@ -205,6 +207,9 @@ func (s *Store) listCombinedPage(ctx context.Context, sc Scope, f CombinedFilter
 		assessed = append(assessed, ca...)
 	}
 	slices.SortFunc(assessed, compareListed)
+	if early != nil {
+		early(f, acc.exc)
+	}
 	rows, err := s.pickWindow(ctx, f, offset, limit, hs, cs, x, acc)
 	if err != nil {
 		return CombinedList{}, nil, f, err
@@ -336,22 +341,6 @@ func (s *Store) hydrateChunk(ctx context.Context, sc Scope, rows []pageRow, curH
 	return out[:j], nil
 }
 
-func scanGroupRowID(r *sql.Rows, id *int64, g *groupRow) error {
-	f := &g.Finding
-	if err := r.Scan(id, &f.Host, &f.Ecosystem, &f.Pkg, &f.Installed, &f.Path, &f.VulnID, &f.Severity, &f.FixedVersion, &f.Status, &f.Title, &f.URL,
-		&f.FirstSeen, &f.LastSeen, &f.AttackVector, &f.PrivRequired, &f.UserInteraction, &f.Impact, &f.RemoteUnauth, &f.SourceName, &f.SourceVersion, &g.bins, &f.KEV); err != nil {
-		return err
-	}
-	g.gs, g.gv = f.SourceName, f.SourceVersion
-	if f.SourceName == "" {
-		g.gs, g.gv = f.Pkg, f.Installed
-	}
-	f.Binaries = strings.Split(g.bins, "\n")
-	slices.Sort(f.Binaries)
-	f.Binaries = slices.Compact(f.Binaries)
-	return nil
-}
-
 func (s *Store) hostSide(ctx context.Context, f CombinedFilter, acc *combAcc, cur map[[2]string]*Assessment) (rows []pageRow, assessed []ListedFinding, hs *hostStream, err error) {
 	where, args := f.groupWhere()
 	now := s.nowStr()
@@ -400,6 +389,8 @@ func (s *Store) hostSide(ctx context.Context, f CombinedFilter, acc *combAcc, cu
 	}
 	candSQL, candArgs := `0`, []any{nil, nil}
 	if len(keys) > 0 {
+		slices.Sort(names) // the lists are sets; a fixed order gives the same query text and arguments, so the kept read below can hit
+		slices.Sort(keys)
 		nj, _ := json.Marshal(names)
 		kj, _ := json.Marshal(keys)
 		candSQL = `(g.ecosystem='deb' AND ((g.gs IN (SELECT value FROM json_each(?11)) AND g.host||char(31)||g.gs||char(31)||g.gv IN (SELECT value FROM json_each(?12)))
@@ -546,7 +537,23 @@ FROM finding_group_counts c WHERE (?1='' OR c.host=?1) AND (?2='' OR c.severity=
 	byKey := map[groupKey]*groupRow{}
 	var order []*groupRow
 	load := func(w, extra string, a []any) error {
-		gr, err := queryAll(ctx, s.q(), `SELECT `+groupCols+` FROM finding_groups g`+w+extra, scanGroupRow, a...)
+		// kept by host until a commit writes the groups of a host; the args hold no clock (bind(false))
+		gq := `SELECT ` + groupCols + ` FROM finding_groups g` + w + extra
+		gr, err := queryAllMemoHost(ctx, s, gq, "finding_groups", func(g *groupRow) string { return g.Host }, scanGroupRow,
+			func(hosts []string) (string, []any) {
+				hj, _ := json.Marshal(hosts)
+				pa := rowArgs(a, changedHostsParam, string(hj))
+				if hasCand { // the candidates of these hosts only
+					nj, kj := candidatesOfHosts(keys, hostSetOf(hosts))
+					pa = rowArgs(pa, 11, nj, kj)
+				}
+				// the hosts drive the read: the unary plus keeps the name lists from driving it through their indexes
+				pq := withoutPrefilterAny(gq, "g", f.Query)
+				pq = strings.ReplaceAll(pq, " g.gs IN (SELECT value FROM json_each(?11))", " +g.gs IN (SELECT value FROM json_each(?11))")
+				pq = strings.ReplaceAll(pq, " g.pkg IN (SELECT value FROM json_each(?11))", " +g.pkg IN (SELECT value FROM json_each(?11))")
+				return pq + ` AND g.host IN (SELECT value FROM json_each(?40))`, pa
+			}, a...)
+		gr = slices.Clone(gr)
 		if err != nil {
 			return err
 		}
@@ -559,9 +566,10 @@ FROM finding_group_counts c WHERE (?1='' OR c.host=?1) AND (?2='' OR c.severity=
 		}
 		return nil
 	}
-	// the assessed groups: start from the few current assessments, then the groups by index
-	arows, err := queryAll(ctx, s.q(), `SELECT `+groupCols+` FROM (`+strings.ReplaceAll(currentNotAffected1, "?1", "?13")+`) CROSS JOIN finding_groups g ON g.host=na_host AND g.vuln_id=na_vuln`+where,
-		scanGroupRow, func() []any { a := slices.Clone(args); return rowArgs(a, 11, nil, nil, now) }()...)
+	// The assessed groups: the groups of the pairs (host, CVE) that have a current not_affected assessment. cur holds the
+	// latest assessment of each pair, judged at the clock of this request (the same rule as currentNotAffected1), so the
+	// clock is not in the read: it is kept by host like the candidates, and the pairs are in its key.
+	arows, err := s.assessedGroups(ctx, f, where, args, cur)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -715,5 +723,68 @@ FROM finding_group_counts c WHERE (?1='' OR c.host=?1) AND (?2='' OR c.severity=
 	return rows, assessed, hs, nil
 }
 
+// assessedGroups reads the groups of the pairs (host, CVE) with an active not_affected assessment in cur that pass the
+// filter (where, args from groupWhere). The rows are a copy that the caller may change.
+func (s *Store) assessedGroups(ctx context.Context, f CombinedFilter, where string, args []any, cur map[[2]string]*Assessment) ([]groupRow, error) {
+	type pair struct{ V, H string }
+	var ps []pair
+	for k, a := range cur {
+		if a != nil && a.Active {
+			ps = append(ps, pair{k[1], k[0]})
+		}
+	}
+	if len(ps) == 0 {
+		return nil, nil
+	}
+	slices.SortFunc(ps, func(a, b pair) int {
+		if a.V != b.V {
+			return strings.Compare(a.V, b.V)
+		}
+		return strings.Compare(a.H, b.H)
+	})
+	pj, _ := json.Marshal(ps)
+	// CROSS JOIN pins the order: the few pairs drive and the groups are looked up by (vuln_id, host)
+	q := `SELECT ` + groupCols + ` FROM json_each(?11) j CROSS JOIN finding_groups g ON g.host=json_extract(j.value,'$.H') AND g.vuln_id=json_extract(j.value,'$.V')` + where
+	rows, err := queryAllMemoHost(ctx, s, q, "finding_groups", func(g *groupRow) string { return g.Host }, scanGroupRow,
+		func(hosts []string) (string, []any) {
+			hs := hostSetOf(hosts)
+			var sub []pair // the pairs of these hosts drive the read
+			for _, p := range ps {
+				if hs[p.H] {
+					sub = append(sub, p)
+				}
+			}
+			sj, _ := json.Marshal(sub)
+			return withoutPrefilterAny(q, "g", f.Query), rowArgs(args, 11, string(sj))
+		}, rowArgs(args, 11, string(pj))...)
+	return slices.Clone(rows), err
+}
+
 // cbKey is a bucket of container counts.
 type cbKey struct{ tier, hasFix, unkVec, unkImp int }
+
+// candidatesOfHosts cuts the candidate lists of hostSide (the keys, which start with the host or with the marker
+// O and the host) to the given hosts. The names are the names that the kept keys hold: a kernel key holds the
+// name of its source (group name), an orphan or third-party key the package name.
+func candidatesOfHosts(keys []string, hosts map[string]bool) (names, keysJSON string) {
+	var ks, ns []string
+	seen := map[string]bool{}
+	for _, k := range keys {
+		parts := strings.Split(k, "\x1f")
+		if parts[0] == "O" {
+			parts = parts[1:]
+		}
+		if len(parts) < 2 || !hosts[parts[0]] {
+			continue
+		}
+		ks = append(ks, k)
+		if !seen[parts[1]] {
+			seen[parts[1]] = true
+			ns = append(ns, parts[1])
+		}
+	}
+	slices.Sort(ns)
+	nj, _ := json.Marshal(ns)
+	kj, _ := json.Marshal(ks)
+	return string(nj), string(kj)
+}

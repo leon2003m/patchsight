@@ -94,12 +94,7 @@ func (s *Store) funnelUpdatesLive(ctx context.Context, f CombinedFilter, exc []e
 	list := make([]FunnelUpdate, 0, len(units))
 	for k, u := range units {
 		hosts[k.host] = true
-		worst := 4
-		for _, r := range u.cves {
-			worst = min(worst, r)
-		}
-		list = append(list, FunnelUpdate{Host: k.host, Ecosystem: k.eco, Package: k.pkg, Kernel: u.kernel, KernelFamily: u.family(),
-			Installed: pickDeb(u.installed, -1), FixedIn: pickDeb(u.fixd, 1), CVEs: len(u.cves), Worst: severityOf(worst)})
+		list = append(list, u.update(k))
 	}
 	slices.SortFunc(list, func(a, b FunnelUpdate) int {
 		if c := rankOf(severityRank, a.Worst) - rankOf(severityRank, b.Worst); c != 0 {

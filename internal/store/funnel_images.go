@@ -97,8 +97,10 @@ func (s *Store) rebuildFunnelImages(ctx context.Context, tx *sql.Tx, floor float
 	if _, err := tx.ExecContext(ctx, `DELETE FROM funnel_images`); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO funnel_images(digest,ncve,nfind,nkev,worst) `+funnelImageUnitsSQL("1=1", floor)) // #nosec G202 -- constant SQL fragments, floor is a float, values bound
-	return err
+	if _, err := tx.ExecContext(ctx, `INSERT INTO funnel_images(digest,ncve,nfind,nkev,worst) `+funnelImageUnitsSQL("1=1", floor)); err != nil { // #nosec G202 -- constant SQL fragments, floor is a float, values bound
+		return err
+	}
+	return s.rebuildDigestAct(ctx, tx, floor)
 }
 
 // refreshFunnelImagesOfCVEs rewrites the rows of the digests that hold a finding with a fix of one
@@ -131,8 +133,10 @@ func (s *Store) refreshFunnelImage(ctx context.Context, tx *sql.Tx, digest strin
 	if _, err := tx.ExecContext(ctx, `DELETE FROM funnel_images WHERE digest=?1`, digest); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO funnel_images(digest,ncve,nfind,nkev,worst) `+funnelImageDigestSQL(s.thirdEPSSFloor()), digest) // #nosec G202 -- constant SQL fragments, floor is a float, values bound
-	return err
+	if _, err := tx.ExecContext(ctx, `INSERT INTO funnel_images(digest,ncve,nfind,nkev,worst) `+funnelImageDigestSQL(s.thirdEPSSFloor()), digest); err != nil { // #nosec G202 -- constant SQL fragments, floor is a float, values bound
+		return err
+	}
+	return s.refreshDigestAct(ctx, tx, digest)
 }
 
 // verifyFunnelImages recomputes funnel_images from the findings and compares.
@@ -143,8 +147,10 @@ func (s *Store) verifyFunnelImages(ctx context.Context, tx *sql.Tx, cmp func(nam
 	if err := cmp("funnel_images", "digest,ncve,nfind,nkev,worst", "funnel_images", "chk_funnel_images"); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `DROP TABLE chk_funnel_images`)
-	return err
+	if _, err := tx.ExecContext(ctx, `DROP TABLE chk_funnel_images`); err != nil {
+		return err
+	}
+	return s.verifyDigestAct(ctx, tx, cmp)
 }
 
 // imgEx is an exception pair of a container finding: kept is false for an assessed one.
@@ -268,7 +274,7 @@ func (s *Store) imageUnitsMode(ctx context.Context, f CombinedFilter, exc []excR
 	var stored []imgUnit
 	if !allLive {
 		if stored, err = queryAll(ctx, s.q(), `SELECT digest,ncve,nfind,nkev,worst FROM funnel_images WHERE digest IN (SELECT value FROM json_each(?1))`,
-			func(r *sql.Rows, u *imgUnit) error { return r.Scan(&u.digest, &u.ncve, &u.nfind, &u.nkev, &u.worst) }, digestsOfEdges(edges)); err != nil {
+			func(r *sql.Rows, u *imgUnit) error { return r.Scan(&u.digest, &u.ncve, &u.nfind, &u.nkev, &u.worst) }, digestsOf(edges)); err != nil {
 			return nil, nil, err
 		}
 	}

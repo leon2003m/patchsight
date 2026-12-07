@@ -26,16 +26,11 @@ func (s Signals) TargetEPSS(t store.ProposalTarget) *float64 {
 	return nil
 }
 
-// OrderTargets returns a copy of ts, most important first, by the signals the
+// OrderTargetsOn returns a copy of ts, most important first, by the signals the
 // proposal ranking uses: KEV, then tier (now, soon, plan), then EPSS (rounded to
 // 2 decimals, higher first, no data counts as 0), worst severity, remote
-// unauthenticated first; ties by CVE id and package so the order is stable.
-func OrderTargets(ts []store.ProposalTarget, sig Signals) []store.ProposalTarget {
-	return OrderTargetsOn(ts, sig, "")
-}
-
-// OrderTargetsOn is OrderTargets for a host with the given container type
-// ("" = not a container or not known to be one). On a container host the
+// unauthenticated first; ties by CVE id and package so the order is stable. It
+// is for a host with the given container type ("" = not a container or not known to be one). On a container host the
 // kernel packages have no effect (the host runs the hypervisor's kernel): their
 // targets come last, after every other target.
 func OrderTargetsOn(ts []store.ProposalTarget, sig Signals, container string) []store.ProposalTarget {

@@ -16,10 +16,45 @@ const OrphanedFixText = "no archive carries this version (left over from an olde
 // in it. Derived at read time from the inventory, never stored with findings.
 type orphanSet map[string]*orphanHost
 
-type orphanHost struct {
+// pkgHost is the package set of one host: the names, and the (name, version) pairs with a value V.
+type pkgHost[V any] struct {
 	names map[string]bool
-	nv    map[[2]string]bool // (name, version)
+	nv    map[[2]string]V
 }
+
+// hostSetKeys lists the "host\x1fname\x1fversion" keys of the hosts in only (nil = all).
+func hostSetKeys[V any](set map[string]*pkgHost[V], only map[string]bool) []string {
+	var out []string
+	for host, h := range set {
+		if only != nil && !only[host] {
+			continue
+		}
+		for nv := range h.nv {
+			out = append(out, host+"\x1f"+nv[0]+"\x1f"+nv[1])
+		}
+	}
+	return out
+}
+
+// hostSetPkgNames lists the distinct package names of the hosts in only (nil = all).
+func hostSetPkgNames[V any](set map[string]*pkgHost[V], only map[string]bool) []string {
+	seen := map[string]bool{}
+	var out []string
+	for host, h := range set {
+		if only != nil && !only[host] {
+			continue
+		}
+		for n := range h.names {
+			if !seen[n] {
+				seen[n] = true
+				out = append(out, n)
+			}
+		}
+	}
+	return out
+}
+
+type orphanHost = pkgHost[bool] // nv: (name, version) -> true
 
 // orphanSets loads the dpkg-status rows of every host (a small table).
 func (s *Store) orphanSets(ctx context.Context) (orphanSet, error) {
@@ -75,36 +110,10 @@ func (o orphanSet) orphaned(host, eco, pkg, installed string, binaries []string)
 
 // keys are the "host\x1fname\x1fversion" candidate keys, for the hosts in only
 // (nil = all).
-func (o orphanSet) keys(only map[string]bool) []string {
-	var out []string
-	for host, h := range o {
-		if only != nil && !only[host] {
-			continue
-		}
-		for nv := range h.nv {
-			out = append(out, host+"\x1f"+nv[0]+"\x1f"+nv[1])
-		}
-	}
-	return out
-}
+func (o orphanSet) keys(only map[string]bool) []string { return hostSetKeys(o, only) }
 
 // pkgNames are the distinct package names (for an index lookup by package).
-func (o orphanSet) pkgNames(only map[string]bool) []string {
-	seen := map[string]bool{}
-	var out []string
-	for host, h := range o {
-		if only != nil && !only[host] {
-			continue
-		}
-		for n := range h.names {
-			if !seen[n] {
-				seen[n] = true
-				out = append(out, n)
-			}
-		}
-	}
-	return out
-}
+func (o orphanSet) pkgNames(only map[string]bool) []string { return hostSetPkgNames(o, only) }
 
 // critCand identifies a critical group: host, CVE, source name and version.
 type critCand struct{ host, vuln, gs, gv string }
