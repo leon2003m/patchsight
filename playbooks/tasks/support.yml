@@ -1,17 +1,18 @@
 ---
 # Included by every playbook of this library after the facts are gathered.
-# Sets pw_family (debian | redhat | suse | alpine) or fails clearly for an unsupported system.
+# Sets pw_family (debian | redhat | suse | alpine | archlinux) or fails clearly for an unsupported system.
 - name: Refuse a distribution that is not supported
   vars:
     rh_any: [Fedora, Amazon]
     rh_ok: [RedHat, Rocky, AlmaLinux, OracleLinux, CentOS, Fedora, Amazon]
   ansible.builtin.assert:
     that:
-      - ansible_facts['os_family'] in ['Debian', 'RedHat', 'Suse', 'Alpine']
+      - ansible_facts['os_family'] in ['Debian', 'RedHat', 'Suse', 'Alpine', 'Archlinux']
       - ansible_facts['os_family'] != 'RedHat' or ansible_facts['distribution'] in rh_ok
       - ansible_facts['os_family'] != 'RedHat' or ansible_facts['distribution'] in rh_any or ansible_facts['distribution_major_version'] | int >= 8
       - ansible_facts['distribution'] != 'Amazon' or ansible_facts['distribution_major_version'] | int >= 2023
       - ansible_facts['os_family'] != 'Suse' or ansible_facts['distribution'] in ['SLES', 'openSUSE Leap', 'openSUSE Tumbleweed']
+      - ansible_facts['os_family'] != 'Archlinux' or ansible_facts['distribution'] == 'Archlinux'
     fail_msg: >-
       refusing: unsupported system {{ ansible_facts['distribution'] | default('unknown') }}
       {{ ansible_facts['distribution_version'] | default('') }}
@@ -20,5 +21,5 @@
 
 - name: Set the package manager family
   ansible.builtin.set_fact:
-    pw_family: "{{ {'Debian': 'debian', 'RedHat': 'redhat', 'Suse': 'suse', 'Alpine': 'alpine'}[ansible_facts['os_family']] }}"
-    pw_rolling: "{{ ansible_facts['distribution'] == 'openSUSE Tumbleweed' }}"
+    pw_family: "{{ {'Debian': 'debian', 'RedHat': 'redhat', 'Suse': 'suse', 'Alpine': 'alpine', 'Archlinux': 'archlinux'}[ansible_facts['os_family']] }}"
+    pw_rolling: "{{ ansible_facts['distribution'] in ['openSUSE Tumbleweed', 'Archlinux'] }}"

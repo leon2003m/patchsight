@@ -83,6 +83,7 @@ func benchOnly(only, name string) bool {
 func ms(d time.Duration) string { return fmt.Sprintf("%.1f", float64(d.Microseconds())/1000) }
 
 func TestScaleBench(t *testing.T) {
+	t.Setenv(store.TestProdSQLiteEnv, "1") // needs the production WAL files / timings
 	dbPath := os.Getenv("PW_SCALE_DB")
 	if dbPath == "" {
 		t.Skip("PW_SCALE_DB not set")

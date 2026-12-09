@@ -46,7 +46,7 @@ type AssetView struct {
 	// there is none. LastReview is that review (nil = never).
 	ReviewDue  bool
 	LastReview *store.AssetReview
-	// VersionUnknown: a Zabbix asset with no usable current version.
+	// VersionUnknown: an asset (not SaaS) with no usable current version.
 	VersionUnknown bool
 }
 
@@ -58,7 +58,7 @@ type Overview struct {
 	Stale      int // assets with a stale or missing feed
 	// Filled by ApplyReviews.
 	ReviewDue      int // assets whose review is due
-	VersionUnknown int // Zabbix assets without a usable version
+	VersionUnknown int // assets without a usable version (not SaaS)
 }
 
 // SummarizeWith is Summarize that also knows which CSAF providers are

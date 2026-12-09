@@ -33,8 +33,9 @@ func TestAnalysisOnlyHasNoApproveRoutes(t *testing.T) {
 		// The contextual assessment (docs/ASSESSMENT.md, single, facts and bulk) is an
 		// admin write that starts nothing, so exactly these routes exist in
 		// analysis-only mode too. So is confirming a suggested repository (a mapping only
-		// changes which advisories are matched).
-		if rt.Method != "GET" && !slices.Contains([]string{"/hosts/{name}/assess", "/hosts/{name}/facts", "/vulns/assess", "/hosts/{name}/apps/repo"}, rt.Path) {
+		// changes which advisories are matched), and confirming unmanaged software.
+		if rt.Method != "GET" && !slices.Contains([]string{"/hosts/{name}/assess", "/hosts/{name}/facts", "/vulns/assess", "/hosts/{name}/apps/repo",
+			"/hosts/{name}/confirm", "/confirmations/{id}/edit", "/confirmations/{id}/remove"}, rt.Path) {
 			t.Errorf("analysis-only route table has %s %s", rt.Method, rt.Path)
 		}
 	}

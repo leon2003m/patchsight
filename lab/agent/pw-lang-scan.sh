@@ -30,6 +30,58 @@
 #           Release tarballs that ship a "version/<x.y.z>" marker next to vendor/
 #           (GLPI does, its composer root is only the placeholder glpi/glpi) take
 #           the version from that file name.
+#   plugin  (only with PW_PLUGINS=1, off by default) plugins, themes and modules of web
+#           applications, from their metadata files; the files are read, never run or included.
+#           The name column is "<app>/<kind>/<slug>", the version "unknown" when the metadata has
+#           no usable version:
+#             WordPress  wp-content/plugins/<slug>/*.php and wp-content/plugins/<slug>.php
+#                        (header "Plugin Name:" and "Version:"), wp-content/themes/<slug>/style.css
+#             Drupal     modules, themes and profiles *.info.yml ("type:", "version:"); core is skipped
+#             Nextcloud  apps/<id>/appinfo/info.xml and custom_apps/<id>/appinfo/info.xml
+#                        (ownCloud has the same layout and is listed as nextcloud)
+#             GLPI       plugins/<dir>/setup.php (define PLUGIN_<NAME>_VERSION)
+#             Joomla     extension manifests: administrator/components/com_*/*.xml, modules/mod_*,
+#                        plugins/<group>/<name>, templates/<name>/templateDetails.xml
+#             Moodle     <type>/<name>/version.php, only below a directory that holds lib/moodlelib.php
+#           Not covered: Drupal 7 *.info files, WordPress mu-plugins, plugins that ship no metadata
+#           file in these places, and plugins of other applications. At most MAXPLUG rows
+#           (more are cut, "@truncated 1") and at most MAXPLUGFILES metadata files are read.
+#           PW_LANG_ROOTS and PW_LANG_DPKG_LISTS (see below) also apply to the plugin scan.
+#   cargo   Cargo.lock: every [[package]] with a "source" (registry or git); the
+#           workspace's own crates have none and are skipped
+#   golang  go.mod: every "require" entry (single line or block, indirect ones too)
+#           with name and version. Go 1.17 and later list the full build list there.
+#           A go.mod with an older (or no) "go" directive, a "replace" directive or an
+#           unreadable line is not a full list: see "not covered" below.
+#   maven   pom.xml: every <dependency> of the project (also in profiles) with a literal
+#           version, or one from the same file's <properties> or <dependencyManagement>.
+#           A dependency whose version cannot be resolved there (parent POM, BOM
+#           import, range) makes the project "not covered". Transitive dependencies are
+#           not in a pom.xml.
+#   maven   gradle.lockfile (and *-gradle.lockfile): group:artifact:version=configs lines.
+#   maven   Maven metadata of built artifacts: META-INF/maven/<group>/<artifact>/pom.properties
+#           inside *.jar / *.war files (read with unzip -p, never extracted), and the same
+#           file as a plain file (unpacked war). A jar without that metadata, or one that
+#           holds nested jars (Spring Boot, war: BOOT-INF/lib, WEB-INF/lib), is not a
+#           complete list: see "not covered" below. Without unzip no jar is read.
+#   golang/cargo  Compiled programs without a lockfile, only when PW_LANG_BINARIES=1 (off by default; the
+#           unit file reads /etc/patchsight/lang-scan.env). Executable ELF files of 100 KiB to 256 MiB
+#           below the roots (not dpkg files) that hold a Go build info marker, a "/rustc/" path or a
+#           ".dep-v0" section name:
+#           Go (1.18 and later)  build info block: "golang stdlib <go version>" and one row per "dep"
+#                                module (the replacement for "=>"). Older formats are not readable.
+#           Rust cargo-auditable ".dep-v0" ELF64 section (zlib JSON): one "cargo" row per package whose
+#                                source is not "local".
+#           A Go or Rust program without a readable list adds the "unparsed-lockfile" row of its
+#           ecosystem. At most 3000 programs and 240 seconds; beyond that "@truncated 1".
+#   Lockfile problems: when a lockfile, pom.xml or jar cannot be parsed, is too big, or is not
+#           complete (see above), the scanner adds one row "<eco> unparsed-lockfile unknown <path> N".
+#           PatchSight counts such a row as not covered, never as clean. The row is never
+#           CVE-matched. Limits: Cargo.lock and gradle.lockfile 8 MiB, go.mod 1 MiB, pom.xml 2 MiB,
+#           at most 2000 jars (each read has a time limit); the rest is reported as not read.
+#           Search roots and prunes as for python/npm, plus: node_modules, vendor, pkg/mod,
+#           .m2, .gradle, .cargo/registry are not descended (dependency caches hold the lock
+#           files of other projects).
 # Roots python/npm: /home /root /opt /srv /var/www /var/opt /usr/local /usr/lib/node_modules
 #                   /usr/lib/python3
 # Roots composer:   /var/www /srv /opt /usr/local /usr/share /home /root
@@ -53,14 +105,23 @@ set -euo pipefail
 export LC_ALL=C
 OUT=${1:-/var/lib/patchsight/lang.txt}
 MAX=5000       # lines; more are cut and marked "@truncated 1"
+MAXPLUG=2000   # plugin rows on top of MAX; more are cut and marked "@truncated 1"
+MAXPLUGFILES=20000  # plugin metadata files read; more are cut and marked "@truncated 1"
 DEPTH=14
+PLUGINS=${PW_PLUGINS:-0}
+MAXJARS=2000   # jars read for Maven metadata; more are reported as not read
+JARBUDGET=240  # seconds for all jars together
+# PW_LANG_ROOTS (space separated directories) and PW_LANG_DPKG_LISTS replace the fixed
+# search roots and the dpkg file lists. They exist for the unit tests only.
 
 roots=()
-for d in /home /root /opt /srv /var/www /var/opt /usr/local /usr/lib/node_modules /usr/lib/python3; do
+# shellcheck disable=SC2086  # the override is a word list on purpose
+for d in ${PW_LANG_ROOTS:-/home /root /opt /srv /var/www /var/opt /usr/local /usr/lib/node_modules /usr/lib/python3}; do
   if [ -d "$d" ]; then roots+=("$d"); fi
 done
 croots=()
-for d in /var/www /srv /opt /usr/local /usr/share /home /root; do
+# shellcheck disable=SC2086
+for d in ${PW_LANG_ROOTS:-/var/www /srv /opt /usr/local /usr/share /home /root}; do
   if [ -d "$d" ]; then croots+=("$d"); fi
 done
 
@@ -76,11 +137,16 @@ tmp=$(mktemp "$outdir/.lang.XXXXXX")
 trap 'rm -rf "$work"; rm -f "$tmp"' EXIT
 
 # Paths owned by dpkg, sorted (also the usrmerge /lib spelling of /usr/lib).
-if ! compgen -G '/var/lib/dpkg/info/*.list' >/dev/null; then
+dpkglists=${PW_LANG_DPKG_LISTS:-/var/lib/dpkg/info/*.list}
+if ! compgen -G "$dpkglists" >/dev/null; then
   echo "no dpkg file lists found" >&2
   exit 1
 fi
-cat /var/lib/dpkg/info/*.list | sed -e 'p' -e 's|^/usr/lib/|/lib/|' | sort -u >"$work/owned"
+# shellcheck disable=SC2086  # a glob on purpose
+cat $dpkglists | sed -e 'p' -e 's|^/usr/lib/|/lib/|' | sort -u >"$work/owned"
+
+# Lockfile names (cargo, golang, maven), found below the python/npm roots.
+lockre='.*/(Cargo\.lock|go\.mod|pom\.xml|[A-Za-z0-9._-]*gradle\.lockfile)'
 
 # Candidate metadata files. Only plain file names (the -regex) so that a hostile
 # directory name cannot inject lines or fields; .git and caches are not descended.
@@ -109,12 +175,52 @@ if [ "${#croots[@]}" -gt 0 ]; then
     \( -path '*/vendor/composer/installed.json' -o -path '*/vendor/composer/installed.php' \
        -o -regex '.*/version/[0-9][A-Za-z0-9.+_-]*' \) -print >>"$work/cand" 2>"$work/find.err" || find_failed
 fi
+# lockfiles: cargo, golang, maven (pom.xml, gradle.lockfile), then jars and unpacked
+# pom.properties. Dependency caches are not descended (they hold other projects' files).
+: >"$work/jarcand"
+if [ "${#roots[@]}" -gt 0 ]; then
+  find "${roots[@]}" -maxdepth "$DEPTH" \
+    "${prune[@]}" \( -name node_modules -o -name vendor -o -path '*/pkg/mod' -o -name .m2 -o -name .gradle \
+                      -o -path '*/.cargo/registry' \) -prune -o \
+    -type f -regex '/[A-Za-z0-9._+/@-]*' \
+    \( -name Cargo.lock -o -name go.mod -o -name pom.xml -o -name '*gradle.lockfile' \) -print >>"$work/cand" 2>"$work/find.err" || find_failed
+  find "${roots[@]}" -maxdepth "$DEPTH" \
+    "${prune[@]}" \( -name node_modules -o -name .m2 -o -name .gradle -o -path '*/.cargo/registry' \) -prune -o \
+    -type f -regex '/[A-Za-z0-9._+/@-]*' \
+    \( -name '*.jar' -o -name '*.war' -o -path '*/META-INF/maven/*/*/pom.properties' \) -print >>"$work/jarcand" 2>"$work/find.err" || find_failed
+fi
+# plugins of web applications (off by default): metadata files only
+: >"$work/pcand"
+ptrunc=0
+if [ "$PLUGINS" = 1 ] && [ "${#croots[@]}" -gt 0 ]; then
+  find "${croots[@]}" -maxdepth "$DEPTH" \
+    "${prune[@]}" -name node_modules -prune -o \
+    -type f -regextype posix-extended -regex '/[A-Za-z0-9._+/@-]*' \
+    \( -regex '.*/wp-content/plugins/[^/]+\.php' -o -regex '.*/wp-content/plugins/[^/]+/[^/]+\.php' \
+       -o -regex '.*/wp-content/themes/[^/]+/style\.css' \
+       -o -regex '.*/(modules|themes|profiles)/([^/]+/)*[^/]+\.info\.yml' \
+       -o -regex '.*/(custom_)?apps/[^/]+/appinfo/info\.xml' \
+       -o -regex '.*/plugins/[^/]+/setup\.php' \
+       -o -regex '.*/administrator/components/com_[^/]+/[^/]+\.xml' \
+       -o -regex '.*/modules/mod_[^/]+/mod_[^/]+\.xml' \
+       -o -regex '.*/plugins/[^/]+/[^/]+/[^/]+\.xml' \
+       -o -regex '.*/templates/[^/]+/templateDetails\.xml' \
+       -o -regex '.*/(mod|blocks|local|theme|auth|enrol|filter|report|repository|qtype|format|admin/tool)/[^/]+/version\.php' \
+       -o -regex '.*/lib/moodlelib\.php' \) -print >"$work/pcand" 2>"$work/find.err" || find_failed
+  sort -u "$work/pcand" | comm -23 - "$work/owned" >"$work/pcand.sorted"
+  if [ "$(wc -l <"$work/pcand.sorted")" -gt "$MAXPLUGFILES" ]; then
+    ptrunc=1
+  fi
+  grep -E '/lib/moodlelib\.php$' "$work/pcand.sorted" >"$work/moodle" || : >"$work/moodle"
+  grep -vE '/lib/moodlelib\.php$' "$work/pcand.sorted" | sed -n "1,${MAXPLUGFILES}p" >"$work/pfiles" || : >"$work/pfiles"
+fi
 sort -u "$work/cand" >"$work/cand.sorted"
 comm -23 "$work/cand.sorted" "$work/owned" >"$work/all"
 # Version markers are only data for the composer root (awk BEGIN reads them);
 # they hold no content that is parsed.
 grep -E '/version/[0-9][A-Za-z0-9.+_-]*$' "$work/all" >"$work/markers" || : >"$work/markers"
-grep -vE '/version/[0-9][A-Za-z0-9.+_-]*$' "$work/all" >"$work/files" || : >"$work/files"
+grep -vE '/version/[0-9][A-Za-z0-9.+_-]*$' "$work/all" | grep -vE "^$lockre\$" >"$work/files" || : >"$work/files"
+grep -E "^$lockre\$" "$work/all" >"$work/lockfiles" || : >"$work/lockfiles"
 
 # One awk over all files. Prints "eco name version path" (space separated: every
 # field is validated to contain no whitespace).
@@ -224,24 +330,590 @@ if [ -s "$work/files" ]; then
   ' <"$work/files" >"$work/found" 2>/dev/null || { echo "metadata scan failed" >&2; exit 1; }
 fi
 
+# Lockfiles (cargo, golang, maven): one awk reads each file itself (bounded size and line
+# count, see the header). Sizes come from stat; a file that is gone is "not read".
+: >"$work/locksizes"
+if [ -s "$work/lockfiles" ]; then
+  xargs -d '\n' stat -c '%s %n' <"$work/lockfiles" >"$work/locksizes" 2>/dev/null || :
+fi
+if [ -s "$work/lockfiles" ]; then
+  cat >"$work/lock.awk" <<'AWK'
+# Reads a list of lockfile paths (one per record), parses each in place with getline
+# and prints "eco name version path" rows (the same format as the metadata awk).
+# A file that is too big, unreadable or incomplete adds "eco unparsed-lockfile unknown path".
+BEGIN {
+  while ((getline l < sizes) > 0) { n = index(l, " "); size[substr(l, n + 1)] = substr(l, 1, n - 1) + 0 }
+  close(sizes)
+}
+function okver(v) { return v ~ /^[A-Za-z0-9][A-Za-z0-9.+_~!-]*$/ && length(v) <= 64 }
+# emit one package; returns 0 when name or version is not acceptable (the file is then incomplete)
+function emit(eco, n, v, p) {
+  if (!okver(v)) return 0
+  if (eco == "cargo" && !(n ~ /^[A-Za-z0-9_][A-Za-z0-9_-]*$/ && length(n) <= 64)) return 0
+  if (eco == "golang" && !(n ~ /^[A-Za-z0-9][A-Za-z0-9._~\/-]*$/ && length(n) <= 214)) return 0
+  if (eco == "maven" && !(n ~ /^[A-Za-z0-9_][A-Za-z0-9._-]*:[A-Za-z0-9_][A-Za-z0-9._-]*$/ && length(n) <= 200)) return 0
+  print eco, n, v, p
+  return 1
+}
+function bad(eco, p) { print eco, "unparsed-lockfile", "unknown", p }
+function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+function unq(s) { sub(/^"/, "", s); sub(/"$/, "", s); return s }
+
+# ---- Cargo.lock ----
+function cargo_flush() {
+  if (cin && csrc != "") { if (cname == "" || cver == "" || !emit("cargo", cname, cver, cpath)) cok = 0 }
+  cname = cver = csrc = ""
+}
+function parse_cargo(p,   line, r, cnt, npk) {
+  cpath = p; cin = 0; cok = 1; cname = cver = csrc = ""; cnt = 0; npk = 0
+  while ((r = (getline line < p)) > 0) {
+    if (++cnt > 300000) { cok = 0; break }
+    line = trim(line)
+    if (line == "[[package]]") { cargo_flush(); cin = 1; npk++; continue }
+    if (line ~ /^\[/) { cargo_flush(); cin = 0; continue }
+    if (!cin) continue
+    if (line ~ /^name = "[^"\\]*"$/) cname = unq(substr(line, 8))
+    else if (line ~ /^version = "[^"\\]*"$/) cver = unq(substr(line, 11))
+    else if (line ~ /^source = "[^"\\]*"$/) csrc = unq(substr(line, 10))
+  }
+  if (r < 0) cok = 0
+  close(p)
+  cargo_flush()
+  if (npk == 0) cok = 0
+  if (!cok) bad("cargo", p)
+}
+
+# ---- go.mod ----
+function go_req(line, p,   f, n) {
+  # "module version" (comment already removed)
+  n = split(line, f, /[ \t]+/)
+  if (n != 2 || f[2] !~ /^v[0-9]/ || !emit("golang", f[1], f[2], p)) return 0
+  return 1
+}
+function parse_gomod(p,   line, r, cnt, ok, inblock, blk, hasmod, gov, minor, repl, c) {
+  ok = 1; inblock = 0; blk = ""; hasmod = 0; gov = ""; repl = 0; cnt = 0
+  while ((r = (getline line < p)) > 0) {
+    if (++cnt > 100000) { ok = 0; break }
+    sub(/[ \t]*\/\/.*$/, "", line)
+    line = trim(line)
+    if (line == "") continue
+    if (inblock) {
+      if (line == ")") { inblock = 0; continue }
+      if (blk == "require") { if (!go_req(line, p)) ok = 0 }
+      else if (blk == "replace") repl = 1
+      continue
+    }
+    if (line ~ /^[a-z]+[ \t]*\($/) { blk = line; sub(/[ \t]*\($/, "", blk); inblock = 1; if (blk == "replace") repl = 1; continue }
+    if (line ~ /^module[ \t]/) { hasmod = 1; continue }
+    if (line ~ /^go[ \t]+[0-9]/) { gov = trim(substr(line, 3)); continue }
+    if (line ~ /^require[ \t]/) { if (!go_req(trim(substr(line, 8)), p)) ok = 0; continue }
+    if (line ~ /^replace[ \t]/) { repl = 1; continue }
+    if (line ~ /^(toolchain|godebug|exclude|retract|tool|ignore)[ \t]/) continue
+    ok = 0
+  }
+  if (r < 0 || inblock) ok = 0
+  close(p)
+  if (!hasmod) ok = 0
+  # Go 1.17 and later list every module of the build in go.mod (older ones omit indirect ones)
+  c = 0
+  if (match(gov, /^1\.[0-9]+/)) { minor = substr(gov, 3, RLENGTH - 2) + 0; c = (minor >= 17) }
+  if (!ok || !c || repl) bad("golang", p)
+}
+
+# ---- gradle.lockfile ----
+function parse_gradle(p,   line, r, cnt, ok, a, n) {
+  ok = 1; cnt = 0
+  while ((r = (getline line < p)) > 0) {
+    if (++cnt > 300000) { ok = 0; break }
+    line = trim(line)
+    if (line == "" || line ~ /^#/ || line ~ /^empty=/) continue
+    n = split(line, a, /[:=]/)
+    if (n < 3 || line !~ /^[^:=]+:[^:=]+:[^:=]+=/ || !emit("maven", a[1] ":" a[2], a[3], p)) ok = 0
+  }
+  if (r < 0) ok = 0
+  close(p)
+  if (!ok) bad("maven", p)
+}
+
+# ---- pom.xml ----
+# A small tag scanner (no XML library): enough for the dependency lists of real POMs.
+# Comments are removed; CDATA, odd element names and unbalanced tags make the file "not parsed".
+function pom_isdep(pa) {
+  return pa == "project/dependencies/dependency" || pa == "project/dependencyManagement/dependencies/dependency" ||
+         pa == "project/profiles/profile/dependencies/dependency" || pa == "project/profiles/profile/dependencyManagement/dependencies/dependency"
+}
+function pom_text(t) { if (depth > 0 && length(txt[depth]) < 600) txt[depth] = txt[depth] t }
+function pom_close(   pa, v, k) {
+  pa = ppath[depth]; v = trim(txt[depth])
+  if (pa ~ /^project\/properties\/[^\/]+$/) { k = pa; sub(/^project\/properties\//, "", k); prop[k] = v }
+  else if (pa == "project/version") pver = v
+  else if (pa == "project/groupId") pgid = v
+  else if (pa == "project/parent/version") parver = v
+  else if (pa == "project/parent/groupId") pargid = v
+  else if (depth > 1 && pa ~ /\/dependency\/(groupId|artifactId|version)$/ && pom_isdep(ppath[depth - 1])) {
+    k = pa; sub(/^.*\/dependency\//, "", k)
+    if (k == "groupId") dg = v; else if (k == "artifactId") da = v; else dv = v
+  } else if (pom_isdep(pa)) {
+    nd++; DG[nd] = dg; DA[nd] = da; DV[nd] = dv; DM[nd] = (pa ~ /dependencyManagement/)
+  }
+}
+function pom_tag(tag,   nm, sc) {
+  if (tag ~ /^<[?!]/) return
+  if (tag ~ /^<\//) {
+    nm = trim(substr(tag, 3, length(tag) - 3))
+    if (depth < 1 || stk[depth] != nm) { pbad = 1; return }
+    pom_close(); depth--
+    return
+  }
+  sc = (tag ~ /\/>$/) ? 1 : 0
+  nm = trim(substr(tag, 2, length(tag) - 2 - sc)); sub(/[ \t\r].*$/, "", nm)
+  if (nm == "" || nm ~ /[^A-Za-z0-9._:-]/) { pbad = 1; return }
+  depth++; stk[depth] = nm; ppath[depth] = (depth == 1 ? nm : ppath[depth - 1] "/" nm); txt[depth] = ""
+  if (depth == 1) { if (nm != "project") pbad = 1; sawproj = 1 }
+  if (pom_isdep(ppath[depth])) { dg = ""; da = ""; dv = "" }
+  if (sc) { pom_close(); depth-- }
+}
+function pom_feed(s,   t, tg, i) {
+  pend = pend s " "
+  while (match(pend, /<[^<>]*>/)) {
+    t = substr(pend, 1, RSTART - 1); tg = substr(pend, RSTART, RLENGTH); pend = substr(pend, RSTART + RLENGTH)
+    pom_text(t); pom_tag(tg)
+  }
+  if ((i = index(pend, "<")) > 0) { pom_text(substr(pend, 1, i - 1)); pend = substr(pend, i) }
+  else { pom_text(pend); pend = "" }
+  if (length(pend) > 100000) pbad = 1
+}
+# ${name} from the file's own properties and project/parent coordinates; "" = unresolved
+function pom_resolve(s,   it, k, v) {
+  for (it = 0; it < 8 && s ~ /\$\{/; it++) {
+    if (!match(s, /\$\{[^}]*\}/)) return ""
+    k = substr(s, RSTART + 2, RLENGTH - 3)
+    if (k in prop) v = prop[k]
+    else if (k == "project.version" || k == "pom.version" || k == "version") v = (pver != "" ? pver : parver)
+    else if (k == "project.groupId" || k == "pom.groupId" || k == "groupId") v = (pgid != "" ? pgid : pargid)
+    else if (k == "project.parent.version") v = parver
+    else return ""
+    s = substr(s, 1, RSTART - 1) v substr(s, RSTART + RLENGTH)
+  }
+  return (s ~ /\$\{/ ? "" : s)
+}
+function parse_pom(p,   line, r, cnt, i, ok, g, a, v) {
+  delete prop; delete stk; delete ppath; delete txt; delete DG; delete DA; delete DV; delete DM; delete MV
+  depth = 0; nd = 0; pbad = 0; sawproj = 0; pend = ""; pver = ""; pgid = ""; parver = ""; pargid = ""; incom = 0; cnt = 0; ok = 1
+  while ((r = (getline line < p)) > 0) {
+    if (++cnt > 60000 || pbad) { ok = 0; break }
+    if (index(line, "<![CDATA[") > 0) { ok = 0; break }
+    # strip comments (they may span lines)
+    while (line != "") {
+      if (incom) { i = index(line, "-->"); if (!i) { line = ""; break } line = substr(line, i + 3); incom = 0; continue }
+      i = index(line, "<!--")
+      if (!i) { pom_feed(line); line = ""; break }
+      pom_feed(substr(line, 1, i - 1)); line = substr(line, i + 4); incom = 1
+    }
+  }
+  if (r < 0) ok = 0
+  close(p)
+  if (pbad || incom || depth != 0 || !sawproj) ok = 0
+  if (ok) {
+    for (i = 1; i <= nd; i++) if (DM[i]) { v = pom_resolve(DV[i]); g = pom_resolve(DG[i]); a = pom_resolve(DA[i]); if (g != "" && a != "" && v != "") MV[g ":" a] = v }
+    for (i = 1; i <= nd; i++) {
+      if (DM[i]) continue
+      g = pom_resolve(DG[i]); a = pom_resolve(DA[i]); v = pom_resolve(DV[i])
+      if (v == "" && ((g ":" a) in MV)) v = MV[g ":" a]
+      if (g == "" || a == "" || v == "" || v !~ /^[0-9]/ || !emit("maven", g ":" a, v, p)) ok = 0
+    }
+  }
+  if (!ok) bad("maven", p)
+}
+
+# ---- one record = one file ----
+{
+  path = $0
+  if (path ~ /\/Cargo\.lock$/) { eco = "cargo"; lim = 8388608 }
+  else if (path ~ /\/go\.mod$/) { eco = "golang"; lim = 1048576 }
+  else if (path ~ /\/pom\.xml$/) { eco = "maven"; lim = 2097152 }
+  else { eco = "maven"; lim = 8388608 }
+  if (!(path in size) || size[path] > lim) { bad(eco, path); next }
+  if (eco == "cargo") parse_cargo(path)
+  else if (eco == "golang") parse_gomod(path)
+  else if (path ~ /\/pom\.xml$/) parse_pom(path)
+  else parse_gradle(path)
+}
+AWK
+  timeout 120 awk -v sizes="$work/locksizes" -f "$work/lock.awk" <"$work/lockfiles" >>"$work/found" 2>/dev/null ||
+    { echo "lockfile scan failed" >&2; exit 1; }
+fi
+
+# Maven metadata of built artifacts. Unpacked pom.properties files are read as they are, jars and
+# wars with "unzip -p" (members are never extracted or run). A listing of the jar finds nested
+# jars (Spring Boot, war), whose content is not read: the jar is then not a complete list.
+sort -u "$work/jarcand" | comm -23 - "$work/owned" >"$work/jarlist"
+: >"$work/jarprops"
+nonce="@@$RANDOM$RANDOM$RANDOM$RANDOM"
+njar=0
+start=$SECONDS
+have_unzip=0
+if command -v unzip >/dev/null 2>&1; then have_unzip=1; fi
+while IFS= read -r f; do
+  case "$f" in
+    */META-INF/maven/*/*/pom.properties)
+      # plain file: at most 64 lines of at most 1 KiB each
+      printf '%s J %s\n' "$nonce" "$f" >>"$work/jarprops"
+      head -n 64 -- "$f" 2>/dev/null | cut -c 1-1024 >>"$work/jarprops" || :
+      printf '%s E\n' "$nonce" >>"$work/jarprops"
+      continue ;;
+  esac
+  njar=$((njar + 1))
+  printf '%s J %s\n' "$nonce" "$f" >>"$work/jarprops"
+  if [ "$njar" -gt "$MAXJARS" ] || [ $((SECONDS - start)) -gt "$JARBUDGET" ] || [ "$have_unzip" -eq 0 ]; then
+    printf '%s X\n%s E\n' "$nonce" "$nonce" >>"$work/jarprops" # not read
+    continue
+  fi
+  jsize=$(stat -c %s -- "$f" 2>/dev/null || echo 0)
+  if [ "$jsize" -le 0 ] || [ "$jsize" -gt 536870912 ] || ! listing=$(timeout 10 unzip -Z1 -- "$f" 2>/dev/null); then
+    printf '%s X\n%s E\n' "$nonce" "$nonce" >>"$work/jarprops"
+    continue
+  fi
+  case $'\n'"$listing"$'\n' in
+    *$'\n'BOOT-INF/lib/*.jar$'\n'* | *$'\n'WEB-INF/lib/*.jar$'\n'* | *$'\n'APP-INF/lib/*.jar$'\n'* | *$'\n'lib/*.jar$'\n'*)
+      printf '%s X\n' "$nonce" >>"$work/jarprops" ;;
+  esac
+  # unzip exits 11 when no member matches: that is a jar without Maven metadata
+  case $'\n'"$listing"$'\n' in
+    *$'\n'META-INF/maven/*/pom.properties$'\n'*)
+      timeout 10 unzip -p -- "$f" 'META-INF/maven/*/*/pom.properties' 2>/dev/null | head -c 262144 | cut -c 1-1024 >>"$work/jarprops" || :
+      ;;
+    *) printf '%s X\n' "$nonce" >>"$work/jarprops" ;;
+  esac
+  printf '%s E\n' "$nonce" >>"$work/jarprops"
+done <"$work/jarlist"
+if [ -s "$work/jarprops" ]; then
+  # shellcheck disable=SC2016  # awk program, no shell expansion wanted
+  awk -v nonce="$nonce" '
+    function flush() {
+      if (!inj) return
+      if (g != "" || a != "" || v != "") {
+        if (g ~ /^[A-Za-z0-9_][A-Za-z0-9._-]*$/ && a ~ /^[A-Za-z0-9_][A-Za-z0-9._-]*$/ &&
+            v ~ /^[A-Za-z0-9][A-Za-z0-9.+_~!-]*$/ && length(g) <= 99 && length(a) <= 99 && length(v) <= 64)
+          print "maven", g ":" a, v, path
+        else x = 1
+      }
+      g = a = v = ""
+    }
+    $1 == nonce && $2 == "J" { inj = 1; path = substr($0, length(nonce) + 4); g = a = v = ""; x = 0; got = 0; next }
+    $1 == nonce && $2 == "X" { x = 1; next }
+    $1 == nonce && $2 == "E" {
+      flush()
+      # no usable record, or a flagged one: the jar is not a complete list
+      if (x || !got) print "maven", "unparsed-lockfile", "unknown", path
+      inj = 0; next
+    }
+    !inj { next }
+    {
+      sub(/\r$/, "")
+      if (match($0, /^(groupId|artifactId|version)=/)) {
+        k = substr($0, 1, RLENGTH - 1); val = substr($0, RLENGTH + 1)
+        # a key seen twice starts the next artifact record (shaded jars hold many)
+        if ((k == "groupId" && g != "") || (k == "artifactId" && a != "") || (k == "version" && v != "")) { flush() }
+        if (k == "groupId") g = val; else if (k == "artifactId") a = val; else v = val
+        got = 1
+      }
+    }
+  ' "$work/jarprops" >>"$work/found" 2>/dev/null || { echo "jar scan failed" >&2; exit 1; }
+fi
+
+# Compiled programs without a lockfile: Go build info and Rust cargo-auditable data. Off unless
+# PW_LANG_BINARIES=1 (the unit file reads /etc/patchsight/lang-scan.env). Files are only read,
+# never run. A Go or Rust program that gives no readable dependency list becomes a marker row.
+bintrunc=0
+# "tail | head -c" ends the writer with SIGPIPE: the pipelines below must not fail for that
+set +o pipefail
+if [ "${PW_LANG_BINARIES:-0}" = 1 ] && [ "${#roots[@]}" -gt 0 ]; then
+  MAXBIN=3000    # candidate programs; more are cut and "@truncated 1" is set
+  BINBUDGET=240  # seconds for all programs together
+  gomagic=$(printf '\377 Go buildinf:')
+
+  # Prints rows "golang name version path" for one Go program (the Go version as module "stdlib").
+  # Exit status 1: the build info cannot be read.
+  go_scan() {
+    local f=$1 off hdr l gv m nb i b sentinel
+    off=$(timeout 20 grep -a -b -o -F -m1 -- "$gomagic" "$f" 2>/dev/null | head -n1 | cut -d: -f1) || return 1
+    case "$off" in '' | *[!0-9]*) return 1 ;; esac
+    # shellcheck disable=SC2207
+    hdr=($(tail -c +$((off + 1)) -- "$f" 2>/dev/null | head -c 200 | od -An -v -tu1)) || return 1
+    [ "${#hdr[@]}" -ge 40 ] || return 1
+    # flag bit 2: version and module text follow inline (Go 1.18 and later); older files hold pointers
+    [ $((hdr[15] & 2)) -ne 0 ] || return 1
+    l=${hdr[32]}
+    [ "$l" -ge 3 ] && [ "$l" -lt 128 ] || return 1
+    gv=$(tail -c +$((off + 1 + 33)) -- "$f" 2>/dev/null | head -c "$l")
+    [[ "$gv" =~ ^go(1\.[0-9]+(\.[0-9]+)?((rc|beta)[0-9]+)?)([[:space:]].*)?$ ]] || return 1
+    gv=${BASH_REMATCH[1]}
+    if [[ "$gv" =~ ^1\.[0-9]+$ ]]; then gv="$gv.0"; fi
+    printf 'golang stdlib %s %s\n' "$gv" "$f"
+    # module text: a varint length, 16 marker bytes, tab separated lines, 16 marker bytes
+    m=0; nb=0
+    for ((i = 0; i < 4; i++)); do
+      b=${hdr[33 + l + i]:-}
+      [ -n "$b" ] || return 1
+      m=$((m + ((b & 127) << (7 * i)))); nb=$((nb + 1))
+      if [ "$b" -lt 128 ]; then break; fi
+    done
+    if [ "$m" -eq 0 ]; then return 0; fi
+    [ "$m" -ge 33 ] && [ "$m" -le 4194304 ] || return 1
+    sentinel=$(tail -c +$((off + 1 + 33 + l + nb)) -- "$f" 2>/dev/null | head -c 16 | od -An -v -tx1 | tr -d ' \n')
+    [ "$sentinel" = 3077af0c9274080241e1c107e6d618e6 ] || return 1
+    tail -c +$((off + 1 + 33 + l + nb + 16)) -- "$f" 2>/dev/null | head -c $((m - 32)) | awk -F'\t' -v p="$f" '
+      function flush() {
+        if (!have) return
+        have = 0
+        if (v ~ /^v[0-9][A-Za-z0-9.+_~!-]*$/ && length(v) <= 64 && n ~ /^[A-Za-z0-9][A-Za-z0-9._~\/-]*$/ && length(n) <= 214) print "golang", n, v, p
+        else bad = 1
+      }
+      $1 == "dep" { flush(); n = $2; v = $3; have = 1; next }
+      $1 == "=>" { if (have) { n = $2; v = $3 }; next }  # replaced module: the replacement is what is built
+      END { flush(); if (bad) exit 3 }
+    ' || return 1
+  }
+
+  # Prints rows "cargo name version path" for one Rust program with a cargo-auditable ".dep-v0"
+  # section (a zlib compressed JSON list). Exit status 1: no readable list.
+  rust_scan() {
+    local f=$1 id shoff shent shnum shstr rows str soff ssize sec off size
+    id=$(od -An -v -tu1 -j4 -N2 -- "$f" 2>/dev/null | tr -s ' ') || return 1
+    [ "$id" = " 2 1" ] || return 1 # ELF64, little endian
+    shoff=$(od -An -v -tu8 -j40 -N8 -- "$f" | tr -d ' ')
+    shent=$(od -An -v -tu2 -j58 -N2 -- "$f" | tr -d ' ')
+    shnum=$(od -An -v -tu2 -j60 -N2 -- "$f" | tr -d ' ')
+    shstr=$(od -An -v -tu2 -j62 -N2 -- "$f" | tr -d ' ')
+    [ "$shent" = 64 ] && [ "${shnum:-0}" -gt 0 ] && [ "$shnum" -le 200 ] && [ "${shstr:-0}" -lt "$shnum" ] &&
+      [ "${shoff:-0}" -gt 0 ] || return 1
+    rows=$(od -An -v -tu8 -w64 -j "$shoff" -N $((shnum * 64)) -- "$f" 2>/dev/null) || return 1
+    # file offset and size of the section name table (words of a section header: name|type<<32, flags,
+    # address, offset, size, ...)
+    str=$(printf '%s\n' "$rows" | awk -v idx="$shstr" 'NR == idx + 1 { print $4, $5 }')
+    soff=${str% *}; ssize=${str#* }
+    [ -n "$soff" ] && [ "$ssize" -gt 0 ] && [ "$ssize" -le 65536 ] || return 1
+    sec=$( { printf '%s\n' "$rows"; echo '--'; od -An -v -tu1 -w1 -j "$soff" -N "$ssize" -- "$f"; } | awk '
+      $1 == "--" { instr = 1; next }
+      !instr { nm[NR] = $1 % 4294967296; so[NR] = $4; ss[NR] = $5; cnt = NR; next }
+      { S = S ($1 == 0 ? "|" : sprintf("%c", $1 + 0)) }
+      END { for (i = 1; i <= cnt; i++) if (substr(S, nm[i] + 1, 8) == ".dep-v0|") { print so[i], ss[i]; exit } }
+    ') || return 1
+    [ -n "$sec" ] || return 1
+    off=${sec% *}; size=${sec#* }
+    [ "$size" -gt 8 ] && [ "$size" -le 4194304 ] || return 1
+    # zlib data: skip the 2 byte header, put a gzip header in front (gzip then writes the data
+    # and only complains about the missing trailer)
+    { printf '\037\213\010\000\000\000\000\000\000\003'; tail -c +$((off + 1)) -- "$f" | head -c "$size" | tail -c +3; } |
+      gzip -dc 2>/dev/null | head -c 16777216 | awk -v p="$f" '
+        BEGIN { RS = "\001" }
+        function okname(n) { return n ~ /^[A-Za-z0-9_][A-Za-z0-9_-]*$/ && length(n) <= 64 }
+        function okver(v) { return v ~ /^[A-Za-z0-9][A-Za-z0-9.+_~!-]*$/ && length(v) <= 64 }
+        function fld(s, k,   r) {
+          if (!match(s, "\"" k "\":\"[^\"\\\\]*\"")) return ""
+          r = substr(s, RSTART + length(k) + 4, RLENGTH - length(k) - 5)
+          return r
+        }
+        { if ($0 !~ /^\{"packages":\[/) exit 3
+          n = split($0, el, /\},\{/)
+          for (i = 1; i <= n; i++) {
+            nm = fld(el[i], "name"); v = fld(el[i], "version"); src = fld(el[i], "source")
+            if (nm == "" && v == "") continue
+            if (src == "local") continue          # the crates of the workspace itself
+            if (!okname(nm) || !okver(v)) { bad = 1; continue }
+            print "cargo", nm, v, p; got++
+          }
+        }
+        END { if (bad || !got) exit 3 }
+      ' || return 1
+  }
+
+  # find executables of a plausible size (a Go or Rust program is never tiny); dpkg files are skipped
+  : >"$work/bincand"
+  find "${roots[@]}" -maxdepth "$DEPTH" \
+    "${prune[@]}" \( -name .m2 -o -name .gradle -o -path '*/.cargo/registry' -o -path '*/pkg/mod' \) -prune -o \
+    -type f -perm /111 -size +100k -size -262144k -regex '/[A-Za-z0-9._+/@-]*' -print >>"$work/bincand" 2>"$work/find.err" || find_failed
+  sort -u "$work/bincand" | comm -23 - "$work/owned" >"$work/binlist"
+  if [ "$(wc -l <"$work/binlist")" -gt "$MAXBIN" ]; then
+    head -n "$MAXBIN" "$work/binlist" >"$work/binlist.cut"
+    mv -f "$work/binlist.cut" "$work/binlist"
+    bintrunc=1
+  fi
+  # one grep pass keeps the files with a Go build info marker, a Rust toolchain path or a cargo-auditable section name
+  : >"$work/binhit"
+  if [ -s "$work/binlist" ]; then
+    rc=0
+    timeout "$BINBUDGET" xargs -d '\n' -n 20 grep -a -l -F -e "$gomagic" -e '/rustc/' -e '.dep-v0' -- \
+      <"$work/binlist" >"$work/binhit" 2>/dev/null || rc=$?
+    if [ "$rc" -eq 124 ]; then bintrunc=1; fi
+  fi
+  binstart=$SECONDS
+  while IFS= read -r f; do
+    if [ $((SECONDS - binstart)) -gt "$BINBUDGET" ]; then bintrunc=1; break; fi
+    magic=$(head -c 4 -- "$f" 2>/dev/null | od -An -v -tx1 | tr -d ' \n') || continue
+    [ "$magic" = 7f454c46 ] || continue # ELF only
+    if timeout 20 grep -a -q -F -- "$gomagic" "$f" 2>/dev/null; then
+      if ! go_scan "$f" >"$work/bin.out" 2>/dev/null; then
+        printf 'golang unparsed-lockfile unknown %s\n' "$f" >>"$work/found"
+      fi
+      cat "$work/bin.out" >>"$work/found"
+    else
+      if ! rust_scan "$f" >"$work/bin.out" 2>/dev/null; then
+        printf 'cargo unparsed-lockfile unknown %s\n' "$f" >>"$work/found"
+      fi
+      cat "$work/bin.out" >>"$work/found"
+    fi
+  done <"$work/binhit"
+fi
+set -o pipefail
+
+# Plugins of web applications: one awk over the metadata files. Prints
+# "plugin <app>/<kind>/<slug> <version> <path>". Only the head of each file is read.
+if [ -s "$work/pfiles" ]; then
+  # shellcheck disable=SC2016  # awk program, no shell expansion wanted
+  xargs -d '\n' -n 500 awk -v moodle="$work/moodle" '
+    BEGIN {
+      while ((getline m < moodle) > 0) { sub(/\/lib\/moodlelib\.php$/, "", m); mroot[m] = 1 }
+      close(moodle)
+    }
+    # value between the first pair of quotes after the first "=" or ":" ("" = none)
+    function quoted(s) {
+      if (!match(s, /[\047"][^\047"]*[\047"]/)) return ""
+      return substr(s, RSTART + 1, RLENGTH - 2)
+    }
+    function trim(v) { gsub(/^[ \t]+/, "", v); gsub(/[ \t\r]+$/, "", v); return v }
+    function emit(app, kind, slug, ver, p) {
+      if (slug !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/ || length(slug) > 100) return
+      if (ver !~ /^[A-Za-z0-9][A-Za-z0-9.+_~!-]*$/ || length(ver) > 64) ver = "unknown"
+      print "plugin", app "/" kind "/" slug, ver, p
+    }
+    function flush(   slug, m, t, c, dir, ver) {
+      if (file == "") return
+      if (ft == "wpp") {
+        if (pn) emit("wordpress", "plugin", wslug, pv == "" ? "unknown" : pv, file)
+      } else if (ft == "wpt") {
+        if (pn) emit("wordpress", "theme", wslug, pv == "" ? "unknown" : pv, file)
+      } else if (ft == "drupal") {
+        if ((dtype == "module" || dtype == "theme" || dtype == "profile") && pv != "VERSION") {
+          slug = file; sub(/^.*\//, "", slug); sub(/\.info\.yml$/, "", slug)
+          emit("drupal", dtype, slug, pv == "" ? "unknown" : pv, file)
+        }
+      } else if (ft == "nc") {
+        if (pn) emit("nextcloud", "app", pn_id, pv == "" ? "unknown" : pv, file)
+      } else if (ft == "glpi") {
+        if (pn) { slug = file; sub(/\/setup\.php$/, "", slug); sub(/^.*\//, "", slug); emit("glpi", "plugin", tolower(slug), pv == "" ? "unknown" : pv, file) }
+      } else if (ft == "joomla") {
+        if (jtype != "") {
+          slug = ""
+          if (jtype == "component" && match(file, /\/administrator\/components\/com_[^\/]+\//)) { slug = substr(file, RSTART + 26, RLENGTH - 27) }
+          else if (jtype == "module" && match(file, /\/mod_[^\/]+\/[^\/]+\.xml$/)) { slug = substr(file, RSTART + 1); sub(/\/.*$/, "", slug) }
+          else if (jtype == "plugin" && match(file, /\/plugins\/[^\/]+\/[^\/]+\/[^\/]+\.xml$/)) {
+            slug = substr(file, RSTART + 9); sub(/\/[^\/]+\.xml$/, "", slug); gsub(/\//, "_", slug); slug = "plg_" slug
+          } else if (jtype == "template" && match(file, /\/templates\/[^\/]+\/templateDetails\.xml$/)) {
+            slug = substr(file, RSTART + 11); sub(/\/.*$/, "", slug); slug = "tpl_" slug
+          }
+          if (slug != "") emit("joomla", jtype, slug, pv == "" ? "unknown" : pv, file)
+        }
+      } else if (ft == "moodle") {
+        if (mseen) {
+          slug = file; sub(/\/version\.php$/, "", slug)
+          dir = slug; sub(/^.*\//, "", dir)
+          t = slug; sub(/\/[^\/]+$/, "", t); sub(/^.*\//, "", t)
+          if (t == "blocks") t = "block"
+          if (mcomp ~ /^[a-z0-9]+_[a-z0-9_]+$/) c = mcomp; else c = t "_" dir
+          ver = mrel != "" ? mrel : mver
+          emit("moodle", "plugin", c, ver == "" ? "unknown" : ver, file)
+        }
+      }
+    }
+    FNR == 1 {
+      flush()
+      file = FILENAME; ft = ""; lines = 0; lim = 120
+      pn = 0; pv = ""; dtype = ""; jtype = ""; mseen = 0; mcomp = mrel = mver = ""; pn_id = ""; jstart = 0
+      if (file ~ /\/wp-content\/plugins\/[^\/]+(\/[^\/]+)?\.php$/) {
+        ft = "wpp"; lim = 60
+        wslug = file; sub(/^.*\/wp-content\/plugins\//, "", wslug); sub(/\/.*$/, "", wslug); sub(/\.php$/, "", wslug)
+      } else if (file ~ /\/wp-content\/themes\/[^\/]+\/style\.css$/) {
+        ft = "wpt"; lim = 60
+        wslug = file; sub(/^.*\/wp-content\/themes\//, "", wslug); sub(/\/.*$/, "", wslug)
+      } else if (file ~ /\.info\.yml$/) {
+        if (file !~ /\/core\// && file !~ /\/tests?\//) ft = "drupal"
+      } else if (file ~ /\/appinfo\/info\.xml$/) ft = "nc"
+      else if (file ~ /\/plugins\/[^\/]+\/setup\.php$/) ft = "glpi"
+      else if (file ~ /\.xml$/) ft = "joomla"
+      else if (file ~ /\/version\.php$/) {
+        t = file; sub(/\/version\.php$/, "", t)
+        d = t; sub(/\/[^\/]+$/, "", d)         # the type directory
+        if (d ~ /\/admin\/tool$/) { sub(/\/admin\/tool$/, "", d) } else { sub(/\/[^\/]+$/, "", d) }
+        if (d in mroot) ft = "moodle"
+      }
+      if (ft == "") nextfile
+    }
+    { lines++; sub(/[ \t\r]+$/, "") }
+    lines > lim { nextfile }
+    ft == "wpp" || ft == "wpt" {
+      if (!pn && $0 ~ /^[ \t\/*#@]*(Plugin|Theme) Name:/) pn = 1
+      if (pv == "" && match($0, /^[ \t\/*#@]*Version:[ \t]*/)) {
+        v = substr($0, RLENGTH + 1); sub(/[ \t]*\*\/.*$/, "", v); pv = trim(v)
+      }
+      next
+    }
+    ft == "drupal" {
+      if (dtype == "" && $0 ~ /^type:/) { v = $0; sub(/^type:[ \t]*/, "", v); gsub(/[\047" \t]/, "", v); dtype = v }
+      if (pv == "" && $0 ~ /^version:/) { v = $0; sub(/^version:[ \t]*/, "", v); sub(/[ \t]*#.*$/, "", v); gsub(/[\047" \t]/, "", v); pv = v }
+      next
+    }
+    ft == "nc" {
+      if (pn_id == "" && match($0, /<id>[^<]*<\/id>/)) { pn_id = substr($0, RSTART + 4, RLENGTH - 9); pn = 1 }
+      if (pv == "" && match($0, /<version>[^<]*<\/version>/)) pv = trim(substr($0, RSTART + 9, RLENGTH - 19))
+      next
+    }
+    ft == "glpi" {
+      if ($0 ~ /define\([ \t]*[\047"]PLUGIN_[A-Za-z0-9_]+_VERSION[\047"]/) {
+        pn = 1
+        v = $0; sub(/^.*PLUGIN_[A-Za-z0-9_]+_VERSION[\047"][ \t]*,/, "", v); pv = quoted(v)
+      }
+      next
+    }
+    ft == "joomla" {
+      if (jtype == "" && !jstart && $0 ~ /<(extension|install)[ \t>]/) jstart = 1
+      if (jtype == "" && jstart && match($0, /type="[a-z]+"/)) {
+        t = substr($0, RSTART + 6, RLENGTH - 7)
+        if (t == "component" || t == "module" || t == "plugin" || t == "template") jtype = t
+      }
+      if (jtype != "" && pv == "" && match($0, /<version>[^<]*<\/version>/)) pv = trim(substr($0, RSTART + 9, RLENGTH - 19))
+      next
+    }
+    ft == "moodle" {
+      if ($0 ~ /^[ \t]*\$plugin->component[ \t]*=/) { v = $0; sub(/^[^=]*=/, "", v); mcomp = quoted(v); mseen = 1 }
+      if ($0 ~ /^[ \t]*\$plugin->release[ \t]*=/) { v = $0; sub(/^[^=]*=/, "", v); v = quoted(v); sub(/[ \t].*$/, "", v); mrel = v; mseen = 1 }
+      if ($0 ~ /^[ \t]*\$plugin->version[ \t]*=/) { v = $0; sub(/^[^=]*=/, "", v); gsub(/[^0-9]/, "", v); mver = v; mseen = 1 }
+      next
+    }
+    END { flush() }
+  ' <"$work/pfiles" >>"$work/found" 2>/dev/null || { echo "plugin scan failed" >&2; exit 1; }
+fi
+
 # Normalise python names like PEP 503 for deduplication only (Trivy side does
 # its own); dedupe by (ecosystem, name, version, role), keep the first path, count.
 {
   printf '#pw-v1 lang\n'
   printf '@generated\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  sort -k1,1 -k2,2 -k3,3 -k4,4 "$work/found" | awk -v max="$MAX" '
-    BEGIN { OFS = "\t" }
-    { key = $1 SUBSEP tolower($2) SUBSEP $3 SUBSEP ($1 == "composer" && $4 ~ /\/vendor\/composer\/installed\.php$/)
+  sort -k1,1 -k2,2 -k3,3 -k4,4 "$work/found" | awk -v max="$MAX" -v maxp="$MAXPLUG" -v ptrunc="$ptrunc" -v bintrunc="$bintrunc" '
+    BEGIN { OFS = "	"; trunc = (ptrunc + 0 || bintrunc + 0) ? 1 : 0 }
+    { key = $1 SUBSEP (($1 == "golang" || $1 == "maven") ? $2 : tolower($2)) SUBSEP $3 SUBSEP ($1 == "composer" && $4 ~ /\/vendor\/composer\/installed\.php$/)
       if (!(key in cnt)) { order[++n] = key; eco[key] = $1; nm[key] = $2; ver[key] = $3; path[key] = $4 }
       cnt[key]++ }
     END {
       for (i = 1; i <= n; i++) {
         k = order[i]
-        if (i > max) { trunc = 1; break }
-        lines[i] = eco[k] OFS nm[k] OFS ver[k] OFS path[k] OFS cnt[k]
+        if (eco[k] == "plugin") { if (++np > maxp) { trunc = 1; continue } }
+        else if (++nl > max) { trunc = 1; continue }
+        out[++m] = eco[k] OFS nm[k] OFS ver[k] OFS path[k] OFS cnt[k]
       }
       print "@truncated" OFS (trunc ? 1 : 0)
-      for (i = 1; i <= n && i <= max; i++) print lines[i]
+      for (i = 1; i <= m; i++) print out[i]
     }'
 } >"$tmp"
 chmod 0644 "$tmp"

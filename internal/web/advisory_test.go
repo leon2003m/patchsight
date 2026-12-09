@@ -72,7 +72,7 @@ func TestAdvisorySectionEscapesUntrustedText(t *testing.T) {
 		}
 	}
 	body := do(e, "GET", "/hosts/web1/software?origin=php", viewer, nil).Body.String()
-	for _, want := range []string{"not covered", "needs review", "GHSA-8888-9999-cccc"} {
+	for _, want := range []string{"Not scanned", "needs review", "GHSA-8888-9999-cccc"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("software page lacks %q", want)
 		}
@@ -94,7 +94,7 @@ func TestAdvisoryCoveredAndReasonsOnHostPage(t *testing.T) {
 	}
 	page := func() string { return do(e, "GET", "/hosts/web1/software?origin=php", viewer, nil).Body.String() }
 	// feature off
-	if b := page(); !strings.Contains(b, "not covered</span>: not configured") {
+	if b := page(); !strings.Contains(b, "Not scanned</span>: not configured") {
 		t.Errorf("off:\n%s", b)
 	}
 	e.st.SetAdvisoryPolicy(store.AdvisoryPolicy{Enabled: true, Interval: time.Hour, Apps: map[string]string{"glpi/glpi": "o/r"}})
@@ -105,7 +105,7 @@ func TestAdvisoryCoveredAndReasonsOnHostPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := page()
-	if !strings.Contains(b, "covered by the repository's advisories (0 finding(s))") || !strings.Contains(b, "a project without any shows") {
+	if !strings.Contains(b, "Covered, no findings<br><small>Only as good as") || !strings.Contains(b, "a project without any shows") {
 		t.Errorf("covered:\n%s", b)
 	}
 }

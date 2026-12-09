@@ -8,7 +8,8 @@
 #   test_skip_reboot  - TEST ONLY, default false. true detects and reports but never reboots
 #                       (the integration test runs in containers, which cannot reboot).
 # Detection: Debian family /var/run/reboot-required; RedHat family "dnf needs-restarting -r";
-# SUSE "zypper needs-rebooting"; Alpine: newest installed kernel in /lib/modules vs the running kernel.
+# SUSE "zypper needs-rebooting"; Alpine: newest installed kernel in /lib/modules vs the running kernel;
+# Arch Linux: the module directory of the running kernel in /usr/lib/modules is gone after a kernel upgrade.
 # After the reboot the play checks that the boot id changed.
 
 - name: Validate inputs (local, runs before any host is contacted)

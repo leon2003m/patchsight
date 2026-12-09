@@ -36,12 +36,27 @@ Why: a playbook must never guess. An unknown system makes it stop with a clear m
 | RedHat | RHEL, Rocky Linux, AlmaLinux, Oracle Linux, CentOS Stream (all version 8 and newer), Fedora, Amazon Linux 2023 | dnf |
 | SUSE | SLES, openSUSE Leap, openSUSE Tumbleweed | zypper |
 | Alpine | Alpine Linux | apk |
+| Arch | Arch Linux (not its derivatives such as Manjaro or Arch Linux ARM) | pacman |
 
 Not supported, and refused with a message:
 
-- Arch Linux and Gentoo.
+- Gentoo, and the Arch Linux derivatives (Manjaro, EndeavourOS, Arch Linux ARM).
 - CentOS 7, RHEL 7 and Amazon Linux 2. They use yum and are end of life.
 - Any other system.
+
+## Fix proposals for RPM hosts
+
+Why: PatchSight matches Red Hat family and SUSE hosts too (see [ARCHITECTURE.md](ARCHITECTURE.md#supported-distributions)).
+The playbooks above already work on them. They take the package manager of the host from the Ansible facts.
+
+- The fix plan of a proposal shows the copyable command for the package manager of the host. For the Red Hat family it
+  is `dnf upgrade --refresh <packages>`. For SUSE it is `zypper refresh && zypper update <packages>`. Both only upgrade
+  packages that are installed.
+- PatchSight checks with the update list of the host (`patchsight.rpm.updates`) that the fixed version is offered. If
+  it is not, the line says so and is not marked as clear.
+- A kernel package of an RPM host is a normal upgrade with a reboot hint. The host keeps the old kernel until you
+  remove it.
+- The playbook `os-update.yml` works as before. It updates all packages of the host.
 
 ## Safety rules in every playbook
 
@@ -74,8 +89,13 @@ What it does for each family:
 | SUSE Leap and SLES | `zypper update` | `zypper patch --category security` |
 | openSUSE Tumbleweed | `zypper dup` | Refused. |
 | Alpine | `apk upgrade` | Refused. |
+| Arch Linux | `pacman -Syu` | Refused. |
 
 - "Refused" means the play fails with a message. It never does a full upgrade by mistake.
+- Arch Linux is a rolling release. Arch does not support partial upgrades (new packages on old libraries can break the
+  system). So the play always upgrades the **whole** system with `pacman -Syu`, never single packages. A proposal for an
+  Arch Linux host shows the command `pacman -Syu` and a hint about this. A full upgrade can also move other packages
+  than the ones in the proposal: read the change list in the output of the play. Reboot after a kernel upgrade.
 - The play takes a list of installed packages before and after. It prints the changed packages in the last task.
 - On a RedHat host the security list depends on the repository. CentOS Stream has no security metadata.
   `security_only=true` can then install nothing.
@@ -99,6 +119,7 @@ How the play detects that a reboot is needed:
 | RedHat | `dnf needs-restarting -r` exits with 1. The play installs `dnf-plugins-core` (or `dnf5-plugins`) when needed. |
 | SUSE | `zypper needs-rebooting` exits with 102. |
 | Alpine | The newest kernel in `/lib/modules` is not the running kernel. |
+| Arch Linux | `/usr/lib/modules` has a kernel directory, but none for the running kernel (the kernel package removes the old one). |
 
 After the reboot, the play waits for the host. Then it compares the boot id (`/proc/sys/kernel/random/boot_id`) from
 before and after. If the boot id is the same, the play fails.
@@ -121,7 +142,8 @@ Rules:
 2. The play refuses a protected name. The list is in `playbooks/vars/package-remove.yml`. A name is protected when it
    starts with one of the entries. This covers: the kernel (`linux`, `kernel`), the C library (`libc6`, `glibc`,
    `musl`), systemd and udev, the SSH server (`openssh`, `ssh`), the package managers (`apt`, `dpkg`, `dnf`, `rpm`,
-   `zypper`, `apk-tools`), `sudo`, `python3`, and base system packages (`bash`, `coreutils`, `util-linux`, `busybox`).
+   `zypper`, `apk-tools`, `pacman`), `sudo`, `python3`, and base system packages (`bash`, `coreutils`, `util-linux`,
+   `busybox`, `base`).
 3. The play simulates the removal first. It reads the list of packages that the package manager would remove, with
    their dependents. If a protected package is in the list, the play refuses.
 4. A package that is not installed is skipped and reported. The play does not fail.

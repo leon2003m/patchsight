@@ -103,6 +103,7 @@ type fleetObject struct {
 	HostsUpdatesPending *int `json:"hosts_updates_pending"` // hosts with at least one package update; null when no host has usable package data
 	PackagesToUpdate    *int `json:"packages_to_update"`    // packages with a pending update, all hosts; null as above
 	UpdatesUnknownHosts int  `json:"updates_unknown_hosts"` // hosts whose package data is missing, stale or cut off (not counted above)
+	AgentOutdatedHosts  int  `json:"agent_outdated_hosts"`  // hosts that do not run this server's agent scripts (old bundle, edited script, or no bundle item)
 }
 
 // convertFleet builds the fleet object from the host list and the act-now counts (nil = not available).
@@ -112,6 +113,9 @@ func convertFleet(hs []store.HostStatus, af *store.ActNowFleet) fleetObject {
 	scanned := false
 	for _, h := range hs {
 		fo.ImagesUnscanned += h.ContainersNotScanned
+		if h.AgentOutdated {
+			fo.AgentOutdatedHosts++
+		}
 		if h.ScanState == store.ScanOK && h.Findings != nil {
 			scanned = true
 		} else {
@@ -239,8 +243,11 @@ type host struct {
 	VerifiedFixed7d  int    `json:"verified_fixed_7d"`
 	RolloutFailed    bool   `json:"rollout_failed"`
 	RebootRequired   *bool  `json:"reboot_required"` // null = unknown
-	CoverageState    string `json:"coverage_state"`  // ok | unknown | no-distro
-	NotCovered       *int   `json:"not_covered"`     // null unless coverage_state is ok
+	CoverageState    string `json:"coverage_state"`  // ok | unknown | no-distro | os-unsupported
+	// AgentOutdated is true when the host does not run this server's agent scripts (another
+	// fingerprint, or no fingerprint item). One state per host.
+	AgentOutdated bool `json:"agent_outdated"`
+	NotCovered    *int `json:"not_covered"` // null unless coverage_state is ok
 	// TruncatedItems names the Zabbix items whose value was probably cut off
 	// at the 65535 byte text limit, is a damaged compressed value or has no
 	// valid header (coverage_state is then unknown).
@@ -488,7 +495,7 @@ func convert(h store.HostStatus) host {
 		Name: h.Name, ScanState: h.ScanState, NotAffected: h.NotAffected,
 		OpenProposals: h.OpenProposals, AwaitingApproval: h.AwaitingApproval,
 		VerifiedFixed7d: h.VerifiedFixed7d, RolloutFailed: h.RolloutFailed,
-		RebootRequired: h.RebootRequired, CoverageState: h.CoverageState,
+		RebootRequired: h.RebootRequired, CoverageState: h.CoverageState, AgentOutdated: h.AgentOutdated,
 	}
 	if h.ZabbixName != "" {
 		out.ZabbixName = &h.ZabbixName

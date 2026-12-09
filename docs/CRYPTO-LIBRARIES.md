@@ -1,12 +1,12 @@
-# Crypto library inventory
+# Cryptography library inventory
 
 Why: a break in a cryptographic algorithm or library can be announced before a CVE exists.
 When the news names a library or a version, you must find every affected host and image at once.
-This page shows which hosts and container images run which crypto library, in which version.
+This page shows which hosts and container images run which cryptography library, in which version.
 
 ## What it shows
 
-The page `/crypto/libraries` lists one row for each library version:
+The page `/cryptography/libraries` lists one row for each library version:
 
 | Column | Meaning |
 | --- | --- |
@@ -46,7 +46,7 @@ How versions are compared:
 
 PatchSight does not collect anything new for this page.
 
-- Hosts: the package list of each host (dpkg) and the language package list (Python, npm, PHP composer).
+- Hosts: the package list of each host (dpkg) and the language package list (Python, npm, PHP composer, Rust cargo, Go modules, Java Maven).
 - Images: the packages that the Trivy report of an image names in a finding.
 
 Limits you must know:
@@ -55,16 +55,16 @@ Limits you must know:
   A missing image row never means "not installed".
 - **Hosts without a current list**: a host whose package list is old, cut off or missing is not read.
   The page shows how many hosts this is. A library on these hosts is not shown.
-- **Language packages on hosts**: only Python, npm and composer packages are known. Go, Java, Rust and .NET libraries are matched in images only.
+- **Language packages on hosts**: Python, npm, composer, cargo, Go and Maven packages are known. They come from the lockfiles and jar files that the host scanner reads. The Maven ecosystem of a host shows as kind `java`. The "not scanned" marker row of a lockfile never matches a library. .NET libraries are matched in images only.
 - **RPM and Alpine hosts**: the host inventory is dpkg only. RPM and Alpine packages are visible in images only.
 - A tenant sees only its own hosts and the images that run on them.
 
 ## Change the package list
 
-The list is built in and on by default. Change it in `[crypto_libs]`:
+The list is built in and on by default. Change it in `[cryptography_libs]`:
 
 ```toml
-[crypto_libs]
+[cryptography_libs]
 disable = ["Botan"]
 
 [[crypto_libs.family]]

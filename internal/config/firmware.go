@@ -21,15 +21,26 @@ type Firmware struct {
 	AgentMaxAge Duration `toml:"agent_max_age"`
 }
 
-func (f *Firmware) applyDefaults() {
-	if f.AgentMaxAge.Duration == 0 {
-		f.AgentMaxAge.Duration = FirmwareDefaultAgentMaxAge
+func (f *Firmware) applyDefaults() { defaultAge(&f.AgentMaxAge, FirmwareDefaultAgentMaxAge) }
+
+func (f Firmware) validate() error {
+	return checkAge("firmware", f.AgentMaxAge, FirmwareMinAgentMaxAge, FirmwareMaxAgentMaxAge)
+}
+
+// defaultAge sets an unset duration to def.
+func defaultAge(d *Duration, def time.Duration) {
+	if d.Duration == 0 {
+		d.Duration = def
 	}
 }
 
-func (f Firmware) validate() error {
-	if d := f.AgentMaxAge.Duration; d < FirmwareMinAgentMaxAge || d > FirmwareMaxAgentMaxAge {
-		return fmt.Errorf("config: firmware.agent_max_age must be between 24h and 720h")
+// checkAge checks the agent_max_age of the section name against its limits.
+func checkAge(name string, d Duration, lo, hi time.Duration) error {
+	if d.Duration < lo || d.Duration > hi {
+		return fmt.Errorf("config: %s.agent_max_age must be between %s and %s", name, durText(lo), durText(hi))
 	}
 	return nil
 }
+
+// durText writes a whole number of hours as "24h".
+func durText(d time.Duration) string { return fmt.Sprintf("%dh", int(d.Hours())) }

@@ -110,6 +110,10 @@ version_re = 'v(\d+\.\d+\.\d+)'
 
 The page `/assets` shows each asset as a group. The asset row comes first. Its CVEs follow, indented, under a label "CVEs of <asset name>". The control "Show N more" sits inside that group and names the asset.
 
+## Devices without an agent
+
+A Zabbix host that has none of the PatchSight items (an SNMP-only or ICMP-only device) is not in the inventory. It is listed on `/hosts` under "Zabbix hosts without PatchSight items" and counted in `inventory.uninventoried_hosts` of the status API. When the assets file is on, the list has a column "Assets file". A host that an asset names in `[asset.zabbix] host` links to that asset. Any other host shows **not covered**, with the hint to add it to the assets file. Such a host is never counted as clean.
+
 ## Feeds
 
 All feeds are fetched by one background loop, in the style of `internal/advisory`:
@@ -150,7 +154,7 @@ A version outside every range is not a state. The CVE is simply not listed.
 Asset-level flags are shown next to the CVE states:
 
 - `review_due`: the last review is older than `review_days`, or there has never been a review.
-- `version_unknown`: a `zabbix` asset whose item value is older than `max_age` (default 24h), whose host or item is missing or not supported, that has no value, or whose value does not match `version_re` or yields no usable version. The asset then falls back to the versionless rules (`assess` for critical and KEV) and the reason, with the item's age, is shown on the asset page and appended to every finding's reason. A dropped item never makes the asset quieter. Freshness is judged when the findings are computed, not when the item is read, so an unreachable Zabbix ages the value out by itself. `zabbix.url` empty means "Zabbix is not configured" is the reason. The status counter is `assets.version_unknown`.
+- `version_unknown`: any asset that is not `saas` and has no version that PatchSight can compare. For a `manual` asset this means an empty `version`, or a `version` that cannot be parsed (the page shows the reason). For a `zabbix` asset this means one whose item value is older than `max_age` (default 24h), whose host or item is missing or not supported, that has no value, or whose value does not match `version_re` or yields no usable version. The asset then falls back to the versionless rules (`assess` for critical and KEV) and the reason, with the item's age, is shown on the asset page and appended to every finding's reason. A dropped item never makes the asset quieter. Freshness is judged when the findings are computed, not when the item is read, so an unreachable Zabbix ages the value out by itself. `zabbix.url` empty means "Zabbix is not configured" is the reason. The status counter is `assets.version_unknown`.
 - `feed_stale`: see above.
 
 **SaaS assets** only get KEV and CSAF entries (no NVD request). Every finding of a SaaS asset is `assess`, whatever its severity, because the vendor, not us, applies the fix. A SaaS finding stays `assess` until the vendor's advisory no longer lists the asset, or until a review (`not_affected` or `mitigated`) states that the vendor has confirmed the fix. Nothing automatic ever sets those verdicts, for SaaS and version-less assets alike.

@@ -83,6 +83,8 @@ type reportPackage struct {
 	Arch            string `json:"arch,omitempty"`
 	Kind            string `json:"kind"`
 	Origin          string `json:"origin"`
+	KnownSource     string `json:"known_source,omitempty"` // label only: the package is still not scanned
+	Coverage        string `json:"coverage"`               // "not scanned", "covered, no findings" or "findings"
 	UpdateAvailable string `json:"update_available"`
 	LastUpdated     string `json:"last_updated"`
 }
@@ -246,8 +248,9 @@ func (s *Server) buildHostReport(ctx context.Context, sc store.Scope, host store
 	if err != nil {
 		return nil, err
 	}
+	s.markKnownSoftware(ctx, sc, host.Name, sp.Rows)
 	for _, p := range sp.Rows {
-		rep.Packages = append(rep.Packages, reportPackage{Name: p.Name, Version: p.Version, Arch: p.Arch, Kind: p.Kind, Origin: p.Origin, UpdateAvailable: p.Update, LastUpdated: reportTime(p.ChangedAt)})
+		rep.Packages = append(rep.Packages, reportPackage{Name: p.Name, Version: p.Version, Arch: p.Arch, Kind: p.Kind, Origin: p.Origin, KnownSource: p.Known, Coverage: p.Coverage(), UpdateAvailable: p.Update, LastUpdated: reportTime(p.ChangedAt)})
 	}
 	if sp.Total > len(sp.Rows) {
 		rep.Limits = append(rep.Limits, "packages: cut at the limit of the report")

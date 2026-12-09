@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+
+	"patchsight/internal/inventory"
 	"strings"
 )
 
@@ -62,13 +64,15 @@ type SourceFilter = ListFilter
 
 // SourceRow is one package source with its fleet counts.
 type SourceRow struct {
-	Source   string // the grouping name (SourceName), the key of the detail page
-	Title    string // Source as shown
-	Origin   string // the raw apt origin, shown as secondary text when it differs from Source
-	Repo     string // "host/path suite" of the repository, when the agent reported it
-	Hosts    int
-	Packages int // distinct package names
-	Versions int // distinct (name, version) rows over all hosts
+	Source    string // the grouping name (SourceName), the key of the detail page
+	Title     string // Source as shown
+	Origin    string // the raw apt origin, shown as secondary text when it differs from Source
+	Label     string // Release label, for the known-source match
+	RawOrigin string // the raw origin even when it equals Source, for the known-source match
+	Repo      string // "host/path suite" of the repository, when the agent reported it
+	Hosts     int
+	Packages  int // distinct package names
+	Versions  int // distinct (name, version) rows over all hosts
 }
 
 // SourceList is the answer of SourcesScoped.
@@ -110,13 +114,14 @@ func (s *Store) SourcesScoped(ctx context.Context, sc Scope, f SourceFilter) (So
 		limit = MaxContainerImagesPage
 	}
 	var err error
-	out.Rows, err = queryAll(ctx, s.db, `SELECT o.source, MIN(o.origin), MIN(o.repo), COUNT(DISTINCT o.host) AS hosts, COUNT(DISTINCT o.name) AS packages, COUNT(DISTINCT o.name||char(0)||o.version)`+where+ // #nosec G202 -- constant fragments, values bound
+	out.Rows, err = queryAll(ctx, s.db, `SELECT o.source, MIN(o.origin), MIN(o.repo), MIN(o.label), COUNT(DISTINCT o.host) AS hosts, COUNT(DISTINCT o.name) AS packages, COUNT(DISTINCT o.name||char(0)||o.version)`+where+ // #nosec G202 -- constant fragments, values bound
 		` GROUP BY o.source ORDER BY `+sourceOrder(f.Sort, f.Desc)+` LIMIT ?3 OFFSET ?4`,
 		func(r *sql.Rows, v *SourceRow) error {
-			if err := r.Scan(&v.Source, &v.Origin, &v.Repo, &v.Hosts, &v.Packages, &v.Versions); err != nil {
+			if err := r.Scan(&v.Source, &v.Origin, &v.Repo, &v.Label, &v.Hosts, &v.Packages, &v.Versions); err != nil {
 				return err
 			}
 			v.Title = SourceTitle(v.Source)
+			v.RawOrigin = v.Origin
 			if v.Origin == v.Source || v.Origin == "" {
 				v.Origin = ""
 			}
@@ -147,14 +152,15 @@ type SourcePackageRow struct {
 // SourceDetail is the answer of SourceDetailScoped: the counts of one source and one page of
 // its hosts or its packages.
 type SourceDetail struct {
-	Origin          string // the source name (SourceName)
-	Title           string
-	RawOrigin, Repo string // the apt origin and the repository, when they differ from the name
-	Found           bool
-	Hosts, Packages int
-	Total           int // rows of the table asked for (all pages)
-	HostRows        []SourceHostRow
-	PackageRows     []SourcePackageRow
+	Origin           string // the source name (SourceName)
+	Title            string
+	RawOrigin, Repo  string // the apt origin and the repository, when they differ from the name
+	Label, AnyOrigin string // Release label and the origin in any case, for the known-source match
+	Found            bool
+	Hosts, Packages  int
+	Total            int // rows of the table asked for (all pages)
+	HostRows         []SourceHostRow
+	PackageRows      []SourcePackageRow
 }
 
 // SourceDetailScoped reads one source. tab is "hosts" or "packages" (the table filled); sort is
@@ -169,9 +175,10 @@ func (s *Store) SourceDetailScoped(ctx context.Context, sc Scope, origin, tab, s
 		return d, nil
 	}
 	d.Found = true
-	if err := s.db.QueryRowContext(ctx, `SELECT MIN(o.origin), MIN(o.repo)`+where, sc.json(), origin).Scan(&d.RawOrigin, &d.Repo); err != nil { // #nosec G202 -- constant fragments, values bound
+	if err := s.db.QueryRowContext(ctx, `SELECT MIN(o.origin), MIN(o.repo), MIN(o.label)`+where, sc.json(), origin).Scan(&d.RawOrigin, &d.Repo, &d.Label); err != nil { // #nosec G202 -- constant fragments, values bound
 		return d, err
 	}
+	d.AnyOrigin = d.RawOrigin
 	if d.RawOrigin == origin {
 		d.RawOrigin = ""
 	}
@@ -206,4 +213,24 @@ func (s *Store) SourceDetailScoped(ctx context.Context, sc Scope, origin, tab, s
 		func(r *sql.Rows, v *SourceHostRow) error { return r.Scan(&v.Host, &v.Packages) },
 		sc.json(), origin, limit, max(offset, 0))
 	return d, err
+}
+
+// HostOutOfDistroScoped lists the packages of a host in sc that no distro archive carries, with their
+// origin, label and repository (empty for older agents). Nil when the host is outside sc.
+func (s *Store) HostOutOfDistroScoped(ctx context.Context, sc Scope, host string) ([]inventory.OutOfDistro, error) {
+	ok, err := s.hostVisible(ctx, sc, host)
+	if !ok || err != nil {
+		return nil, err
+	}
+	return s.outOfDistroOf(ctx, host)
+}
+
+func scanOutOfDistro(r *sql.Rows, p *inventory.OutOfDistro) error {
+	return r.Scan(&p.Name, &p.Version, &p.Origin, &p.Label, &p.Repo)
+}
+
+// outOfDistroOf reads the out_of_distro rows of a host, ordered by origin and name.
+func (s *Store) outOfDistroOf(ctx context.Context, host string) ([]inventory.OutOfDistro, error) {
+	const q = `SELECT name,version,origin,label,repo FROM out_of_distro WHERE host=? ORDER BY origin,name`
+	return queryAll(ctx, s.q(), q, scanOutOfDistro, host)
 }

@@ -58,7 +58,7 @@ func vendorReleaseSQL(h string) string {
 		b.WriteString(` WHEN '` + v + `' THEN '` + UbuntuCodename(v) + `'`)
 	}
 	major := `(CASE WHEN instr(` + h + `.os_version,'.')>0 THEN substr(` + h + `.os_version,1,instr(` + h + `.os_version,'.')-1) ELSE ` + h + `.os_version END)`
-	b.WriteString(` END WHEN ` + h + `.os_id IN ('rhel','rocky','almalinux','centos') AND ` + major + `<>'' AND length(` + major + `)<=2 AND ` + major + ` NOT GLOB '*[^0-9]*' THEN ` + major + ` END)`)
+	b.WriteString(` END WHEN ` + h + `.os_id IN ('redhat','centos','rocky','alma','oracle','rhel','almalinux') AND ` + major + `<>'' AND length(` + major + `)<=2 AND ` + major + ` NOT GLOB '*[^0-9]*' THEN ` + major + ` END)`)
 	return b.String()
 }
 
@@ -149,6 +149,26 @@ WHERE g.host IN (SELECT value FROM json_each(?1)) AND (a.sc='*' OR a.sc=h.tenant
 		return err
 	}
 	return s.refreshSortKeys(ctx, tx, rows)
+}
+
+// refreshCVERanks rewrites the vendor rank of the groups of one CVE (its vendor verdicts
+// changed) and the cve_sort rows of that CVE in every scope that has a group of it: '*'
+// and the tenants of the hosts of those groups. Everything else is untouched, so the
+// result equals rebuildSortData while the cost follows the CVE, not the whole fleet.
+func (s *Store) refreshCVERanks(ctx context.Context, tx *sql.Tx, cve string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE finding_groups AS g SET vrank=`+vrankSQL("g.")+` WHERE g.vuln_id=?1`, cve); err != nil { // #nosec G202 -- constant fragments
+		return err
+	}
+	scopes, err := queryAllTx(ctx, tx, `SELECT DISTINCT h.tenant_id FROM finding_groups g INDEXED BY finding_groups_vulnid JOIN hosts h ON h.name=g.host
+WHERE g.vuln_id=?1 AND h.tenant_id IS NOT NULL AND h.tenant_id<>''`, func(r *sql.Rows, v *string) error { return r.Scan(v) }, cve)
+	if err != nil {
+		return err
+	}
+	keys := []aggKey{{"*", cve}}
+	for _, sc := range scopes {
+		keys = append(keys, aggKey{sc, cve})
+	}
+	return s.refreshSortKeys(ctx, tx, keys)
 }
 
 // verifySortData is the oracle of the sort side data: it recomputes finding_groups.vrank

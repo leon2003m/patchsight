@@ -12,7 +12,7 @@ import (
 	"patchsight/internal/cryptopolicy"
 )
 
-// Bounds and defaults of [crypto].
+// Bounds and defaults of [cryptography].
 const (
 	CryptoDefaultConcurrency = 16
 	CryptoDefaultTimeout     = 5 * time.Second
@@ -20,7 +20,7 @@ const (
 	CryptoMinInterval        = time.Hour
 	CryptoMaxInterval        = 168 * time.Hour
 	CryptoDefaultJitter      = 10 * time.Minute
-	// Age limit of a host's own crypto scan (Zabbix item patchsight.crypto.host).
+	// Age limit of a host's own cryptography scan (Zabbix item patchsight.crypto.host).
 	CryptoDefaultAgentMaxAge = 72 * time.Hour
 	CryptoMinAgentMaxAge     = 24 * time.Hour
 	CryptoMaxAgentMaxAge     = 720 * time.Hour
@@ -34,7 +34,7 @@ var cryptoTargetNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 // ProbeOn reports whether the network probe runs: explicit true, or not set (the old behaviour).
 func (c Crypto) ProbeOn() bool { return c.NetworkProbe == nil || *c.NetworkProbe }
 
-// ProbeImplicit reports that the crypto inventory is on and network_probe is not set, so the probe
+// ProbeImplicit reports that the cryptography inventory is on and network_probe is not set, so the probe
 // runs only because of the old default. Start and doctor warn about it.
 func (c Crypto) ProbeImplicit() bool { return c.Enabled && c.NetworkProbe == nil }
 
@@ -192,7 +192,7 @@ func (c Crypto) ParsedTargets() []CryptoTarget {
 	return out
 }
 
-// Policy builds the crypto policy from the [[crypto.rule]] blocks and the shipped rules.
+// Policy builds the cryptography policy from the [[cryptography.rule]] blocks and the shipped rules.
 func (c Crypto) Policy() (*cryptopolicy.Policy, error) {
 	rules := make([]cryptopolicy.Rule, len(c.Rules))
 	for i, r := range c.Rules {
@@ -227,54 +227,54 @@ func checkHostOrCIDR(key string, l []string) error {
 
 func (c *Config) validateCrypto() error {
 	cr := c.Crypto
-	if err := checkPorts("crypto.tls_ports", cr.TLSPorts); err != nil {
+	if err := checkPorts("cryptography.tls_ports", cr.TLSPorts); err != nil {
 		return err
 	}
-	if err := checkPorts("crypto.ssh_ports", cr.SSHPorts); err != nil {
+	if err := checkPorts("cryptography.ssh_ports", cr.SSHPorts); err != nil {
 		return err
 	}
 	for _, e := range cr.STARTTLSPorts {
 		if _, _, err := parseStartTLSPort(e); err != nil {
-			return fmt.Errorf("config: crypto.starttls_ports: %w", err)
+			return fmt.Errorf("config: cryptography.starttls_ports: %w", err)
 		}
 	}
 	seen := map[string]bool{}
 	for _, e := range cr.Targets {
 		t, err := ParseCryptoTarget(e)
 		if err != nil {
-			return fmt.Errorf("config: crypto.targets: %w", err)
+			return fmt.Errorf("config: cryptography.targets: %w", err)
 		}
 		if seen[t.Name] {
-			return fmt.Errorf("config: crypto.targets: name %q is used twice", t.Name)
+			return fmt.Errorf("config: cryptography.targets: name %q is used twice", t.Name)
 		}
 		seen[t.Name] = true
 	}
 	if len(cr.Targets) > 0 && !cr.ProbeOn() {
-		return fmt.Errorf("config: crypto.targets needs the network probe: remove network_probe = false (targets are probed from PatchSight over the network)")
+		return fmt.Errorf("config: cryptography.targets needs the network probe: remove network_probe = false (targets are probed from PatchSight over the network)")
 	}
 	if d := cr.AgentMaxAge.Duration; d < CryptoMinAgentMaxAge || d > CryptoMaxAgentMaxAge {
-		return fmt.Errorf("config: crypto.agent_max_age must be between 24h and 720h")
+		return fmt.Errorf("config: cryptography.agent_max_age must be between 24h and 720h")
 	}
 	if cr.Concurrency < 1 || cr.Concurrency > 256 {
-		return fmt.Errorf("config: crypto.concurrency must be 1..256")
+		return fmt.Errorf("config: cryptography.concurrency must be 1..256")
 	}
 	if d := cr.Timeout.Duration; d < time.Second || d > time.Minute {
-		return fmt.Errorf("config: crypto.timeout must be between 1s and 60s")
+		return fmt.Errorf("config: cryptography.timeout must be between 1s and 60s")
 	}
 	if d := cr.Interval.Duration; d < CryptoMinInterval || d > CryptoMaxInterval {
-		return fmt.Errorf("config: crypto.interval must be between 1h and 168h")
+		return fmt.Errorf("config: cryptography.interval must be between 1h and 168h")
 	}
 	if d := cr.Jitter.Duration; d < 0 || d > cr.Interval.Duration {
-		return fmt.Errorf("config: crypto.jitter must be between 0 and crypto.interval")
+		return fmt.Errorf("config: cryptography.jitter must be between 0 and cryptography.interval")
 	}
-	if err := checkHostOrCIDR("crypto.public_include", cr.PublicInclude); err != nil {
+	if err := checkHostOrCIDR("cryptography.public_include", cr.PublicInclude); err != nil {
 		return err
 	}
-	if err := checkHostOrCIDR("crypto.exclude", cr.Exclude); err != nil {
+	if err := checkHostOrCIDR("cryptography.exclude", cr.Exclude); err != nil {
 		return err
 	}
 	if _, err := cr.Policy(); err != nil {
-		return fmt.Errorf("config: crypto.rule: %w", err)
+		return fmt.Errorf("config: cryptography.rule: %w", err)
 	}
 	return nil
 }

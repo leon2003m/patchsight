@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -24,25 +25,58 @@ const maxImagesPerPass = 5
 // Image reports also list language packages such as "github.com/x/y" or "@scope/pkg".
 var reImagePkg = regexp.MustCompile(`^[A-Za-z0-9@][A-Za-z0-9+._:@/-]*$`)
 
+// RegistryCredential is the pull account of one registry.
+type RegistryCredential struct {
+	Registry string // host or host:port; the account is sent only there
+	Username string
+	Password secret.Secret // handed over in the environment, never in argv or logs
+	CAPEM    []byte        // optional extra CA (PEM) for this registry only
+}
+
 // ImageAuth is how trivy talks to the allowlisted registries.
 type ImageAuth struct {
-	Username  string
-	Password  secret.Secret // handed over in the environment, never in argv or logs
-	AllowHTTP bool          // lab only: plain-http registry (also skips TLS verification)
-	// CredentialRegistry is the only registry (host or host:port) the account
-	// belongs to; every other registry is contacted anonymously. Empty = the
-	// credential is never sent.
+	// Credentials holds one account per registry. Every registry without an
+	// entry is contacted anonymously.
+	Credentials []RegistryCredential
+	AllowHTTP   bool // lab only: plain-http registry (also skips TLS verification)
+
+	// Single-account form (kept for callers that build it by hand): the
+	// account belongs to CredentialRegistry only. Empty = never sent.
+	Username           string
+	Password           secret.Secret
 	CredentialRegistry string
 }
 
+// entry returns the account of registry reg (case-insensitive), if any.
+func (a ImageAuth) entry(reg string) (RegistryCredential, bool) {
+	for _, c := range a.Credentials {
+		if c.Username != "" && c.Password.IsSet() && c.Registry != "" && strings.EqualFold(reg, c.Registry) {
+			return c, true
+		}
+	}
+	if a.Username != "" && a.Password.IsSet() && a.CredentialRegistry != "" && strings.EqualFold(reg, a.CredentialRegistry) {
+		return RegistryCredential{Registry: a.CredentialRegistry, Username: a.Username, Password: a.Password}, true
+	}
+	return RegistryCredential{}, false
+}
+
 // credentialsFor returns the account for registry reg, or ok=false when it
-// must not be offered there (not the credential registry, or no account).
+// must not be offered there (no account for that registry). For an image that
+// is scanned through a pull-through proxy, reg is the proxy registry.
 func (a ImageAuth) credentialsFor(reg string) (user, pass string, ok bool) {
-	if a.Username == "" || !a.Password.IsSet() || a.CredentialRegistry == "" ||
-		!strings.EqualFold(reg, a.CredentialRegistry) {
+	c, ok := a.entry(reg)
+	if !ok {
 		return "", "", false
 	}
-	return a.Username, a.Password.Reveal(), true
+	return c.Username, c.Password.Reveal(), true
+}
+
+// caFor returns the extra CA (PEM) of registry reg, or nil.
+func (a ImageAuth) caFor(reg string) []byte {
+	if c, ok := a.entry(reg); ok {
+		return c.CAPEM
+	}
+	return nil
 }
 
 // ScanImage runs `trivy image` against the registry (remote image source: no
@@ -78,6 +112,13 @@ func (t *Trivy) ScanImage(ctx context.Context, ref string, auth ImageAuth) (Repo
 	reg, _, _ := strings.Cut(ref, "/")
 	if u, p, ok := auth.credentialsFor(reg); ok {
 		env = append(env, "TRIVY_USERNAME="+u, "TRIVY_PASSWORD="+p)
+	}
+	if ca := auth.caFor(reg); len(ca) > 0 {
+		path, err := writeCABundle(dir, ca)
+		if err != nil {
+			return Report{}, err
+		}
+		env = append(env, "SSL_CERT_FILE="+path)
 	}
 	return t.runReport(ctx, cancel, dir, env, reImagePkg, "image", append(args, ref)...)
 }
@@ -435,4 +476,35 @@ func IsNotFound(err error) bool {
 	e := err.Error()
 	return strings.Contains(e, "MANIFEST_UNKNOWN") || strings.Contains(e, "NOT_FOUND") ||
 		strings.Contains(strings.ToLower(e), "manifest unknown")
+}
+
+// systemCABundles are the places Go looks for the system bundle on Linux.
+var systemCABundles = []string{
+	"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
+	"/etc/ssl/ca-bundle.pem", "/etc/pki/tls/cacert.pem", "/etc/ssl/cert.pem",
+}
+
+// writeCABundle writes the system CA bundle plus extra (PEM) to a file in dir
+// and returns its path. Trivy reads it through SSL_CERT_FILE for this one scan,
+// so the global trust store never changes and the extra CA trusts nothing else.
+func writeCABundle(dir string, extra []byte) (string, error) {
+	var base []byte
+	if f := os.Getenv("SSL_CERT_FILE"); f != "" {
+		base, _ = os.ReadFile(f) // #nosec G304 G703 -- SSL_CERT_FILE of our own process
+	}
+	for _, f := range systemCABundles {
+		if len(base) > 0 {
+			break
+		}
+		base, _ = os.ReadFile(f) // #nosec G304 -- fixed system paths
+	}
+	if len(base) == 0 {
+		return "", errors.New("ca_file: the system CA bundle was not found, so the extra CA cannot be added")
+	}
+	out := append(append(append([]byte{}, base...), '\n'), extra...)
+	path := filepath.Join(dir, "ca-bundle.pem")
+	if err := os.WriteFile(path, append(out, '\n'), 0o600); err != nil { // #nosec G703 G306 -- file in our own temp dir
+		return "", err
+	}
+	return path, nil
 }

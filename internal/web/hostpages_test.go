@@ -170,7 +170,7 @@ func TestHostSubNavigation(t *testing.T) {
 func TestHostOverview(t *testing.T) {
 	e := bigHostEnv(t)
 	b := getBody(t, e, viewer, "/hosts/big")
-	for _, want := range []string{"Open CVEs", `<a href="/hosts/big/vulns">53</a>`, "Not covered by the CVE scan", `href="/hosts/big/software#not-covered"`,
+	for _, want := range []string{"Open CVEs", `<a href="/hosts/big/vulns">53</a>`, "Not scanned by the CVE scan", `href="/hosts/big/software#not-covered"`,
 		"What to do now", `id="todo"`, "Reboot pending"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("overview lacks %q", want)
@@ -199,6 +199,7 @@ func TestHostOverview(t *testing.T) {
 	}
 }
 
+// pkg00 has no scanner fix but an apt candidate (an inferred fix): it counts as fixable.
 func TestHostVulnsTable(t *testing.T) {
 	e := bigHostEnv(t)
 	b := getBody(t, e, viewer, "/hosts/big/vulns")
@@ -241,7 +242,7 @@ func TestHostVulnsTable(t *testing.T) {
 		want int
 	}{
 		{"severity=CRITICAL", 14}, {"source=lang", 1}, {"source=os", 50}, {"source=container", 2}, {"source=container:app", 2}, {"source=container:nope", 0},
-		{"fix=none", 17 + 1}, {"fix=available", 35}, {"q=pkg07", 1}, {"q=CVE-2026-300", 2}, {"q=title+pkg1", 10}, {"package=requests", 1}, {"status=assessed", 0},
+		{"fix=none", 17 + 1 - 1}, {"fix=available", 35 + 1}, {"q=pkg07", 1}, {"q=CVE-2026-300", 2}, {"q=title+pkg1", 10}, {"package=requests", 1}, {"status=assessed", 0},
 		{"severity=bogus&source=bogus&fix=bogus&status=bogus", 53},
 	} {
 		b := getBody(t, e, viewer, "/hosts/big/vulns?per=100&"+c.q)
@@ -320,15 +321,15 @@ func TestHostSoftwareTable(t *testing.T) {
 	}
 	// "not scanned" where the scan does not cover the item, never a 0
 	un := getBody(t, e, viewer, "/hosts/big/software?origin=unmanaged")
-	if strings.Count(un, "not scanned") != 2 || strings.Contains(un, ">0<") {
-		t.Errorf("unmanaged files must show not scanned, not 0:\n%s", un)
+	if strings.Count(un, ">Not scanned<") != 2 || strings.Contains(un, ">0<") || strings.Contains(un, ">Covered, no findings<") {
+		t.Errorf("a compiled or unmanaged item without metadata must show Not scanned, never 0 or clean:\n%s", un)
 	}
-	// a covered package without finding shows 0, one with findings its count and a link to the findings tab
+	// a covered package without finding shows "Covered, no findings", one with findings its count and a link to the findings tab
 	if !strings.Contains(getBody(t, e, viewer, "/hosts/big/software?q=pkg02"), `href="/hosts/big/vulns?package=pkg02&amp;source=os"`) {
 		t.Error("the open CVE count does not link to the findings tab")
 	}
-	if !strings.Contains(getBody(t, e, viewer, "/hosts/big/software?q=pkg55"), ">0</td>") {
-		t.Error("a scanned package without findings shows no 0")
+	if b := getBody(t, e, viewer, "/hosts/big/software?q=pkg55"); !strings.Contains(b, ">Covered, no findings<") || strings.Contains(b, ">Not scanned<") {
+		t.Errorf("a matched clean package must show Covered, no findings:\n%s", b)
 	}
 }
 

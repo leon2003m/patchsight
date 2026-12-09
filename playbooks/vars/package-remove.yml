@@ -54,4 +54,9 @@ protected_names:
   - dracut
   - initramfs-tools
   - ca-certificates
+  - pacman
+  - archlinux-keyring
+  - mkinitcpio
+  - base
+  - python
 protected_regex: "^({{ protected_names | join('|') }})"

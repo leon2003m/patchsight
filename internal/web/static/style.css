@@ -802,6 +802,7 @@ ul.secidx.fchips b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .pagebar form.pagesize, .pagebar .pager { margin: 0; }
 .pagebar form.pagesize { border: 0; padding: 0; }
 .pagebar .pager { flex: 1; max-width: 22rem; margin-left: auto; }
+@media (max-width: 700px) { .pagebar .pager { flex: 1 1 100%; max-width: none; } .pager a, .pager span { padding: 6px 10px; white-space: nowrap; } .pager .pos { flex: 1 1 auto; min-width: 0; white-space: normal; padding: 6px 6px; } }
 
 td a.src { font-family: var(--sans); font-size: 12px; }
 /* phone: filters in two columns instead of one tall stack */

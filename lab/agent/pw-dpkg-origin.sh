@@ -30,6 +30,12 @@
 set -euo pipefail
 export LC_ALL=C LANG=C
 
+# A host without dpkg and apt (Red Hat family, SUSE) answers "@absent": see pw-rpm-origin.sh for those hosts.
+if ! command -v dpkg-query >/dev/null 2>&1 || ! command -v apt-cache >/dev/null 2>&1; then
+  printf '#pw-v1 dpkg-origin\n@absent\n'
+  exit 0
+fi
+
 opts=(-o Debug::NoLocking=1 -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=)
 
 # Same package set as pw-dpkg.sh: every state except not-installed/config-files

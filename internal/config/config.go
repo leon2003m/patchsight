@@ -3,6 +3,7 @@
 package config
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/url"
@@ -91,6 +92,9 @@ type Config struct {
 	// Vendor configures the vendor verdict feeds (Debian security tracker, Red Hat
 	// Security Data API): what the distribution says about a CVE, shown next to findings.
 	Vendor Vendor `toml:"vendor"`
+	// Arch configures the Arch Linux Security Tracker feed: the advisory source for Arch Linux
+	// hosts (Trivy has no data for Arch). Off by default.
+	Arch Arch `toml:"arch"`
 	// Inventory tunes how the collected inventory shapes the findings. Off by default.
 	Inventory Inventory `toml:"inventory"`
 	// VEX trusts maintainer-published VEX statements for container images
@@ -112,15 +116,35 @@ type Config struct {
 	SLA SLA `toml:"sla"`
 	// Exposure points at the generated exposure.toml (host exposure levels).
 	Exposure Exposure `toml:"exposure"`
-	// CryptoLibs tunes the crypto library inventory (/crypto/libraries). On by default.
+	// CryptoLibs tunes the cryptography library inventory (/cryptography/libraries). On by default.
+	// The documented TOML name is [cryptography_libs]; the old name [crypto_libs] still works (see applyCryptographyNames).
 	CryptoLibs CryptoLibs `toml:"crypto_libs"`
-	// Crypto is the active crypto inventory (docs/CRYPTO-EXPOSURE.md). Off by default.
+	// CryptographyLibs is the new TOML name of CryptoLibs. Load copies it into CryptoLibs.
+	CryptographyLibs CryptoLibs `toml:"cryptography_libs"`
+	// KnownRepos extends the built-in list of known third-party package repositories (labels only).
+	KnownRepos KnownRepos `toml:"known_repos"`
+	// Crypto is the active cryptography inventory (docs/CRYPTO-EXPOSURE.md). Off by default.
+	// The documented TOML name is [cryptography]; the old name [crypto] still works (see applyCryptographyNames).
 	Crypto Crypto `toml:"crypto"`
+	// Cryptography is the new TOML name of Crypto. Load copies it into Crypto.
+	Cryptography Crypto `toml:"cryptography"`
 	// Firmware is the firmware inventory from the hosts (docs/FIRMWARE.md). Off by default.
 	Firmware Firmware `toml:"firmware"`
+	// Kmod is the kernel module and NIC driver inventory from the hosts (docs/KMOD.md). Off by default.
+	Kmod Kmod `toml:"kmod"`
+	// AppPlugins lists the plugins, themes and modules of web applications (WordPress, Drupal,
+	// Nextcloud, ...) that the lang scanner found. Off by default.
+	AppPlugins AppPlugins `toml:"app_plugins"`
 }
 
-// Crypto is the [crypto] section: the crypto inventory (docs/CRYPTO-EXPOSURE.md). The data comes
+// AppPlugins is the [app_plugins] section. Enabled keeps the plugin rows of the lang item and shows
+// them in the PHP applications section of the host. The hosts must also run the scanner with
+// PW_PLUGINS=1 (docs/ZABBIX-KEYS.md). Plugins have no advisory source, so each one is "Not scanned".
+type AppPlugins struct {
+	Enabled bool `toml:"enabled"`
+}
+
+// Crypto is the [cryptography] section: the cryptography inventory (docs/CRYPTO-EXPOSURE.md). The data comes
 // from the Zabbix item patchsight.crypto.host: every host tests its own TLS ports and reads its sshd
 // settings and reports them. The optional network probe (network_probe, off by default) opens
 // handshake-only connections from PatchSight to the inventoried hosts, the external assets that have
@@ -159,14 +183,14 @@ type Crypto struct {
 	ProbePublic bool `toml:"probe_public"`
 	// PublicInclude are host names or CIDRs that may be probed although they are public.
 	PublicInclude []string `toml:"public_include"`
-	// Exclude are host names or CIDRs that are never probed (recorded as UNKNOWN "excluded").
+	// Exclude are host names or CIDRs that are never probed (recorded as UNKNOWN with status "excluded"; doctor and the cryptography pages list them as excluded, not as a gap).
 	Exclude []string `toml:"exclude"`
-	// ReplaceDefaultRules: use only the [[crypto.rule]] blocks, not the shipped rules.
+	// ReplaceDefaultRules: use only the [[cryptography.rule]] blocks, not the shipped rules.
 	ReplaceDefaultRules bool         `toml:"replace_default_rules"`
 	Rules               []CryptoRule `toml:"rule"`
 }
 
-// CryptoRule is one [[crypto.rule]] block: how serious an observed algorithm is. A rule listed
+// CryptoRule is one [[cryptography.rule]] block: how serious an observed algorithm is. A rule listed
 // here is checked before the shipped rules; the first match wins. See docs/CRYPTO-EXPOSURE.md.
 type CryptoRule struct {
 	ID        string   `toml:"id"`
@@ -210,6 +234,14 @@ type Exploit struct {
 	EPSSURL   string   `toml:"epss_url"`   // EPSS daily scores, csv.gz
 	Refresh   Duration `toml:"refresh"`    // default 24h, 1h..168h
 	AllowHTTP bool     `toml:"allow_http"` // lab only: allow http:// feed URLs
+}
+
+// Arch is the [arch] section: the Arch Linux Security Tracker. Without the feed an Arch Linux
+// host is not covered (never "clean").
+type Arch struct {
+	URL       string   `toml:"url"`        // tracker JSON, https://security.archlinux.org/issues/all.json; empty = off
+	Refresh   Duration `toml:"refresh"`    // default 24h, 1h..168h
+	AllowHTTP bool     `toml:"allow_http"` // lab only: allow an http:// URL
 }
 
 // Vendor is the [vendor] section: two optional outbound sources of vendor
@@ -486,13 +518,25 @@ type Notify struct {
 	Digest NotifyDigest `toml:"digest"`
 }
 
-// NotifyDigest is [notify.digest]: one summary mail per week to the [notify.email]
-// recipients. The time is in UTC.
+// NotifyDigest is [notify.digest]: one summary per week. It goes by mail to the
+// [notify.email] recipients and, with matrix = true, to the [notify.matrix] room.
+// The time is in UTC.
 type NotifyDigest struct {
-	Enabled bool   `toml:"enabled"`
+	Enabled bool `toml:"enabled"`
+	// Matrix sends a short digest to the [notify.matrix] room. Off by default.
+	Matrix bool `toml:"matrix"`
+	// Email = false keeps the digest out of the mailbox when [notify.email] is set
+	// for alerts. Default: on while [notify.email] is set.
+	Email   *bool  `toml:"email"`
 	Weekday string `toml:"weekday"` // monday (default) ... sunday
 	Hour    *int   `toml:"hour"`    // 0-23 UTC; default 8
 	Top     int    `toml:"top"`     // length of the top lists; 0 = 10, at most 50
+}
+
+// emailOn reports whether the digest goes by mail: [notify.email] is set and the
+// digest has not opted out.
+func (d NotifyDigest) emailOn(e NotifyEmail) bool {
+	return e.isSet() && (d.Email == nil || *d.Email)
 }
 
 // DigestWeekday returns the configured weekday (default Monday).
@@ -548,7 +592,7 @@ func (d NotifyDigest) validate() error {
 // DigestEmail builds the email target of the weekly digest. It returns nil when the
 // digest is off.
 func (c *Config) DigestEmail() (*notify.Email, error) {
-	if !c.Notify.Enabled || !c.Notify.Digest.Enabled {
+	if !c.Notify.Enabled || !c.Notify.Digest.Enabled || !c.Notify.Digest.emailOn(c.Notify.Email) {
 		return nil, nil
 	}
 	n, err := buildEmail(c.Notify.Email, c.Notify)
@@ -560,6 +604,24 @@ func (c *Config) DigestEmail() (*notify.Email, error) {
 		return nil, errors.New("notify.digest: email target has an unexpected type")
 	}
 	return em, nil
+}
+
+// DigestMatrix builds the Matrix target of the weekly digest. It returns nil when
+// the digest is off or does not go to Matrix.
+func (c *Config) DigestMatrix() (*notify.Matrix, error) {
+	n := c.Notify
+	if !n.Enabled || !n.Digest.Enabled || !n.Digest.Matrix {
+		return nil, nil
+	}
+	t, err := buildMatrix(n.Matrix.Homeserver, n.Matrix.RoomID, n.Matrix.TokenFile, n)
+	if err != nil {
+		return nil, fmt.Errorf("notify.digest: %w", err)
+	}
+	mx, ok := t.(*notify.Matrix)
+	if !ok {
+		return nil, errors.New("notify.digest: matrix target has an unexpected type")
+	}
+	return mx, nil
 }
 
 // NotifyEmail is [notify.email]. Recipients and sender are fixed here.
@@ -665,6 +727,17 @@ type Images struct {
 	// "harbor.example/ghcr-proxy". Such images are scanned by digest through
 	// the proxy. Empty = no proxying.
 	Proxies map[string]string `toml:"proxies"`
+	// Credentials holds one account per registry ([[images.credentials]]).
+	// The single-account keys above are a shorthand for one entry.
+	Credentials []ImageCredential `toml:"credentials"`
+}
+
+// ImageCredential is the pull account of one registry. It is sent only there.
+type ImageCredential struct {
+	Registry     string `toml:"registry"`      // host or host:port, must be in images.registries
+	Username     string `toml:"username"`      // pull-only account
+	PasswordFile string `toml:"password_file"` // file with its password
+	CAFile       string `toml:"ca_file"`       // optional PEM file: extra CA for this registry only
 }
 
 // Zabbix configures the inventory source.
@@ -801,6 +874,9 @@ func Load(path string) (*Config, error) {
 	if c.DBPath == "" && !fileExists(DefaultDBPath) && fileExists(LegacyDBPath) {
 		return nil, fmt.Errorf("config: db_path not set and only the legacy database %s exists: rename it to %s or set db_path = %q", LegacyDBPath, DefaultDBPath, LegacyDBPath)
 	}
+	if err := c.applyCryptographyNames(md); err != nil {
+		return nil, err
+	}
 	c.applyDefaults()
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -909,8 +985,12 @@ func (c *Config) applyDefaults() {
 	}
 	c.Crypto.applyDefaults()
 	c.Firmware.applyDefaults()
+	c.Kmod.applyDefaults()
 	if c.Vendor.Refresh.Duration == 0 {
 		c.Vendor.Refresh.Duration = ExploitDefaultRefresh
+	}
+	if c.Arch.Refresh.Duration == 0 {
+		c.Arch.Refresh.Duration = ExploitDefaultRefresh
 	}
 	if len(c.VEX.Sources) == 0 {
 		c.VEX.Sources = []string{"oci", "repo"}
@@ -1010,6 +1090,9 @@ func (c *Config) validate() error {
 	if err := c.validateVendor(); err != nil {
 		return err
 	}
+	if err := c.validateArch(); err != nil {
+		return err
+	}
 	if err := c.validateVEX(); err != nil {
 		return err
 	}
@@ -1022,6 +1105,9 @@ func (c *Config) validate() error {
 	if err := c.Firmware.validate(); err != nil {
 		return err
 	}
+	if err := c.Kmod.validate(); err != nil {
+		return err
+	}
 	if err := c.History.validate(); err != nil {
 		return err
 	}
@@ -1029,6 +1115,9 @@ func (c *Config) validate() error {
 		return err
 	}
 	if err := c.CryptoLibs.validate(); err != nil {
+		return err
+	}
+	if _, err := c.KnownRepos.Set(); err != nil {
 		return err
 	}
 	if d := c.Trivy.ParkDays(); d < 0 || d > MaxParkNoFixDays {
@@ -1143,18 +1232,32 @@ func (im Images) credentialRegistry() string {
 	return ""
 }
 
+// credentialEntries returns every account, the shorthand first. The registry
+// names are lower case.
+func (im Images) credentialEntries() []ImageCredential {
+	var out []ImageCredential
+	if im.Username != "" || im.PasswordFile != "" {
+		out = append(out, ImageCredential{Registry: im.credentialRegistry(), Username: im.Username, PasswordFile: im.PasswordFile})
+	}
+	for _, e := range im.Credentials {
+		e.Registry = strings.ToLower(strings.TrimSpace(e.Registry))
+		out = append(out, e)
+	}
+	return out
+}
+
 func (c *Config) validateImages() error {
 	im := c.Images
-	if im.CredentialRegistry != "" {
-		found := false
+	inList := func(reg string) bool {
 		for _, r := range im.Registries {
-			if strings.EqualFold(r, im.CredentialRegistry) {
-				found = true
+			if strings.EqualFold(r, reg) {
+				return true
 			}
 		}
-		if !found {
-			return errors.New("config: images.credential_registry must be one of images.registries")
-		}
+		return false
+	}
+	if im.CredentialRegistry != "" && !inList(im.CredentialRegistry) {
+		return errors.New("config: images.credential_registry must be one of images.registries")
 	}
 	if _, err := images.NewPolicyProxies(im.Registries, im.Proxies); err != nil {
 		return fmt.Errorf("config: images.registries/proxies: %w", err)
@@ -1168,7 +1271,48 @@ func (c *Config) validateImages() error {
 	if len(im.Username) > 256 || strings.ContainsAny(im.Username, "\x00\r\n") {
 		return errors.New("config: images.username is not valid")
 	}
+	seen := map[string]bool{}
+	legacy := ""
+	if im.Username != "" {
+		legacy = im.credentialRegistry()
+	}
+	for i, e := range im.Credentials {
+		reg := strings.ToLower(strings.TrimSpace(e.Registry))
+		at := fmt.Sprintf("config: images.credentials[%d]", i)
+		switch {
+		case reg == "":
+			return fmt.Errorf("%s: registry is empty", at)
+		case !inList(reg):
+			return fmt.Errorf("%s: registry %q is not in images.registries", at, reg)
+		case reg == legacy:
+			return fmt.Errorf("%s: registry %q already has the account of images.username; use only one form for it", at, reg)
+		case seen[reg]:
+			return fmt.Errorf("%s: registry %q has more than one credential", at, reg)
+		}
+		seen[reg] = true
+		if e.Username == "" {
+			return fmt.Errorf("%s: username is empty", at)
+		}
+		if len(e.Username) > 256 || hasControl(e.Username) {
+			return fmt.Errorf("%s: username is not valid (too long or control characters)", at)
+		}
+		if e.PasswordFile == "" {
+			return fmt.Errorf("%s: password_file is empty", at)
+		}
+		if hasControl(e.PasswordFile) || hasControl(e.CAFile) {
+			return fmt.Errorf("%s: password_file or ca_file has control characters", at)
+		}
+	}
 	return nil
+}
+
+func hasControl(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Config) validateAdvisories() error {
@@ -1211,15 +1355,27 @@ func (c *Config) ImagePolicy() (*images.Policy, error) {
 	return images.NewPolicyProxies(c.Images.Registries, c.Images.Proxies)
 }
 
-// ImageAuth reads the registry password file (if configured).
+// ImageAuth reads the password files and CA files of all registry accounts.
+// An error names the registry and the key, never a secret value.
 func (c *Config) ImageAuth() (vuln.ImageAuth, error) {
-	a := vuln.ImageAuth{Username: c.Images.Username, AllowHTTP: c.Images.AllowHTTP, CredentialRegistry: c.Images.credentialRegistry()}
-	if c.Images.PasswordFile != "" {
-		pw, err := secret.FromFile(c.Images.PasswordFile)
+	a := vuln.ImageAuth{AllowHTTP: c.Images.AllowHTTP}
+	for _, e := range c.Images.credentialEntries() {
+		pw, err := secret.FromFile(e.PasswordFile)
 		if err != nil {
-			return a, fmt.Errorf("images.password_file: %w", err)
+			return a, fmt.Errorf("images credential for %s: password_file: %w", e.Registry, err)
 		}
-		a.Password = pw
+		rc := vuln.RegistryCredential{Registry: e.Registry, Username: e.Username, Password: pw}
+		if e.CAFile != "" {
+			pem, err := os.ReadFile(e.CAFile) // #nosec G304 -- the path comes from the admin config file
+			if err != nil {
+				return a, fmt.Errorf("images credential for %s: ca_file: %w", e.Registry, err)
+			}
+			if !x509.NewCertPool().AppendCertsFromPEM(pem) {
+				return a, fmt.Errorf("images credential for %s: ca_file has no PEM certificate", e.Registry)
+			}
+			rc.CAPEM = pem
+		}
+		a.Credentials = append(a.Credentials, rc)
 	}
 	return a, nil
 }
@@ -1288,8 +1444,15 @@ func (c *Config) validatePlaybookRepo() error {
 func (c *Config) validateNotify() error {
 	n := c.Notify
 	if n.Digest.Enabled {
-		if !n.Enabled || !n.Email.isSet() {
-			return errors.New("config: notify.digest needs notify.enabled and a [notify.email] section: the digest is sent by email")
+		if !n.Enabled {
+			return errors.New("config: notify.digest needs notify.enabled")
+		}
+		mxSet := n.Matrix.Homeserver != "" && n.Matrix.RoomID != "" && n.Matrix.TokenFile != ""
+		if n.Digest.Matrix && !mxSet {
+			return errors.New("config: notify.digest.matrix needs a [notify.matrix] section with homeserver, room_id and token_file")
+		}
+		if !n.Digest.emailOn(n.Email) && !n.Digest.Matrix {
+			return errors.New("config: notify.digest needs notify.enabled and a [notify.email] section, or notify.digest.matrix = true")
 		}
 		if err := n.Digest.validate(); err != nil {
 			return err
@@ -1632,6 +1795,17 @@ func (c *Config) validateVEX() error {
 		if len(c.Images.Registries) == 0 {
 			return errors.New("config: vex.enabled needs images.registries (VEX is applied to image scans)")
 		}
+	}
+	return nil
+}
+
+func (c *Config) validateArch() error {
+	a := c.Arch
+	if err := checkFeedURL("arch.url", a.URL, a.AllowHTTP); err != nil {
+		return err
+	}
+	if d := a.Refresh.Duration; d < ExploitMinRefresh || d > ExploitMaxRefresh {
+		return errors.New("config: arch.refresh must be between 1h and 168h")
 	}
 	return nil
 }

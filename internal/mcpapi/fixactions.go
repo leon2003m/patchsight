@@ -69,10 +69,10 @@ type listFixActionsIn struct {
 
 // FixAction is one thing to do on one host.
 type FixAction struct {
-	ActionID string `json:"action_id" jsonschema:"stable id: a digest of host, location, package (or container name and image digest), installed and target version. The same pending action keeps its id between calls; it changes when the target changes"`
-	Host     string `json:"host"`
-	Location string `json:"location" jsonschema:"host_package (an apt package) | host_language_package (a pypi, npm, composer or other language package found on the host: action manual_update, never fix_clear) | container"`
-	StaleData bool `json:"stale_data" jsonschema:"true when the data of this action may be old: the last scan of the host failed (last_scan_ok is false in hosts, the host may be down) or the container is from the last known container list. The action is still real: check the host before you act"`
+	ActionID  string `json:"action_id" jsonschema:"stable id: a digest of host, location, package (or container name and image digest), installed and target version. The same pending action keeps its id between calls; it changes when the target changes"`
+	Host      string `json:"host"`
+	Location  string `json:"location" jsonschema:"host_package (an apt package) | host_language_package (a pypi, npm, composer or other language package found on the host: action manual_update, never fix_clear) | container"`
+	StaleData bool   `json:"stale_data" jsonschema:"true when the data of this action may be old: the last scan of the host failed (last_scan_ok is false in hosts, the host may be down) or the container is from the last known container list. The action is still real: check the host before you act"`
 
 	HostOSFamily  string `json:"host_os_family" jsonschema:"debian | ubuntu | another lower-case name | unknown"`
 	HostOSVersion string `json:"host_os_version,omitempty"`
@@ -124,8 +124,8 @@ type FixHostInfo struct {
 // FixSkipped counts findings that are open but that no action row covers, so the
 // client can see what the list leaves out.
 type FixSkipped struct {
-	OldKernelBuilds    int `json:"old_kernel_builds" jsonschema:"findings of kernel builds that are not booted or belong to a container host: nothing to upgrade, the old build is cleaned up later"`
-	VEXLowered         int `json:"vex_lowered" jsonschema:"container findings that the maintainer VEX statement lowered"`
+	OldKernelBuilds int `json:"old_kernel_builds" jsonschema:"findings of kernel builds that are not booted or belong to a container host: nothing to upgrade, the old build is cleaned up later"`
+	VEXLowered      int `json:"vex_lowered" jsonschema:"container findings that the maintainer VEX statement lowered"`
 }
 
 // ListFixActionsOut is the answer of list_fix_actions.
@@ -435,7 +435,8 @@ func (s *server) groupFixFindings(cand store.FixCandidates, sk *FixSkipped) []*f
 				inst = v
 			}
 			a.targets = append(a.targets, store.ProposalTarget{VulnID: l.VulnID, Pkg: b, Installed: inst, FixedVersion: l.FixedVersion, Severity: l.Severity,
-				AttackVector: l.AttackVector, PrivRequired: l.PrivRequired, UserInteraction: l.UserInteraction, Impact: l.Impact, RemoteUnauth: l.RemoteUnauth})
+				AttackVector: l.AttackVector, PrivRequired: l.PrivRequired, UserInteraction: l.UserInteraction, Impact: l.Impact, RemoteUnauth: l.RemoteUnauth,
+				FixInferred: cand.Inferred[[2]string{l.Host, b}]})
 		}
 	}
 	return order

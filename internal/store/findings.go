@@ -21,8 +21,11 @@ type Finding struct {
 	VulnID       string
 	Severity     string // CRITICAL | HIGH | MEDIUM | LOW | UNKNOWN
 	FixedVersion string // empty = no fix available
-	Status       string // Trivy status, e.g. affected, fixed, will_not_fix, fix_deferred
-	Title        string
+	// FixInferred says where FixedVersion comes from: FixScanner (the scanner), FixInferredSecurity
+	// or FixInferredUpdate (the version apt offers; the scanner had none, see inferfix.go).
+	FixInferred int
+	Status      string // Trivy status, e.g. affected, fixed, will_not_fix, fix_deferred
+	Title       string
 	// Description is the advisory text from Trivy (untrusted, at most
 	// MaxDescriptionBytes). SaveScan keeps it per CVE id in cve_descriptions; it
 	// is not a column of findings and reads leave it empty.
@@ -106,8 +109,8 @@ type ScanTarget struct {
 
 // ScanTargets lists all hosts.
 func (s *Store) ScanTargets(ctx context.Context) ([]ScanTarget, error) {
-	return queryAll(ctx, s.db, `SELECT name, os_id, os_version FROM hosts ORDER BY name`,
-		func(r *sql.Rows, t *ScanTarget) error { return r.Scan(&t.Name, &t.OS.ID, &t.OS.Version) })
+	return queryAll(ctx, s.db, `SELECT name, os_id, os_version, os_pretty FROM hosts ORDER BY name`,
+		func(r *sql.Rows, t *ScanTarget) error { return r.Scan(&t.Name, &t.OS.ID, &t.OS.Version, &t.OS.Pretty) })
 }
 
 // GetScanState returns the scan state of a host; ok=false if never scanned.
@@ -140,6 +143,9 @@ const (
 	LimitFindingsCapped = "findings-capped"
 	// LimitLangTruncated: the host cut its Python/npm list at the cap.
 	LimitLangTruncated = "lang-truncated"
+	// LimitFeedStale: the advisory data of the host's distribution (the Arch Linux Security
+	// Tracker) is older than three refresh intervals, so a missing finding proves nothing.
+	LimitFeedStale = "feed-stale"
 )
 
 // SaveScan replaces all findings of the host in one transaction and records
@@ -231,6 +237,9 @@ func (s *Store) saveScan(ctx context.Context, host, inputHash, dbVersion string,
 		if err := s.histOnScan(ctx, tx, histScanInput{Host: host, HostID: hid, At: s.histNow(), Findings: fs, ReplaceLang: replaceLang, Limits: limits}); err != nil {
 			return err
 		}
+	}
+	if _, err := s.applyInferredFixes(ctx, tx, []string{host}); err != nil { // inferfix.go
+		return err
 	}
 	if err := s.refreshGroupsAndSummary(ctx, tx, `host=?`, host); err != nil {
 		return err
@@ -567,14 +576,14 @@ func compareFinding(a, b Finding) int {
 }
 
 const (
-	findingCols  = `host,ecosystem,pkg,installed,path,vuln_id,severity,fixed_version,status,title,url,first_seen,last_seen,attack_vector,priv_required,user_interaction,impact,remote_unauth,source_name,source_version`
+	findingCols  = `host,ecosystem,pkg,installed,path,vuln_id,severity,fixed_version,status,title,url,first_seen,last_seen,attack_vector,priv_required,user_interaction,impact,remote_unauth,source_name,source_version,fix_inferred`
 	findingOrder = ` ORDER BY CASE severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END,
  remote_unauth DESC, ` + impactRankSQL + `, (fixed_version='') DESC, host, pkg, vuln_id`
 )
 
 func scanFinding(r *sql.Rows, f *Finding) error {
 	return r.Scan(&f.Host, &f.Ecosystem, &f.Pkg, &f.Installed, &f.Path, &f.VulnID, &f.Severity, &f.FixedVersion,
-		&f.Status, &f.Title, &f.URL, &f.FirstSeen, &f.LastSeen, &f.AttackVector, &f.PrivRequired, &f.UserInteraction, &f.Impact, &f.RemoteUnauth, &f.SourceName, &f.SourceVersion)
+		&f.Status, &f.Title, &f.URL, &f.FirstSeen, &f.LastSeen, &f.AttackVector, &f.PrivRequired, &f.UserInteraction, &f.Impact, &f.RemoteUnauth, &f.SourceName, &f.SourceVersion, &f.FixInferred)
 }
 
 // HostPackages returns the installed packages of a host (any host: scanner use).

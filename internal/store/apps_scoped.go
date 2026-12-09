@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"sort"
 )
 
 // AppInstancesScoped lists all detected applications of the hosts in sc,
@@ -12,8 +13,9 @@ func (s *Store) AppInstancesScoped(ctx context.Context, sc Scope) ([]AppInstance
 }
 
 // NotCoveredAppsScoped lists the detected applications of the hosts in sc that
-// have no confirmed CVE source (see AppView.Covered), sorted by host and name.
-// "No finding" for such an application never means clean.
+// have no confirmed CVE source (see AppView.Covered), and the "lockfile not
+// scanned" markers of those hosts (AppInstance.Unparsed), sorted by host and
+// name. "No finding" for such an entry never means clean.
 func (s *Store) NotCoveredAppsScoped(ctx context.Context, sc Scope) ([]AppInstance, error) {
 	return s.appsScoped(ctx, sc, true)
 }
@@ -35,8 +37,29 @@ func (s *Store) appsScoped(ctx context.Context, sc Scope, onlyNotCovered bool) (
 	var out []AppInstance
 	for _, v := range views {
 		if (!onlyNotCovered || !v.Covered) && vis[v.Host] {
-			out = append(out, AppInstance{Host: v.Host, Name: v.Name, Version: v.Version, Path: v.Path})
+			out = append(out, AppInstance{Host: v.Host, Name: v.Name, Version: v.Version, Path: v.Path, Ecosystem: EcoComposer})
 		}
+	}
+	if onlyNotCovered {
+		marks, err := queryAll(ctx, s.db, `SELECT host,ecosystem,name,version,path FROM lang_packages
+WHERE `+unparsedRow+` AND host IN (SELECT name FROM hosts WHERE `+hostScopeSQL("name", "?1")+`)`,
+			func(r *sql.Rows, a *AppInstance) error {
+				a.Unparsed = true
+				return r.Scan(&a.Host, &a.Ecosystem, &a.Name, &a.Version, &a.Path)
+			}, sc.json())
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, marks...)
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].Host != out[j].Host {
+				return out[i].Host < out[j].Host
+			}
+			if out[i].Name != out[j].Name {
+				return out[i].Name < out[j].Name
+			}
+			return out[i].Path < out[j].Path
+		})
 	}
 	return out, nil
 }

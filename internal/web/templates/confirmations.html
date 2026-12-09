@@ -1,0 +1,16 @@
+{{define "content"}}
+<p>Software outside the package manager that an admin identified: path, product and version. PatchSight matches each product against the NVD by CPE, like an external asset. An entry that nobody confirmed stays <strong>not covered</strong> on the host page. Confirm an entry on the <em>Software</em> tab of a host (filter Unmanaged).</p>
+{{if .ConfList}}
+<div class="card tw"><table>
+<tr><th>Path</th><th>Product</th><th>Version</th><th>Host</th><th>Status</th><th>Open CVEs</th><th>Last confirmed</th></tr>
+{{range .ConfList}}<tr>
+<td class="wr mono"><a href="{{confpath .ID}}">{{.Path}}</a></td>
+<td>{{.Product}} <small><code>{{.CPEVendor}}:{{.CPEProduct}}</code></small></td>
+<td class="ver">{{.Version}}</td>
+<td>{{if .Host}}<a href="/hosts/{{.Host | pathesc}}/software?origin=unmanaged">{{.Host}}</a>{{else}}all hosts of tenant {{.TenantID}}{{end}}</td>
+<td>{{if .Stale}}<span class="warn">stale: no longer on the host</span>{{else if .Present}}present{{else}}<span class="mut">unknown (host list not delivered)</span>{{end}}</td>
+<td class="num" data-sort="{{if .Stale}}0{{else if .Checked}}{{.Open}}{{else}}-1{{end}}">{{if .Stale}}<span class="mut">&mdash;</span>{{else if not .Checked}}<span class="chip chip-unk">not matched yet</span>{{else if .Open}}<strong>{{.Open}}</strong> open{{else}}covered (confirmed), no known CVEs{{end}}</td>
+<td data-sort="{{.ConfirmedAt}}">{{ts .ConfirmedAt}} by {{.ConfirmedBy}}</td></tr>
+{{end}}</table></div>
+{{else}}<p>No unmanaged software is confirmed yet.</p>{{end}}
+{{end}}

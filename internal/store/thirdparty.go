@@ -19,7 +19,7 @@ import (
 // ThirdPartyLabel is the fix text of a third-party group. The origin is
 // untrusted text: callers escape it (html/template does).
 func ThirdPartyLabel(origin string) string {
-	return "third-party package (origin " + origin + "): the distro tracker entry describes the Debian/Ubuntu build, not this package; check the vendor's advisories"
+	return "third-party package (origin " + origin + "): the distro tracker entry describes the distribution's own build, not this package; check the vendor's advisories"
 }
 
 // SetThirdPartyRepos switches the lowering of no-fix findings of third-party

@@ -34,6 +34,7 @@ func TestOpenReadOnlyRefusesWrites(t *testing.T) {
 // directory reads, and the reader sees the new data. The second round also
 // makes the files themselves read-only for the reader's open.
 func TestOpenReadOnlyWALReadOnlyDir(t *testing.T) {
+	t.Setenv(TestProdSQLiteEnv, "1") // needs the production WAL files / timings
 	for _, filesRO := range []bool{false, true} {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "t.db")

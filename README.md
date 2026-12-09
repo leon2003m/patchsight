@@ -2,7 +2,7 @@
 
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![Go 1.27](https://img.shields.io/badge/go-1.27-00ADD8)](go.mod)
-[![Release v0.2.0](https://img.shields.io/badge/release-v0.2.0-informational)](CHANGELOG.md)
+[![Release v0.3.0](https://img.shields.io/badge/release-v0.3.0-informational)](CHANGELOG.md)
 [![CI](https://img.shields.io/github/actions/workflow/status/leon2003m/patchsight/ci.yml?label=ci)](https://github.com/leon2003m/patchsight/actions/workflows/ci.yml)
 
 This page introduces PatchSight and shows how to start. It is for admins of Linux hosts who must decide which
@@ -53,7 +53,12 @@ The screenshot shows the [lab](docs/GLOSSARY.md#lab) from this repository. The l
 
 **Vulnerability matching**
 
-- Trivy matches the packages of Debian and Ubuntu hosts against CVEs. It works offline.
+- Trivy matches the packages of Debian, Ubuntu, Red Hat family (RHEL, Rocky Linux, AlmaLinux, CentOS Stream, Oracle
+  Linux) and SUSE (SLES, openSUSE Leap) hosts against CVEs. It works offline. Fedora and other distributions show as not
+  covered. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#supported-distributions).
+- Arch Linux hosts are matched with the [Arch Linux Security Tracker](https://security.archlinux.org), because Trivy has
+  no data for Arch Linux. PatchSight compares the versions with the rules of `pacman`. Packages from the AUR or built by
+  hand are listed as not covered. The update is `pacman -Syu` (Arch does not support partial upgrades).
 - Trivy also scans running [container images](docs/GLOSSARY.md#container-image) for CVEs. It selects each image by
   [digest](docs/GLOSSARY.md#digest). It uses only [registries](docs/GLOSSARY.md#registry) that you put on an allowlist.
 - GitHub repository advisories cover applications that Trivy does not know. GLPI is an example.
@@ -172,7 +177,7 @@ Then type these commands in a terminal on the Docker host. Replace `<repository 
 PatchSight repository that you got the code from.
 
     git clone <repository url> /opt/patchsight/src && cd /opt/patchsight/src
-    git checkout v0.2.0
+    git checkout v0.3.0
     sudo sh deploy/init.sh      # asks a few questions, makes the secrets and the config files
     docker compose -f deploy/compose.yaml --env-file deploy/.env up -d
 
@@ -270,6 +275,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
 | [docs/INSTALL.md](docs/INSTALL.md) | Production install with Docker Compose, Zabbix side, upgrade, backup |
 | [docs/QUICKSTART.md](docs/QUICKSTART.md) | Try it locally with the lab |
 | [docs/CONFIG.md](docs/CONFIG.md) | Configuration reference |
+| [docs/DATA-LOCATIONS.md](docs/DATA-LOCATIONS.md) | Where each feature keeps its data: tables, files, volumes, backup and cleanup |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | Operations: certificates, rotation, backup and restore, update and rollback, troubleshooting |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Parts, data flow, trust boundaries |
 | [docs/REFERENCE.md](docs/REFERENCE.md) | Operator reference: CVE matching, container scanning, coverage, AI, notifications, proposals |

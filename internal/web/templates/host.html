@@ -18,8 +18,8 @@
 <div class="kpi{{if .RebootRequired}}{{if deref .RebootRequired}} warn{{end}}{{end}}"><div class="l">Reboot pending</div>
 <div class="v">{{if .RebootRequired}}{{if deref .RebootRequired}}{{if $hp.Sum.Reboot}}<a href="{{$b}}/vulns?status=reboot">Yes</a>{{else}}Yes{{end}}{{else}}No{{end}}{{else}}Unknown{{end}}</div>
 {{if not .RebootRequired}}<div class="s">The host did not report whether a reboot is pending.</div>{{else if $hp.Sum.Reboot}}<div class="s">{{$hp.Sum.Reboot}} finding{{if ne $hp.Sum.Reboot 1}}s{{end}} fixed by an installed kernel: reboot to apply</div>{{else if $.Kernels}}<div class="s">{{len $.Kernels}} kernel build(s) installed, see below</div>{{end}}</div>
-<div class="kpi"><div class="l">Not covered by the CVE scan</div>
-<div class="v"><a href="{{$b}}/software#not-covered">{{if and (not $hp.NotCovered) .CoverageUnknown}}unknown{{else}}{{$hp.NotCovered}}{{end}}</a>{{if $hp.NotCovered}} <span class="of">items</span>{{end}}</div><div class="s">&ldquo;0 findings&rdquo; says nothing about them</div></div>
+<div class="kpi"><div class="l">Not scanned by the CVE scan</div>
+<div class="v"><a href="{{$b}}/software#not-covered">{{if and (not $hp.NotCovered) .CoverageUnknown}}unknown{{else}}{{$hp.NotCovered}}{{end}}</a>{{if $hp.NotCovered}} <span class="of">items</span>{{end}}</div><div class="s">Not scanned is not clean</div></div>
 </div>
 
 {{with $hp.Plan}}<section class="card todo" id="todo"><div class="ch"><h2>What to do now</h2><span class="cnt">proposal <a href="{{.ProposalURL}}">{{.Proposal.ID}}</a>{{if $.ApprovalsOn}} &middot; template {{.Proposal.Template}}{{end}}</span></div>
@@ -28,7 +28,7 @@
 {{if .CanApprove}}{{if .NoInstall}}<div class="approve"><button type="button" disabled aria-disabled="true">Approve: nothing to install</button></div>
 {{else}}<form class="approve" method="post" action="/proposals/{{.Proposal.ID}}/approve"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">Approve and start</button></form>{{end}}
 {{else if and $.ApprovalsOn .Approvable}}<small>Only admins can approve.</small>{{end}}</div>
-{{if .NoInstall}}{{if $.ApprovalsOn}}<p class="cb warn" role="note"><strong>Nothing to install.</strong> Apt offers none of the target versions on this host (candidate: none). Run <code>apt-get update</code> on the host, or wait until the repository carries the fix.</p>{{end}}{{end}}
+{{if .NoInstall}}{{if $.ApprovalsOn}}<p class="cb warn" role="note"><strong>Nothing to install.</strong> The package manager (apt, or checkupdates on Arch Linux) offers none of the target versions on this host (candidate: none). Run <code>apt-get update</code> (Arch Linux: <code>pacman -Syu</code>) on the host, or wait until the repository carries the fix.</p>{{end}}{{end}}
 {{if .Top}}<div class="tw"><table class="dense plain"><tr><th>Package</th><th>CVEs fixed</th><th>Installed to target</th></tr>
 {{template "planrows" .Top}}</table></div>
 {{if .More}}<details class="fold"><summary>{{len .More}} more package{{if ne (len .More) 1}}s{{end}}</summary><div class="tw"><table class="dense plain"><tr><th>Package</th><th>CVEs fixed</th><th>Installed to target</th></tr>
@@ -58,10 +58,10 @@
 {{else}}<p>No templates configured.</p>{{end}}
 </div></details>{{end}}
 
-{{with $.HostCrypto}}<section class="card" id="crypto" aria-label="Crypto"><div class="ch"><h2>Crypto</h2><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span><span class="cnt">{{len .Eps}} endpoint{{if ne (len .Eps) 1}}s{{end}}{{if .LastProbe}} &middot; last scan {{ts .LastProbe}}{{end}}</span><span class="sp"></span><a href="/crypto">All crypto endpoints</a></div>
-{{if .Reason}}<p class="cb warn" role="note"><strong>No crypto result for this host.</strong> {{.Reason}} UNKNOWN means not covered: it is not clean.</p>{{end}}
+{{with $.HostCrypto}}<section class="card" id="crypto" aria-label="Cryptography"><div class="ch"><h2>Cryptography</h2><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span><span class="cnt">{{len .Eps}} endpoint{{if ne (len .Eps) 1}}s{{end}}{{if .LastProbe}} &middot; last scan {{ts .LastProbe}}{{end}}</span><span class="sp"></span><a href="/cryptography">All cryptography endpoints</a></div>
+{{if .Reason}}<p class="cb warn" role="note"><strong>No cryptography result for this host.</strong> {{.Reason}} UNKNOWN means not covered: it is not clean.</p>{{end}}
 {{if .Eps}}<div class="tw"><table class="compact"><tr><th class="num">Port</th><th>Protocol</th><th>Worst verdict</th><th>Key</th><th>Last scan</th></tr>
-{{range .Eps}}<tr><td class="num" data-label="Port"><a href="/crypto/endpoints/{{.ID}}" title="All observations of this endpoint">{{.Port}}</a></td><td class="wr" data-label="Protocol">{{.Protocol}}{{if .SNI}}<br><small>{{.SNI}}</small>{{end}}</td><td data-label="Worst verdict"><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span>{{if .Plain}}<br><small>plaintext: no TLS</small>{{else if and .QV (not .PQ)}}<br><small>quantum-vulnerable</small>{{end}}{{if eq .Status "error"}}<br><small>not readable</small>{{end}}</td><td class="wr" data-label="Key">{{if .Key}}{{.Key}}{{else if .Plain}}none (not encrypted){{else}}<span class="unk">unknown</span>{{end}}</td><td data-label="Last scan">{{ts .LastProbe}}</td></tr>
+{{range .Eps}}<tr><td class="num" data-label="Port"><a href="/cryptography/endpoints/{{.ID}}" title="All observations of this endpoint">{{.Port}}</a></td><td class="wr" data-label="Protocol">{{.Protocol}}{{if .SNI}}<br><small>{{.SNI}}</small>{{end}}</td><td data-label="Worst verdict"><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span>{{if .Plain}}<br><small>plaintext: no TLS</small>{{else if and .QV (not .PQ)}}<br><small>quantum-vulnerable</small>{{end}}{{if eq .Status "error"}}<br><small>not readable</small>{{end}}</td><td class="wr" data-label="Key">{{if .Key}}{{.Key}}{{else if .Plain}}none (not encrypted){{else}}<span class="unk">unknown</span>{{end}}</td><td data-label="Last scan">{{ts .LastProbe}}</td></tr>
 {{end}}</table></div>{{end}}
 </section>{{end}}
 

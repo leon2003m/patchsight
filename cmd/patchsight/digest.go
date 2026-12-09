@@ -7,6 +7,7 @@ import (
 
 	"patchsight/internal/config"
 	"patchsight/internal/digest"
+	"patchsight/internal/notify"
 	"patchsight/internal/store"
 )
 
@@ -23,21 +24,39 @@ func (d digestStore) SetDigestState(ctx context.Context, week int64, actNow int)
 	return d.w.SetDigestState(ctx, week, actNow)
 }
 
-// startDigest starts the weekly digest mail ([notify.digest], off by default). It sends through
-// [notify.email].
+func (d digestStore) SetDigestChannelWeek(ctx context.Context, channel string, week int64, actNow int) error {
+	return d.w.SetDigestChannelWeek(ctx, channel, week, actNow)
+}
+
+// startDigest starts the weekly digest ([notify.digest], off by default). It sends by mail through
+// [notify.email] and, with matrix = true, to the room of [notify.matrix].
 func startDigest(ctx context.Context, cfg *config.Config, w, r *store.Store, log *slog.Logger) error {
 	em, err := cfg.DigestEmail()
-	if err != nil || em == nil {
+	if err != nil {
 		return err
 	}
+	mx, err := cfg.DigestMatrix()
+	if err != nil {
+		return err
+	}
+	if em == nil && mx == nil {
+		return nil
+	}
 	d := cfg.Notify.Digest
-	j := &digest.Job{Src: digestStore{Store: r, w: w}, Send: em, PublicURL: cfg.PublicURL,
+	j := &digest.Job{Src: digestStore{Store: r, w: w}, PublicURL: cfg.PublicURL,
 		Weekday: d.DigestWeekday(), Hour: d.DigestHour(), Top: d.TopOrDefault(), Log: log, Now: time.Now}
+	if em != nil { // not a nil pointer inside the interface
+		j.Send = em
+	}
+	if mx != nil {
+		j.Chat = notify.Fanout{Targets: []notify.Notifier{mx},
+			Link: notify.LinkPolicy{PublicURL: cfg.PublicURL, AllowHTTP: cfg.Notify.AllowHTTP}}
+	}
 	if cfg.SLA.Enabled {
 		days := cfg.SLA.Days()
 		j.SLA = &days
 	}
 	go j.Run(ctx, digestInterval)
-	log.Info("weekly digest on", "weekday", d.DigestWeekday().String(), "hour_utc", d.DigestHour())
+	log.Info("weekly digest on", "weekday", d.DigestWeekday().String(), "hour_utc", d.DigestHour(), "email", em != nil, "matrix", mx != nil)
 	return nil
 }

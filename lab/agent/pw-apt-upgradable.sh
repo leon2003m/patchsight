@@ -19,6 +19,12 @@
 set -euo pipefail
 export LC_ALL=C LANG=C
 
+# A host without apt (Red Hat family, SUSE) answers "@absent": see pw-rpm-updates.sh for those hosts.
+if ! command -v apt-get >/dev/null 2>&1; then
+  printf '#pw-v1 apt-upgradable\n@absent\n'
+  exit 0
+fi
+
 sim=$(apt-get -s -q \
         -o Debug::NoLocking=1 \
         -o Dir::Cache::pkgcache= \

@@ -56,6 +56,9 @@ for v in '[]' '["-rf"]' '["a;b"]' '[".NET Runtime 8"]' '["Foo","Foo"]' '"Foo"' '
 done
 expect_refuse "windows-package-remove 21 names" -e target_hosts=dummy-host   -e '{"remove_packages": ["a1","a2","a3","a4","a5","a6","a7","a8","a9","a10","a11","a12","a13","a14","a15","a16","a17","a18","a19","a20","a21"]}' $LIB/windows-package-remove.yml
 
+step "agent-install behaviour (check mode, temp config)"
+. $CI/tests/agent-install.sh
+
 step "policy self-test (bad fixtures must be rejected)"
 run python3 -I $CI/policy.py --selftest $CI/fixtures
 

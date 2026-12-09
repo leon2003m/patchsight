@@ -89,17 +89,25 @@ func (l *Loop) deliverAssets(ctx context.Context, t Target) bool {
 // reason are our own or untrusted feed text; notify sanitises them.
 func (l *Loop) assetMessage(ctx context.Context, ev store.AssetEvent) notify.Message {
 	m := notify.Message{Link: notify.JoinLink(l.PublicURL, "/assets/"+url.PathEscape(ev.AssetID))}
+	label := "External asset " + ev.AssetID
+	if store.IsUnmanagedAsset(ev.AssetID) {
+		// A confirmed unmanaged entry: its page is the confirmation, not the asset
+		// page (that one exists only with an assets file).
+		n := strings.TrimPrefix(ev.AssetID, "unmanaged:")
+		m.Link = notify.JoinLink(l.PublicURL, "/confirmations/"+url.PathEscape(n))
+		label = "Confirmed software #" + n
+	}
 	if ev.Kind == "review_due" {
 		last := "never"
 		if ev.Reason != "" {
 			last = ev.Reason
 		}
-		m.Title = fmt.Sprintf("External asset %s: review due", ev.AssetID)
+		m.Title = label + ": review due"
 		m.Text = "Last review: " + last + ". Review the asset in the UI."
 		m.Severity = notify.SevLow
 		return m
 	}
-	m.Title = fmt.Sprintf("External asset %s: %s is %s", ev.AssetID, ev.VulnID, ev.State)
+	m.Title = fmt.Sprintf("%s: %s is %s", label, ev.VulnID, ev.State)
 	head := fmt.Sprintf("State: %s, severity %s", ev.State, ev.Severity)
 	if ev.KEV {
 		head += ", in the KEV catalogue"

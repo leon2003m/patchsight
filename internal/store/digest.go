@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strconv"
 	"time"
 )
@@ -85,6 +86,41 @@ func (s *Store) SetDigestState(ctx context.Context, week int64, actNow int) erro
 	}
 	defer func() { _ = tx.Rollback() }()
 	for k, v := range map[string]int64{"last_week": week, "last_act_now": int64(actNow)} {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO digest_state(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, strconv.FormatInt(v, 10)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// DigestChannelWeek returns the UTC week of the last digest sent to a channel other than
+// email (0 = none). Email keeps its week in DigestState.
+func (s *Store) DigestChannelWeek(ctx context.Context, channel string) (int64, error) {
+	var v string
+	err := s.q().QueryRowContext(ctx, `SELECT v FROM digest_state WHERE k=?`, "last_week_"+channel).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, _ := strconv.ParseInt(v, 10, 64)
+	return n, nil
+}
+
+// SetDigestChannelWeek records a digest sent to a channel other than email. actNow >= 0 saves
+// the act-now total too (used when no mail channel saves it).
+func (s *Store) SetDigestChannelWeek(ctx context.Context, channel string, week int64, actNow int) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	kv := map[string]int64{"last_week_" + channel: week}
+	if actNow >= 0 {
+		kv["last_act_now"] = int64(actNow)
+	}
+	for k, v := range kv {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO digest_state(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, strconv.FormatInt(v, 10)); err != nil {
 			return err
 		}

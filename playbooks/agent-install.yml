@@ -3,8 +3,20 @@
 # Install the PatchSight agent side on every host of the inventory (or of one group). Run it again at any time: a
 # second run changes nothing. It works in --check mode.
 # Variables (set with -e, in the inventory or in group_vars):
-#   pw_zabbix_server   - required. The Zabbix server or proxy for ServerActive= (host, host:port, comma list,
-#                        or a semicolon list for a Zabbix cluster).
+#   pw_zabbix_server   - required only when the playbook sets ServerActive= (see below). The Zabbix server or
+#                        proxy (host, host:port, comma list, or a semicolon list for a Zabbix cluster).
+#                        The playbook sets ServerActive= only when the host has no active ServerActive= line.
+#                        An existing non-empty ServerActive= is kept, so a host that reports to a per-network
+#                        proxy keeps its proxy. The run prints a note when the kept value differs from
+#                        pw_zabbix_server.
+#   pw_force_server_active - optional, default false. true replaces an existing ServerActive= with
+#                        pw_zabbix_server. pw_zabbix_server is required then.
+#   pw_integration_mode - optional, default false. true writes only drop-in files: the UserParameter file, the
+#                        scripts and the unit files. The playbook never changes the main agent config then
+#                        (no ServerActive, Hostname, Server or Timeout change). Your own configuration
+#                        management owns the main config. It must hold what the "Integration mode" block lists.
+#   pw_restart_agent   - optional, default true. false stops the restart of zabbix-agent2 (for tests, or when your
+#                        own tooling restarts the agent).
 #   pw_hosts           - optional, default all. The inventory host or group that the play runs on.
 #   pw_zabbix_hostname - optional. The host name in Zabbix (Hostname=). When set, it replaces an existing Hostname= line.
 #                        When not set, an existing active Hostname= line is kept; only a host with no active
@@ -16,50 +28,35 @@
 #                        (daily; local TLS tests, sshd -T and openssl.cnf, read-only; docs/CRYPTO-EXPOSURE.md).
 #   pw_firmware_scan   - optional, default false. true installs and enables the firmware inventory timer
 #                        (daily; BIOS/UEFI, BMC, NICs, disks, fwupd; read-only; docs/FIRMWARE.md).
+#   pw_docker_info     - optional, default true. On a host that has /var/run/docker.sock, the playbook installs the
+#                        PatchSight Docker info service (pw-docker-info.socket and .service, the binary
+#                        /usr/local/lib/patchsight/pw-docker-info). The docker scripts then read the socket
+#                        /run/patchsight/docker.sock and need no Docker socket proxy. A host without
+#                        /var/run/docker.sock is not touched. false turns this off.
+#   pw_docker_info_bin - optional, default ../bin/pw-docker-info next to this directory (on the control machine).
+#                        Build it first with `make build-docker-info` (a static Go binary). When the file is
+#                        missing on a Docker host, the playbook prints a warning and skips the service.
+#                        The playbook never removes an existing Docker socket proxy container. After the
+#                        service runs, remove the proxy by hand: `docker rm -f <proxy container>` and delete
+#                        /etc/patchsight/docker-host. A generic Docker socket proxy (for example tecnativa or
+#                        linuxserver socket-proxy) lets every local user read container environment variables.
 #   pw_agent_src       - optional, default ../lab/agent next to this directory. The folder with the agent files.
 #   pw_agent_conf      - optional, default /etc/zabbix/zabbix_agent2.conf.
 #   pw_agent_conf_dir  - optional, default /etc/zabbix/zabbix_agent2.d (the folder that the Include= line reads).
+# Integration mode: what the main config (pw_agent_conf) must hold
+#   Include=/etc/zabbix/zabbix_agent2.d/*.conf   the folder of pw_agent_conf_dir; it holds patchsight.conf.
+#   ServerActive=<your server or proxy>          the PatchSight items are active items.
+#   Hostname=<name>                              the host name that Zabbix knows (or HostnameItem=).
+#   Timeout=30                                   only for Zabbix agent 6.x or older. Zabbix 7.0 and newer use the
+#                                                timeout of each item (the template sets 30 s, and 120 s for some
+#                                                items), so the agent Timeout is not needed there.
+#   A Server= line is not needed (the PatchSight items are not passive).
+# In normal mode the playbook sets Timeout=30 only when the agent is older than 7.0, or its version is unknown.
+# OS support: Debian family, RHEL family (including Fedora), SUSE and Arch Linux. The playbook skips every other
+# host with a message and changes nothing there. The scripts need no sudo, so there is no sudoers file.
+# The input checks run first, once, in this play. A bad input stops the whole run before any change.
 # Prerequisite: zabbix-agent2 is installed. This playbook does not install it.
 # Example: ansible-playbook -i inventory.ini playbooks/agent-install.yml -e pw_zabbix_server=proxy.example.com
-
-- name: Validate inputs (local, runs before any host is contacted)
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  tasks:
-    - name: The Zabbix server must be set and must be a plain host list
-      ansible.builtin.assert:
-        that:
-          - pw_zabbix_server is defined
-          - pw_zabbix_server is string
-          - pw_zabbix_server is match('^[A-Za-z0-9._:,;\[\]-]+$')
-        fail_msg: "refusing: set pw_zabbix_server to your Zabbix server or proxy (letters, digits and . _ : , ; [ ] - only)"
-        quiet: true
-
-    - name: The switches and the host selector must be valid
-      ansible.builtin.assert:
-        that:
-          - (pw_lang_scan | default(false) | string | lower) in ['true', 'false']
-          - (pw_crypto_scan | default(false) | string | lower) in ['true', 'false']
-          - (pw_firmware_scan | default(false) | string | lower) in ['true', 'false']
-          - (pw_active_only | default(false) | string | lower) in ['true', 'false']
-          - pw_hosts | default('all') is string
-          - pw_hosts | default('all') is match('^[A-Za-z0-9._:,&!*-]+$')
-        fail_msg: "refusing: pw_lang_scan, pw_crypto_scan, pw_firmware_scan and pw_active_only must be true or false, and pw_hosts must be an inventory host or group"
-        quiet: true
-
-    - name: The agent files must exist on the control machine
-      ansible.builtin.stat:
-        path: "{{ pw_agent_src | default(playbook_dir ~ '/../lab/agent') }}/patchsight.conf"
-      register: pw_src_conf
-
-    - name: Stop when the agent files are missing
-      ansible.builtin.assert:
-        that:
-          - pw_src_conf.stat.exists
-          - query('ansible.builtin.fileglob', (pw_agent_src | default(playbook_dir ~ '/../lab/agent')) ~ '/pw-*.sh') | length > 0
-        fail_msg: "refusing: patchsight.conf or pw-*.sh not found. Set pw_agent_src to the lab/agent folder of PatchSight."
-        quiet: true
 
 - name: Install the PatchSight agent scripts
   hosts: "{{ pw_hosts | default('all') }}"
@@ -72,7 +69,64 @@
     pw_conf_dir: "{{ pw_agent_conf_dir | default('/etc/zabbix/zabbix_agent2.d') }}"
     pw_name: "{{ pw_zabbix_hostname | default(inventory_hostname) }}"
     pw_name_given: "{{ pw_zabbix_hostname is defined }}"
+    pw_integration: "{{ pw_integration_mode | default(false) | bool }}"
+    pw_force_sa: "{{ pw_force_server_active | default(false) | bool }}"
+    pw_families: [Debian, RedHat, Suse, Archlinux]
+    pw_server_re: '^[A-Za-z0-9._:,;\[\]-]+$'
   tasks:
+    - name: The switches and the host selector must be valid
+      ansible.builtin.assert:
+        that:
+          - (pw_lang_scan | default(false) | string | lower) in ['true', 'false']
+          - (pw_crypto_scan | default(false) | string | lower) in ['true', 'false']
+          - (pw_firmware_scan | default(false) | string | lower) in ['true', 'false']
+          - (pw_active_only | default(false) | string | lower) in ['true', 'false']
+          - (pw_docker_info | default(true) | string | lower) in ['true', 'false']
+          - (pw_force_server_active | default(false) | string | lower) in ['true', 'false']
+          - (pw_integration_mode | default(false) | string | lower) in ['true', 'false']
+          - pw_hosts | default('all') is string
+          - pw_hosts | default('all') is match('^[A-Za-z0-9._:,&!*-]+$')
+        fail_msg: >-
+          refusing: pw_lang_scan, pw_crypto_scan, pw_firmware_scan, pw_docker_info, pw_active_only, pw_force_server_active and
+          pw_integration_mode must be true or false, and pw_hosts must be an inventory host or group
+        quiet: true
+      run_once: true
+
+    - name: A given Zabbix server must be a plain host list
+      ansible.builtin.assert:
+        that:
+          - pw_zabbix_server is string
+          - pw_zabbix_server is match(pw_server_re)
+        fail_msg: "refusing: set pw_zabbix_server to your Zabbix server or proxy (letters, digits and . _ : , ; [ ] - only)"
+        quiet: true
+      run_once: true
+      when: pw_zabbix_server is defined
+
+    - name: Forcing ServerActive needs the Zabbix server
+      ansible.builtin.assert:
+        that: pw_zabbix_server is defined
+        fail_msg: "refusing: pw_force_server_active is true, so set pw_zabbix_server"
+        quiet: true
+      run_once: true
+      when: not pw_integration and pw_force_sa
+
+    - name: The agent files must exist on the control machine
+      ansible.builtin.stat:
+        path: "{{ pw_src }}/patchsight.conf"
+      register: pw_src_conf
+      run_once: true
+      delegate_to: localhost
+      become: false
+
+    - name: Stop when the agent files are missing
+      ansible.builtin.assert:
+        that:
+          - pw_src_conf.stat.exists
+          - query('ansible.builtin.fileglob', pw_src ~ '/pw-*.sh') | length > 0
+        fail_msg: "refusing: patchsight.conf or pw-*.sh not found. Set pw_agent_src to the lab/agent folder of PatchSight."
+        quiet: true
+      run_once: true
+
     - name: The Zabbix host name must be plain text
       ansible.builtin.assert:
         that:
@@ -80,6 +134,22 @@
           - pw_name is match('^[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}$')
         fail_msg: "refusing: pw_zabbix_hostname is not a valid Zabbix host name"
         quiet: true
+
+    - name: Read the OS family of the host
+      ansible.builtin.setup:
+        gather_subset: [min]
+
+    - name: Say that a host with an unsupported OS family is skipped
+      ansible.builtin.debug:
+        msg: >-
+          SKIPPED {{ inventory_hostname }}: OS family {{ ansible_facts['os_family'] | default('unknown') }}
+          ({{ ansible_facts['distribution'] | default('unknown') }}) is not supported. The playbook changes nothing there.
+          PatchSight shows the host as unsupported OS. It is not covered, and not clean.
+      when: ansible_facts['os_family'] | default('') not in pw_families
+
+    - name: End the play for a host with an unsupported OS family
+      ansible.builtin.meta: end_host
+      when: ansible_facts['os_family'] | default('') not in pw_families
 
     - name: Look for the agent configuration file
       ansible.builtin.stat:
@@ -91,6 +161,61 @@
         that: pw_conf_stat.stat.exists
         fail_msg: "refusing: {{ pw_conf }} not found. Install zabbix-agent2 on this host first."
         quiet: true
+
+    - name: Read the agent configuration (read only)
+      ansible.builtin.slurp:
+        src: "{{ pw_conf }}"
+      register: pw_conf_content
+
+    - name: Read the agent version (read only)
+      ansible.builtin.command:
+        argv: [zabbix_agent2, --version]
+      register: pw_agent_ver
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Work out what the main configuration holds
+      ansible.builtin.set_fact:
+        pw_conf_text: "{{ pw_conf_content.content | b64decode }}"
+        pw_agent_major: "{{ (pw_agent_ver.stdout | default('') | regex_search('\\(Zabbix\\) ([0-9]+)', '\\1') or [''])[0] }}"
+
+    - name: Read ServerActive and Include of the main configuration
+      ansible.builtin.set_fact:
+        pw_sa_current: "{{ (pw_conf_text | regex_search('(?m)^ServerActive=[ \\t]*([^\\s#]+)', '\\1') or [''])[0] }}"
+        pw_has_include: "{{ pw_conf_text is search('(?m)^Include=' ~ (pw_conf_dir | regex_escape)) }}"
+
+    - name: Decide about ServerActive (set it only when missing or empty, or when forced)
+      ansible.builtin.set_fact:
+        pw_set_sa: "{{ pw_sa_current == '' or pw_force_sa }}"
+
+    - name: A host that needs ServerActive needs the Zabbix server variable
+      ansible.builtin.assert:
+        that: pw_zabbix_server is defined
+        fail_msg: "refusing: {{ inventory_hostname }} has no ServerActive line. Set pw_zabbix_server."
+        quiet: true
+      when: pw_set_sa | bool and not pw_integration
+
+    - name: Note an existing ServerActive that differs from pw_zabbix_server
+      ansible.builtin.debug:
+        msg: >-
+          NOTE {{ inventory_hostname }}: ServerActive={{ pw_sa_current }} is kept. It differs from
+          pw_zabbix_server={{ pw_zabbix_server }}. Set pw_force_server_active=true to replace it.
+      when:
+        - not pw_integration
+        - pw_sa_current != ''
+        - pw_zabbix_server is defined
+        - pw_sa_current != pw_zabbix_server
+        - not pw_force_sa
+
+    - name: Warn when the main configuration lacks a line that PatchSight needs
+      ansible.builtin.debug:
+        msg: >-
+          WARNING {{ inventory_hostname }}: {{ pw_conf }} has
+          {{ 'no active Include= line for ' ~ pw_conf_dir ~ ' (the PatchSight items are not read). ' if not (pw_has_include | bool) else '' }}
+          {{ 'No active ServerActive= line (the PatchSight items are not sent). ' if pw_sa_current == '' else '' }}
+          See the header of this playbook.
+      when: pw_integration and (not (pw_has_include | bool) or pw_sa_current == '')
 
     - name: Make the script folder
       ansible.builtin.file:
@@ -133,43 +258,43 @@
         state: absent
       notify: Restart zabbix-agent2
 
-    - name: Set ServerActive (active checks only)
-      ansible.builtin.lineinfile:
-        path: "{{ pw_conf }}"
-        regexp: '^ServerActive='
-        insertafter: '^# ServerActive='
-        line: "ServerActive={{ pw_zabbix_server }}"
-      notify: Restart zabbix-agent2
+    - name: Main configuration (skipped in integration mode)
+      when: not pw_integration
+      block:
+        - name: Set ServerActive (only when missing or empty, or when forced)
+          ansible.builtin.lineinfile:
+            path: "{{ pw_conf }}"
+            regexp: '^ServerActive='
+            insertafter: '^# ServerActive='
+            line: "ServerActive={{ pw_zabbix_server }}"
+          when: pw_set_sa | bool
+          notify: Restart zabbix-agent2
 
-    - name: Delete the Server line (opt-in; it turns off passive checks)
-      ansible.builtin.lineinfile:
-        path: "{{ pw_conf }}"
-        regexp: '^Server='
-        state: absent
-      when: (pw_active_only | default(false) | bool)
-      notify: Restart zabbix-agent2
+        - name: Delete the Server line (opt-in; it turns off passive checks)
+          ansible.builtin.lineinfile:
+            path: "{{ pw_conf }}"
+            regexp: '^Server='
+            state: absent
+          when: (pw_active_only | default(false) | bool)
+          notify: Restart zabbix-agent2
 
-    - name: Read the agent configuration to look for an active Hostname line
-      ansible.builtin.slurp:
-        src: "{{ pw_conf }}"
-      register: pw_conf_content
+        - name: Set Hostname (always when given; else only when no active line exists)
+          ansible.builtin.lineinfile:
+            path: "{{ pw_conf }}"
+            regexp: '^Hostname='
+            insertafter: '^# Hostname='
+            line: "Hostname={{ pw_name }}"
+          when: pw_name_given | bool or not (pw_conf_text is search('(?m)^Hostname='))
+          notify: Restart zabbix-agent2
 
-    - name: Set Hostname (always when given; else only when no active line exists)
-      ansible.builtin.lineinfile:
-        path: "{{ pw_conf }}"
-        regexp: '^Hostname='
-        insertafter: '^# Hostname='
-        line: "Hostname={{ pw_name }}"
-      when: pw_name_given | bool or not (pw_conf_content.content | b64decode is search('(?m)^Hostname='))
-      notify: Restart zabbix-agent2
-
-    - name: Set Timeout to 30 (the apt simulation needs more than the default)
-      ansible.builtin.lineinfile:
-        path: "{{ pw_conf }}"
-        regexp: '^Timeout='
-        insertafter: '^# Timeout='
-        line: "Timeout=30"
-      notify: Restart zabbix-agent2
+        - name: Set Timeout to 30 (only agent 6.x or older; Zabbix 7.0 and newer use the timeout of each item)
+          ansible.builtin.lineinfile:
+            path: "{{ pw_conf }}"
+            regexp: '^Timeout='
+            insertafter: '^# Timeout='
+            line: "Timeout=30"
+          when: pw_agent_major == '' or (pw_agent_major | int) < 7
+          notify: Restart zabbix-agent2
 
     - name: Language scan timer (opt-in)
       when: (pw_lang_scan | default(false) | bool)
@@ -249,6 +374,73 @@
             state: started
           when: not (ansible_check_mode and pw_firmware_units is changed)
 
+    - name: Docker info service (Docker hosts only)
+      when: (pw_docker_info | default(true) | bool)
+      block:
+        - name: Look for the Docker socket
+          ansible.builtin.stat:
+            path: /var/run/docker.sock
+          register: pw_docker_sock
+
+        - name: Look for the pw-docker-info binary on the control machine
+          ansible.builtin.stat:
+            path: "{{ pw_docker_info_bin | default(playbook_dir ~ '/../bin/pw-docker-info') }}"
+          register: pw_docker_bin
+          delegate_to: localhost
+          become: false
+          when: pw_docker_sock.stat.exists
+
+        - name: Warn when the binary is missing on a Docker host
+          ansible.builtin.debug:
+            msg: >-
+              WARNING {{ inventory_hostname }}: Docker host, but no pw-docker-info binary
+              ({{ pw_docker_info_bin | default(playbook_dir ~ '/../bin/pw-docker-info') }}). Run `make build-docker-info`
+              or set pw_docker_info_bin. The docker scripts then use the legacy path, which can leak container secrets.
+          when: pw_docker_sock.stat.exists and not pw_docker_bin.stat.exists
+
+        - name: Install the Docker info service
+          when: pw_docker_sock.stat.exists and pw_docker_bin.stat.exists
+          block:
+            - name: Copy the pw-docker-info binary
+              ansible.builtin.copy:
+                src: "{{ pw_docker_info_bin | default(playbook_dir ~ '/../bin/pw-docker-info') }}"
+                dest: /usr/local/lib/patchsight/pw-docker-info
+                owner: root
+                group: root
+                mode: "0755"
+              register: pw_docker_info_binary
+
+            - name: Copy the Docker info unit files
+              ansible.builtin.copy:
+                src: "{{ pw_src }}/{{ item }}"
+                dest: /etc/systemd/system/{{ item }}
+                owner: root
+                group: root
+                mode: "0644"
+              loop:
+                - pw-docker-info.service
+                - pw-docker-info.socket
+              register: pw_docker_info_units
+              notify: Reload systemd
+
+            - name: Run the systemd reload before the socket is enabled
+              ansible.builtin.meta: flush_handlers
+
+            - name: Enable and start the Docker info socket
+              ansible.builtin.systemd_service:
+                name: pw-docker-info.socket
+                enabled: true
+                state: started
+              when: not (ansible_check_mode and pw_docker_info_units is changed)
+
+            - name: Restart the Docker info service after a new binary or unit
+              ansible.builtin.systemd_service:
+                name: pw-docker-info.service
+                state: restarted
+              when: >-
+                (pw_docker_info_binary is changed or pw_docker_info_units is changed)
+                and not ansible_check_mode
+
   handlers:
     - name: Reload systemd
       ansible.builtin.systemd_service:
@@ -258,3 +450,4 @@
       ansible.builtin.systemd_service:
         name: zabbix-agent2
         state: restarted
+      when: pw_restart_agent | default(true) | bool

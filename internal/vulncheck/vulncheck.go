@@ -108,13 +108,35 @@ type GapHost struct {
 	Host     string `json:"host"`
 	Coverage string `json:"coverage_state"`
 	ScanOK   bool   `json:"last_scan_ok"`
+	// Reason is set when the state needs a sentence: "OS not supported (name)".
+	Reason string `json:"reason,omitempty"`
 }
 
-// GapApp is a detected application without a CVE source.
+// Kinds of a GapApp.
+const (
+	GapKindApplication = "application"
+	GapKindLockfile    = "lockfile-not-scanned"
+)
+
+// GapApp is a part of a host that the CVE scan does not cover: a detected
+// application without a CVE source, or a lockfile that was not scanned (the
+// "not scanned" marker; then Ecosystem and Path say which file, and Name and
+// Version are not a package).
 type GapApp struct {
-	Host    string `json:"host"`
-	Name    string `json:"name"`
-	Version string `json:"version"`
+	Host      string `json:"host"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Version   string `json:"version"`
+	Ecosystem string `json:"ecosystem,omitempty"`
+	Path      string `json:"path,omitempty"`
+}
+
+// label is how the chat text names the entry.
+func (a GapApp) label() string {
+	if a.Kind == GapKindLockfile {
+		return "lockfile not scanned (" + a.Ecosystem + " " + a.Path + ")@" + a.Host
+	}
+	return a.Name + "@" + a.Host
 }
 
 // CoverageGaps says where a "not found" can not be trusted.
@@ -309,7 +331,11 @@ func (c *Checker) Gaps(ctx context.Context) (CoverageGaps, error) {
 		if state == store.StateOK {
 			state = "never-scanned" // a scan never succeeded: no findings known
 		}
-		g.Hosts = append(g.Hosts, GapHost{Host: h.Name, Coverage: state, ScanOK: h.ScanState == store.ScanOK})
+		gh := GapHost{Host: h.Name, Coverage: state, ScanOK: h.ScanState == store.ScanOK}
+		if h.OSUnsupported {
+			gh.Reason = "not covered: OS not supported (" + Plain(h.OSPretty, 128) + "); no CVE matching is possible, this is not clean"
+		}
+		g.Hosts = append(g.Hosts, gh)
 	}
 	apps, err := c.Store.NotCoveredAppsScoped(ctx, c.Scope)
 	if err != nil {
@@ -321,7 +347,11 @@ func (c *Checker) Gaps(ctx context.Context) (CoverageGaps, error) {
 			g.AppsTruncated = true
 			break
 		}
-		g.Apps = append(g.Apps, GapApp{Host: a.Host, Name: Plain(a.Name, 200), Version: Plain(a.Version, 100)})
+		ga := GapApp{Host: a.Host, Kind: GapKindApplication, Name: Plain(a.Name, 200), Version: Plain(a.Version, 100)}
+		if a.Unparsed {
+			ga.Kind, ga.Ecosystem, ga.Path = GapKindLockfile, Plain(a.Ecosystem, 20), Plain(a.Path, 300)
+		}
+		g.Apps = append(g.Apps, ga)
 	}
 	return g, nil
 }
@@ -344,12 +374,17 @@ func (g CoverageGaps) Text() string {
 		return s
 	}
 	if g.HostsNotOK > 0 {
-		b.WriteString(": " + names(len(g.Hosts), func(i int) string { return g.Hosts[i].Host }, g.HostsNotOK))
+		b.WriteString(": " + names(len(g.Hosts), func(i int) string {
+			if g.Hosts[i].Coverage == store.StateOSUnsupported {
+				return g.Hosts[i].Host + " (OS not supported)"
+			}
+			return g.Hosts[i].Host
+		}, g.HostsNotOK))
 	}
-	fmt.Fprintf(&b, ". %d detected application(s) are not covered (no CVE source)", g.AppsNotCovered)
+	fmt.Fprintf(&b, ". %d detected application(s) or lockfile(s) are not scanned (no CVE source, or the file could not be read)", g.AppsNotCovered)
 	if g.AppsNotCovered > 0 {
-		b.WriteString(": " + names(len(g.Apps), func(i int) string { return g.Apps[i].Name + "@" + g.Apps[i].Host }, g.AppsNotCovered))
+		b.WriteString(": " + names(len(g.Apps), func(i int) string { return g.Apps[i].label() }, g.AppsNotCovered))
 	}
-	b.WriteString(". Findings on those hosts and applications may be missing.")
+	b.WriteString(". Findings on those hosts, applications and lockfiles may be missing.")
 	return b.String()
 }

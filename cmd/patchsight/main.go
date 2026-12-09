@@ -273,7 +273,9 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 		}
 		col := &collector.Collector{Src: zc, Store: st, HostGroups: cfg.Zabbix.HostGroups, ExcludeHostGroups: cfg.Zabbix.ExcludeHostGroups, Tenants: rules, Images: imgPolicy, Log: log,
 			CryptoAgent: cfg.Crypto.Enabled, CryptoMaxAge: cfg.Crypto.AgentMaxAge.Duration,
-			Firmware: cfg.Firmware.Enabled, FirmwareMaxAge: cfg.Firmware.AgentMaxAge.Duration}
+			Firmware: cfg.Firmware.Enabled, FirmwareMaxAge: cfg.Firmware.AgentMaxAge.Duration,
+			Kmod: cfg.Kmod.Enabled, KmodMaxAge: cfg.Kmod.AgentMaxAge.Duration,
+			AppPlugins: cfg.AppPlugins.Enabled}
 		go col.Run(ctx, cfg.Zabbix.PollInterval.Duration)
 	} else {
 		log.Warn("zabbix.url is empty: inventory polling disabled")
@@ -296,8 +298,10 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 			}
 			log.Info("maintainer VEX on", "sources", cfg.VEX.Sources)
 		}
-		sc := &vuln.Scanner{Engine: tr, Store: st, Interval: cfg.Trivy.ScanInterval.Duration, Log: log}
+		sc := &vuln.Scanner{Engine: tr, Store: st, Interval: cfg.Trivy.ScanInterval.Duration, Log: log, DebugDir: os.Getenv("PATCHSIGHT_SCAN_DEBUG_DIR")}
 		go sc.Run(ctx)
+		// Images built on a host have no registry digest: they are scanned from the package list of the host.
+		go (&vuln.LocalImageScanner{Engine: tr, Store: st, Log: log, ArchStaleAfter: staleAfterRefreshes * cfg.Arch.Refresh.Duration}).Run(ctx)
 		if imgPolicy.Enabled() {
 			auth, err := cfg.ImageAuth()
 			if err != nil {
@@ -329,6 +333,7 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 	// Keeps the stored proposal ranks current, so a page request rarely computes anything.
 	go (&proprank.Refresher{Store: st, Source: rankSource(ranking), Log: log}).Run(ctx)
 	startVendor(ctx, cfg, st, log)
+	startArch(ctx, cfg, st, log)
 	if err := startAssetFeeds(ctx, cfg, st, log); err != nil {
 		return err
 	}
@@ -349,12 +354,16 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	knownRepos, err := cfg.KnownRepos.Set()
+	if err != nil {
+		return err
+	}
 	srv, err := web.New(web.Options{
-		CryptoLibs: cryptoSet,
-		Store:      st, ReadStore: readPool, Runner: runner, Log: log,
+		CryptoLibs: cryptoSet, KnownRepos: knownRepos,
+		Store: st, ReadStore: readPool, Runner: runner, Log: log,
 		AdminGroup: cfg.AdminGroup, ViewerGroup: cfg.ViewerGroup, Tenants: tenantAccess,
 		PublicURL: cfg.PublicURL, CookieSecure: cfg.CookieSecure, LogoutURL: cfg.LogoutURL, VulnDB: dbStatus, RefreshMaxAge: store.RefreshMaxAge(cfg.Zabbix.PollInterval.Duration),
-		Assets: cfg.AssetsFile != "", History: cfg.History.Enabled, SLA: slaDays, AssetsNVD: cfg.NVD.URL != "", AssetsCSAF: csafNames(cfg), Approvals: cfg.Semaphore.Enabled, SemaphoreURL: cfg.Semaphore.URL, Playbook: pb, PlaybookRepo: repoAdv,
+		Assets: cfg.AssetsFile != "", History: cfg.History.Enabled, Crypto: cfg.Crypto.Enabled, Firmware: cfg.Firmware.Enabled, SLA: slaDays, AssetsNVD: cfg.NVD.URL != "", AssetsCSAF: csafNames(cfg), AssetHosts: assetHosts(cfg), Approvals: cfg.Semaphore.Enabled, SemaphoreURL: cfg.Semaphore.URL, Playbook: pb, PlaybookRepo: repoAdv,
 		AssessExpiry: cfg.Assessment.DefaultExpiry.Duration, AISuggest: cfg.LLM.Enabled,
 		RepoDetect: cfg.Advisories.Enabled && cfg.Advisories.DetectRepos, UpdateCheck: cfg.Advisories.Enabled && cfg.Advisories.UpdateCheck,
 		Rank: rankSource(ranking), RankStatus: rankStatus(ranking), UpdateCover: updCover,
@@ -779,4 +788,15 @@ func tcpListenWarnings(cfg *config.Config) []string {
 		check("mcp.listen", cfg.MCP.Listen)
 	}
 	return out
+}
+
+// assetHosts maps the Zabbix host of every asset with a version item to the asset id.
+func assetHosts(cfg *config.Config) map[string]string {
+	m := map[string]string{}
+	for _, a := range cfg.Assets {
+		if a.Zabbix != nil && a.Zabbix.Host != "" {
+			m[a.Zabbix.Host] = a.ID
+		}
+	}
+	return m
 }

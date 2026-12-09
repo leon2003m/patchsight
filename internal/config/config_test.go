@@ -236,7 +236,7 @@ func TestLoadImages(t *testing.T) {
 		t.Error("policy off")
 	}
 	a, err := c.ImageAuth()
-	if err != nil || a.Username != "robot$pw" || a.Password.Reveal() != "s3cret" || !a.AllowHTTP {
+	if err != nil || len(a.Credentials) != 1 || a.Credentials[0].Username != "robot$pw" || a.Credentials[0].Password.Reveal() != "s3cret" || !a.AllowHTTP {
 		t.Errorf("%+v %v", a, err)
 	}
 	if strings.Contains(fmt.Sprintf("%v %+v", a, a), "s3cret") {

@@ -58,6 +58,9 @@ func (f *fakeSrc) LatestValue(_ context.Context, it zabbix.Item) (string, time.T
 	if f.now != nil {
 		at = f.now()
 	}
+	if f.unsupported[it.ID] {
+		at = at.Add(-UnsupportedGrace - time.Minute) // a long-dead item, unless a test sets a clock
+	}
 	if c, has := f.clocks[it.ID]; has {
 		at = c
 	}

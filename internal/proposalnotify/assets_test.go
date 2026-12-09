@@ -236,3 +236,15 @@ func TestAssetSummaryOptionalAndBounded(t *testing.T) {
 		t.Errorf("no summarizer: %+v", e3.global.msgs)
 	}
 }
+
+func TestAssetMessageOfConfirmedSoftwareLinksTheConfirmation(t *testing.T) {
+	l := &Loop{PublicURL: "https://ps.example"}
+	m := l.assetMessage(context.Background(), store.AssetEvent{Kind: "finding", AssetID: store.UnmanagedAssetID(7), VulnID: "CVE-2026-1", State: "affected"})
+	if m.Link != "https://ps.example/confirmations/7" || !strings.HasPrefix(m.Title, "Confirmed software #7: CVE-2026-1") {
+		t.Fatalf("link=%q title=%q", m.Link, m.Title)
+	}
+	m = l.assetMessage(context.Background(), store.AssetEvent{Kind: "finding", AssetID: "fw-acme", VulnID: "CVE-2026-1", State: "affected"})
+	if m.Link != "https://ps.example/assets/fw-acme" || !strings.HasPrefix(m.Title, "External asset fw-acme: ") {
+		t.Fatalf("link=%q title=%q", m.Link, m.Title)
+	}
+}

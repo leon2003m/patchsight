@@ -30,13 +30,13 @@
 {{else}}<p class="cardnote">No act-now CVE has a fix to install.</p>{{end}}
 </section>{{end}}
 
-{{with .Crypto}}<section class="card" aria-label="Crypto exposure">
-<div class="ch"><h2>Crypto exposure</h2><span class="cnt">{{if .LastProbe}}last scan {{ts .LastProbe}}{{else}}no scan yet{{end}}</span><span class="sp"></span><a href="/crypto">All crypto endpoints</a></div>
+{{with .Crypto}}<section class="card" aria-label="Cryptography inventory">
+<div class="ch"><h2>Cryptography inventory</h2><span class="cnt">{{if .LastProbe}}last scan {{ts .LastProbe}}{{else}}no scan yet{{end}}</span><span class="sp"></span><a href="/cryptography">All cryptography endpoints</a></div>
 <div class="tiles">
-<a class="tile" href="/crypto?verdict=HIGH#endpoints"><span class="tn">{{thousands .High}}</span><span class="tl"><span class="chip chip-crit">HIGH</span> endpoint{{if ne .High 1}}s{{end}}</span></a>
-<a class="tile" href="/crypto?qv=1#endpoints" title="Endpoints whose key or key exchange a quantum computer can break, and that offer no post-quantum hybrid key exchange."><span class="tn">{{thousands .QV}}</span><span class="tl">quantum-vulnerable, no post-quantum key exchange</span></a>
+<a class="tile" href="/cryptography?verdict=HIGH#endpoints"><span class="tn">{{thousands .High}}</span><span class="tl"><span class="chip chip-crit">HIGH</span> endpoint{{if ne .High 1}}s{{end}}</span></a>
+<a class="tile" href="/cryptography?qv=1#endpoints" title="Endpoints whose key or key exchange a quantum computer can break, and that offer no post-quantum hybrid key exchange."><span class="tn">{{thousands .QV}}</span><span class="tl">quantum-vulnerable, no post-quantum key exchange</span></a>
 </div>
-{{if .Unknown}}<p class="cardnote">{{thousands .Unknown}} host{{if ne .Unknown 1}}s are{{else}} is{{end}} not covered by the crypto scan. That is unknown, not clean.</p>{{end}}
+{{if .Unknown}}<p class="cardnote">{{thousands .Unknown}} host{{if ne .Unknown 1}}s are{{else}} is{{end}} not covered by the cryptography scan. That is unknown, not clean.</p>{{end}}
 </section>
 {{end}}
 {{with $.SLA}}<section class="card" aria-label="Overdue">

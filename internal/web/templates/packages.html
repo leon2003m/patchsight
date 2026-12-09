@@ -1,5 +1,5 @@
 {{define "content"}}
-<p>Every package on the hosts you can see: Debian packages (<code>dpkg</code>) and language packages by ecosystem. Search by name (a part of the name is enough; for dpkg the source package name matches too).</p>
+<p>Every package on the hosts you can see: operating-system packages (dpkg, rpm or pacman) and language packages by ecosystem. Search by name (a part of the name is enough; for Debian packages the source package name matches too).</p>
 <form method="get" action="/packages" class="filter">
 <label>Package <input name="q" value="{{.PkgQuery}}" maxlength="100" size="30" placeholder="openssl"></label>
 {{if .PkgKind}}<input type="hidden" name="kind" value="{{.PkgKind}}">{{end}}
@@ -8,7 +8,7 @@
 </form>
 <div class="kindbar"><span>Kind</span><div class="seg" role="group" aria-label="Kind filter"><a href="{{.PkgAllURL}}"{{if not .PkgKind}} class="on" aria-current="true"{{end}}>All</a>{{range .PkgKindLinks}}<a href="{{.URL}}"{{if .On}} class="on" aria-current="true"{{end}}>{{.Kind}}</a>{{end}}</div>
 </div>
-{{if .Pkgs.NoDpkgHosts}}<div class="note warn"><strong>{{.Pkgs.NoDpkgHosts}} host(s) have no current package list, so they are not included</strong> in the dpkg results: their list is outdated, cut off or missing. A package missing here may still be installed on those hosts.</div>{{end}}
+{{if .Pkgs.NoDpkgHosts}}<div class="note warn"><strong>{{.Pkgs.NoDpkgHosts}} host(s) have no current package list, so they are not included</strong> in the results: their list is outdated, cut off or missing. A package missing here may still be installed on those hosts.</div>{{end}}
 {{if .Pkgs.NoLangHosts}}<div class="note warn"><strong>{{.Pkgs.NoLangHosts}} host(s) have no known Python/npm/composer list, so they are not included</strong> in the language-package results.</div>{{end}}
 {{if .Pkgs.LangTruncatedHosts}}<p class="warn">{{.Pkgs.LangTruncatedHosts}} host(s) cut their language-package list at the cap: those results may be incomplete.</p>{{end}}
 <p>{{.Pkgs.Total}} package(s){{if .PkgQuery}} matching the search{{end}}{{if .PkgKind}} of kind {{.PkgKind}}{{end}} on {{.Pkgs.Hosts}} host(s){{if gt .List.Pages 1}}, page {{.List.Page}} of {{.List.Pages}}{{end}}.</p>

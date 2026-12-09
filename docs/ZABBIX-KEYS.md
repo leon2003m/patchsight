@@ -57,15 +57,28 @@ The file `/etc/zabbix/zabbix_agent2.d/patchsight.conf` holds one `UserParameter`
 ForceActiveChecksOnStart=1
 UserParameter=patchsight.dpkg,/usr/local/lib/patchsight/pw-compress.sh pw-dpkg.sh
 UserParameter=patchsight.apt.upgradable,/usr/local/lib/patchsight/pw-compress.sh pw-apt-upgradable.sh
+UserParameter=patchsight.rpm,/usr/local/lib/patchsight/pw-compress.sh pw-rpm.sh
+UserParameter=patchsight.rpm.updates,/usr/local/lib/patchsight/pw-compress.sh pw-rpm-updates.sh
+UserParameter=patchsight.rpm.origin,/usr/local/lib/patchsight/pw-compress.sh pw-rpm-origin.sh
 UserParameter=patchsight.reboot.required,/usr/local/lib/patchsight/pw-reboot-required.sh
 UserParameter=patchsight.virt.container,/usr/local/lib/patchsight/pw-virt-container.sh
 UserParameter=patchsight.virt.machine,/usr/local/lib/patchsight/pw-virt-machine.sh
 UserParameter=patchsight.docker.containers,/usr/local/lib/patchsight/pw-compress.sh pw-docker-containers.sh
+UserParameter=patchsight.docker.image.pkgs,/usr/local/lib/patchsight/pw-compress.sh pw-docker-image-pkgs.sh
 UserParameter=patchsight.dpkg.origin,/usr/local/lib/patchsight/pw-compress.sh pw-dpkg-origin.sh
 UserParameter=patchsight.unmanaged.files,/usr/local/lib/patchsight/pw-compress.sh pw-unmanaged-files.sh
 UserParameter=patchsight.unmanaged.procs,/usr/local/lib/patchsight/pw-compress.sh pw-unmanaged-procs.sh
 UserParameter=patchsight.lang,/usr/local/lib/patchsight/pw-compress.sh pw-lang.sh
+UserParameter=patchsight.pacman,/usr/local/lib/patchsight/pw-compress.sh pw-pacman.sh
+UserParameter=patchsight.pacman.upgradable,/usr/local/lib/patchsight/pw-compress.sh pw-pacman-upgradable.sh
+UserParameter=patchsight.apk,/usr/local/lib/patchsight/pw-compress.sh pw-apk.sh
+UserParameter=patchsight.apk.upgradable,/usr/local/lib/patchsight/pw-compress.sh pw-apk-upgradable.sh
 ```
+
+The two `pacman` lines are for Arch Linux hosts. The `dpkg` and `rpm` scripts print `@absent` on an Arch Linux host. The
+`pacman` scripts print `@absent` on a host without `pacman`. That is normal: the template links all items to all hosts, and PatchSight reads
+only the items that fit the OS of the host (dpkg, rpm, pacman or apk; see "Arch Linux hosts" and "Alpine Linux hosts" below). `patchsight.pacman.upgradable` needs the package `pacman-contrib` on
+the host. The two `apk` lines are for Alpine Linux hosts (the scripts need `bash`: `apk add bash`).
 
 Also set these lines in `/etc/zabbix/zabbix_agent2.conf`:
 
@@ -80,7 +93,7 @@ Timeout=30
 - Do not keep the old file `patchwarden.conf` next to the new file. Both define keys, and a key defined twice stops the
   agent.
 
-### Step 3. Turn on the nightly job for Python, npm and composer packages
+### Step 3. Turn on the nightly job for Python, npm, composer, Cargo, Go and Maven packages
 
 Why: package folders in home directories are not readable for the `zabbix` user. A nightly job that runs as root reads
 them and writes one file. The item `patchsight.lang` only reads that file.
@@ -95,9 +108,9 @@ systemctl restart zabbix-agent2
 The timer runs the job every night at 03:00 with a random delay of up to one hour. Zabbix reads the result file every
 hour. Both facts are normal: the file is new once per night, and Zabbix reads it once per hour.
 
-### Step 3b. Turn on the daily crypto scan (optional)
+### Step 3b. Turn on the daily cryptography scan (optional)
 
-Why: the crypto inventory (see [CRYPTO-EXPOSURE.md](CRYPTO-EXPOSURE.md)) needs the data from the host itself. The job
+Why: the cryptography inventory (see [CRYPTO-EXPOSURE.md](CRYPTO-EXPOSURE.md)) needs the data from the host itself. The job
 reads the SSH server settings and tests the TLS ports of the host with the openssl of the host. It needs root for
 `sshd -T`, the SSH host keys and `/etc/letsencrypt`. The item `patchsight.crypto.host` only reads the result file.
 
@@ -131,9 +144,9 @@ random delay of up to two hours. A virtual machine reports only its type. A tool
 
 ### Step 4. Import the Zabbix templates and link them
 
-1. In Zabbix, import `lab/zabbix/patchsight-template.yaml` (template `PatchSight`).
+1. In Zabbix, import `lab/zabbix/patchsight-template.yaml` (template `PatchSight`). Use `lab/zabbix/7.0/patchsight-template.yaml` on Zabbix 7.0. Hosts with a Zabbix agent 6 or 7 need the 7.0 file when the server is 7.0.
 2. Link the template `PatchSight` to every host that PatchSight must check.
-3. Import `lab/zabbix/patchsight-status-template.yaml` (template `PatchSight status`).
+3. Import `lab/zabbix/patchsight-status-template.yaml` (template `PatchSight status`). Use `lab/zabbix/7.0/patchsight-status-template.yaml` on Zabbix 7.0.
 4. Link the template `PatchSight status` to **one** host that stands for PatchSight itself.
 5. Set the macros on that one host (see Step 6).
 
@@ -223,23 +236,33 @@ The old template `patchwarden status` keeps working until you link the new templ
 |---|---|---|
 | `patchsight.dpkg` | UserParameter, `dpkg-query` | 1h |
 | `patchsight.apt.upgradable` | UserParameter, `apt-get -s dist-upgrade` (changes nothing on the system) | 1h |
+| `patchsight.rpm` | UserParameter, `rpm -qa` (Red Hat family and SUSE, see "RPM hosts") | 1h |
+| `patchsight.rpm.updates` | UserParameter, `dnf repoquery --upgrades` or `zypper list-updates` (cached metadata only, changes nothing) | 1h |
+| `patchsight.rpm.origin` | UserParameter, `rpm -qa` vendor tag (additive, see "Coverage") | 1h |
 | `patchsight.reboot.required` | UserParameter `pw-reboot-required.sh`, `0` or `1` (file `/var/run/reboot-required` or running kernel outdated, see below) | 10m |
 | `patchsight.virt.container` | UserParameter `pw-virt-container.sh`, container type (`lxc`, `docker`, ... or `none`), exit 1 = unknown | 1h |
 | `patchsight.virt.machine` | UserParameter `pw-virt-machine.sh`, virtual machine type (`kvm`, `vmware`, ... or `none` = physical), exit 1 = unknown | 1h |
+| `patchsight.agent.bundle` | UserParameter `pw-bundle.sh`, fingerprint of the installed agent scripts (see "Agent bundle fingerprint") | 1h |
 | `system.sw.os.get` | Built into Zabbix, JSON | 1h |
 | `patchsight.docker.containers` | UserParameter or Docker plugin, see below | 10m |
+| `patchsight.docker.image.pkgs` | UserParameter `pw-docker-image-pkgs.sh`, OS packages of images built on the host, see below | 1h |
+| `patchsight.pacman` | UserParameter, `pacman -Qi` and `pacman -Qm` (Arch Linux only, see "Arch Linux hosts") | 1h |
+| `patchsight.pacman.upgradable` | UserParameter, `checkupdates` from `pacman-contrib` (Arch Linux only, changes nothing on the system) | 6h |
+| `patchsight.apk` | UserParameter, reads `/lib/apk/db/installed` (Alpine Linux only, see "Alpine Linux hosts") | 1h |
+| `patchsight.apk.upgradable` | UserParameter, `apk list -u` from the index of the last `apk update` (Alpine Linux only, changes nothing on the system) | 6h |
 | `patchsight.dpkg.origin` | UserParameter, `apt-cache policy` (additive, see "Coverage") | 1h |
-| `patchsight.unmanaged.files` | UserParameter, `dpkg-query -S` (additive) | 1h |
-| `patchsight.unmanaged.procs` | UserParameter, `/proc` + `dpkg-query -S` (additive) | 1h |
-| `patchsight.lang` | UserParameter (`cat` of a file that a root systemd service writes nightly), Python, npm and composer packages | 1h |
-| `patchsight.crypto.host` | UserParameter (`cat` of a file that a root systemd service writes daily), crypto inventory of the host, JSON | 12h |
+| `patchsight.unmanaged.files` | UserParameter, `dpkg-query -S` or `rpm -qf` (additive) | 1h |
+| `patchsight.unmanaged.procs` | UserParameter, `/proc` + `dpkg-query -S` or `rpm -qf` (additive) | 1h |
+| `patchsight.lang` | UserParameter (`cat` of a file that a root systemd service writes nightly), Python, npm, composer, Cargo, Go and Maven packages | 1h |
+| `patchsight.crypto.host` | UserParameter (`cat` of a file that a root systemd service writes daily), cryptography inventory of the host, JSON | 12h |
 | `patchsight.firmware` | UserParameter (`cat` of a file that a root systemd service writes daily), firmware inventory of the host, JSON | 12h |
+| `patchsight.kmod` | UserParameter `pw-kmod.sh` (read-only, no root), kernel modules, DKMS builds and NIC drivers of the host, JSON | 6h |
 
 "Additive" means that the item adds information. PatchSight works without it, but it then reports "unknown" for that
 part.
 
 Zabbix runs `patchsight.lang` every hour. The root job writes the file once per night. You only need to care about the
-nightly job. If it stops, the file gets old (see "Python, npm and composer packages", rule "State").
+nightly job. If it stops, the file gets old (see "Python, npm, composer, Cargo, Go and Maven packages", rule "State").
 
 The agent side is in `lab/agent/` (`patchsight.conf` and the `pw-*.sh` scripts). The matching Zabbix template is
 `lab/zabbix/patchsight-template.yaml`. Import the template into Zabbix. Copy the agent files to the hosts (see "Set it
@@ -250,7 +273,7 @@ up").
 Why: Zabbix cuts a Text item at 65535 bytes (see "Limits"). A big host has a longer package list. So the agent
 compresses the **list items**.
 
-List items are `patchsight.dpkg`, `.apt.upgradable`, `.docker.containers`, `.dpkg.origin`, `.unmanaged.files`,
+List items are `patchsight.dpkg`, `.apt.upgradable`, `.pacman`, `.pacman.upgradable`, `.docker.containers`, `.dpkg.origin`, `.unmanaged.files`,
 `.unmanaged.procs` and `.lang`. The value looks like this:
 
 ```
@@ -312,6 +335,35 @@ drops the stderr text of a script that works.
 The `pw-*.sh` scripts themselves still print plain text. Run one directly to debug it. Test the wrapper with
 `bash lab/scripts/test-pw-compress.sh`.
 
+## RPM hosts (Red Hat family and SUSE)
+
+Why: a host that uses RPM packages (Red Hat, Rocky Linux, AlmaLinux, CentOS Stream, Oracle Linux, Fedora, SUSE Linux
+Enterprise Server, openSUSE Leap) has no dpkg. Three more items carry the same data as the dpkg items for such a host.
+
+| dpkg item | RPM item | Same data |
+|---|---|---|
+| `patchsight.dpkg` | `patchsight.rpm` | the installed packages |
+| `patchsight.apt.upgradable` | `patchsight.rpm.updates` | the packages with a pending upgrade |
+| `patchsight.dpkg.origin` | `patchsight.rpm.origin` | the packages from outside the distribution |
+
+How it works:
+
+- The Zabbix template links all six items to every host. One agent configuration fits every host.
+- The script of the other package manager prints the header and one line `@absent`. This is a valid value, not an error.
+  So a Debian host does not show an unsupported `patchsight.rpm` item, and an RPM host does not show an unsupported
+  `patchsight.dpkg` item.
+- PatchSight reads the set that fits the operating system of the host (see `system.sw.os.get`). It does not read the
+  other set. If the operating system is not known, it reads the dpkg set. The host is then "not covered".
+- PatchSight records the RPM items under the dpkg keys. In `stale_items`, `truncated_items` and the item age it names
+  `patchsight.dpkg`, `patchsight.apt.upgradable` and `patchsight.dpkg.origin` for an RPM host too. So the pages and the
+  status API need no second set of names.
+- An `@absent` value on the set that was chosen for the host counts as a failed item: the host is "not covered", never
+  clean.
+- The scripts `pw-unmanaged-files.sh`, `pw-unmanaged-procs.sh` and `pw-reboot-required.sh` work on both kinds of host.
+
+The CVE match for RPM hosts uses the Trivy advisories of each distribution (see [ARCHITECTURE.md](ARCHITECTURE.md),
+"Supported distributions"). Advisories of SUSE have an own ID (`SUSE-SU-2025:1234-1`), not a CVE number.
+
 ## Formats (text, UTF-8, lines separated by `\n`, fields by `\t`)
 
 Why: PatchSight parses each value with a fixed format. A line that does not fit the format is dropped.
@@ -338,6 +390,7 @@ count.
 - The rule is an exclusion list, not an inclusion list. A new, unknown state in the future is then listed. That gives a
   false alarm and never a gap.
 - `patchsight.dpkg.origin` uses the same package set.
+- A host without dpkg (an RPM host) prints `#pw-v1 dpkg` and the line `@absent`. See "RPM hosts".
 
 ### `patchsight.reboot.required`
 
@@ -371,6 +424,11 @@ Special cases:
 - **Inside a container:** this means the script `pw-virt-container.sh` reports a positive container type (see below).
   Then the kernel part is skipped and the result is `0`. The file only counts when it does not come from kernel packages
   alone (`/var/run/reboot-required.pkgs`).
+- **RPM hosts** (Red Hat family, SUSE): the script reads the installed kernel packages from `rpm -qa` (`kernel`,
+  `kernel-core`, `kernel-default`, `kernel-rt`, `kernel-uek` and similar) and compares them with `uname -r`. The kernel
+  is outdated if no installed package matches the running release, or if a package of the same kind has a higher
+  `version-release`. For SUSE the release is compared without the build counter and with the flavour
+  (`5.14.21-150500.55.39-default`). A non-empty `/var/lib/zypp/needreboot` file also gives `1`.
 - **When in doubt, the value is `1`.**
 
 Limits: live patching, self-built kernels and kernels without a dpkg package are not visible, or they give `1`. A guest
@@ -401,6 +459,26 @@ container.
 
 Test: `lab/scripts/test-pw-virt-container.sh`.
 
+### `patchsight.agent.bundle`
+
+The value is one line: `pwb1:` and 64 hex digits (exit status 0). It is the sha256 of a list. The list has one line
+`<sha256 of the file>  <file name>` for each `pw-*.sh` file in the script folder (byte order of the names, `pw-bundle.sh`
+too) and for `patchsight.conf` in the Agent 2 include folder.
+
+- The server knows the value of the bundle it was built with (`internal/agentbundle/expected.go`, made by
+  `make agentbundle`; a Go test fails when `lab/agent` changed and the file is old).
+- A host is "agent scripts outdated" when its value is different (old bundle, a script edited by hand, a missing
+  script, an extra `pw-*.sh` file), when the item does not exist (a bundle from before this item), or when the item is
+  unsupported or its value is old. Not reported is never "current". This applies only to a host that delivers data now:
+  it must have at least one item that is newer than 24 hours. A host that is switched off or unreachable has no fresh
+  item. It is not counted as outdated. The host list shows it as stale or not scanned. A host with a fresh package list
+  and no bundle item is outdated. Fix: run `install.sh` or the agent playbook again.
+  Remove a `pw-*.sh` file that is not in the bundle any more by hand.
+- One state for each host. The status API counts the hosts (`agent_outdated_hosts`).
+- A file that cannot be read gives exit status 1 and a short text, and PatchSight reads it as outdated.
+
+Test: `internal/agentbundle` (runs the script against `lab/agent`).
+
 ### `patchsight.virt.machine`
 
 The value is one lower-case word with exit status 0. The script gets it from `systemd-detect-virt -v`. The word is a
@@ -428,26 +506,234 @@ Test: `lab/scripts/test-pw-virt-machine.sh`.
 `origin_suite` is the software source of the update (the suite). Example: `trixie-security` (the security updates of
 the Debian release "trixie"). It is empty if unknown.
 
+A host without apt prints the header and `@absent`. See "RPM hosts".
+
+### `patchsight.rpm`
+
+```
+#pw-v1 rpm
+<name>\t<epoch>\t<version>\t<release>\t<arch>\t<source_rpm>
+```
+
+This item has one line per installed RPM package. The agent script `pw-rpm.sh` runs `rpm -qa --queryformat`. It reads
+only the RPM database, which every user can read.
+
+- `epoch` is empty when the package has no epoch. PatchSight also accepts `(none)` and `0` for "no epoch".
+- `source_rpm` is the file name of the source package, for example `openssl-3.0.7-24.el9.src.rpm`. The CVE match needs
+  it, because some advisories name the source package. `(none)` or an empty field means that the package is its own
+  source. The last field may be missing (Zabbix removes a tab at the end of the value).
+- PatchSight stores the version as `[epoch:]version-release`, for example `1:3.0.7-24.el9`. This is the form that Trivy
+  reports.
+- The public key pseudo packages (`gpg-pubkey`) are not packages. The script leaves them out. PatchSight drops them
+  without a count if they arrive anyway.
+- The script sorts the lines. A host without `rpm`, or with an empty RPM database, prints `@absent`.
+- Field rules: `name` matches `^[A-Za-z0-9][A-Za-z0-9+._-]*$`. `version` and `release` match `^[A-Za-z0-9.+_~^]+$`
+  (they have no `-` and no `:`). `epoch` is 1 to 9 digits. `arch` matches `^[A-Za-z0-9_]+$`. Each field has at most 256
+  bytes. PatchSight drops a line that breaks a rule and counts it. A dropped line makes the item "not covered".
+- On a host with SELinux the Zabbix agent must be able to read the RPM database (`/var/lib/rpm` or
+  `/usr/lib/sysimage/rpm`). The agent policy of Red Hat family distributions allows this.
+
+### `patchsight.rpm.updates`
+
+```
+#pw-v1 rpm-updates
+<name>\t<current_version>\t<candidate_version>\t<repository_id>
+```
+
+The script `pw-rpm-updates.sh` lists the packages that the package manager would upgrade. It uses only the metadata
+that the host already has. It never refreshes, installs or locks anything.
+
+- Red Hat family: `dnf -q -C repoquery --upgrades` with the system cache `/var/cache/dnf`. The timer
+  `dnf-makecache.timer` of the host keeps this cache fresh. Red Hat 7 uses `yum -C check-update`.
+- SUSE: `zypper --no-refresh list-updates`.
+- If the package manager cannot read its cache, the script fails and the item is "not supported". PatchSight then marks
+  the host "not covered". An empty list is only sent when the package manager says that nothing needs an upgrade.
+- `current_version` is the highest installed version (several kernel versions can be installed together). Both versions
+  have the form `[epoch:]version-release`. The epoch is only there when it is not 0.
+- `repository_id` is the id of the repository (for example `baseos`). The script replaces characters outside
+  `[A-Za-z0-9._:/@+-]` with `_` and cuts it at 64 characters. It can be empty.
+- A host without dnf, yum and zypper prints `@absent`.
+- PatchSight uses the list like the apt list: the upgrade command of a fix proposal for an RPM host is
+  `dnf upgrade --refresh <packages>` or `zypper refresh && zypper update <packages>`.
+
 ### `system.sw.os.get`
 
 This item is a JSON object from Zabbix. PatchSight uses two fields and ignores the others:
 
-- `os_type` must be `linux`.
+- `os_type`: a value other than `linux` (for example FreeBSD or Windows) is kept as a display name only. The host is
+  "not covered: OS not supported".
 - `product_name` must match `^[A-Za-z0-9 ._/()+-]{1,128}$`. The whole value may be at most 64 KiB.
 
-PatchSight maps the name to the OS release that Trivy needs:
+PatchSight maps the name to the OS release that Trivy needs. For the Red Hat family and Fedora it keeps the major
+version, because Trivy matches these by major version. For SUSE it keeps `<major>.<service pack>`:
 
 | `product_name` | Stored as |
 |---|---|
 | `Debian GNU/Linux 12 (bookworm)` | debian 12 |
 | `Ubuntu 24.04.5 LTS` | ubuntu 24.04 |
-| anything else | a display name only. PatchSight does not match it against CVEs. |
+| `Red Hat Enterprise Linux 9.3 (Plow)` | redhat 9 |
+| `Rocky Linux 9.3 (Blue Onyx)` | rocky 9 |
+| `AlmaLinux 9.3 (Shamrock Pampas Cat)` | alma 9 |
+| `CentOS Stream 9`, `CentOS Linux 7 (Core)` | centos 9, centos 7 |
+| `Oracle Linux Server 9.3` | oracle 9 |
+| `Fedora Linux 39 (Server Edition)` | fedora 39 |
+| `SUSE Linux Enterprise Server 15 SP5` | sles 15.5 |
+| `SUSE Linux Enterprise Server 15` | sles 15 |
+| `openSUSE Leap 15.6` | opensuse-leap 15.6 |
+| `Arch Linux` (exactly this text) | arch rolling |
+| `Alpine Linux v3.21` | alpine 3.21 (release `major.minor`, see "Alpine Linux hosts") |
+| anything else (for example `openSUSE Tumbleweed`, `Amazon Linux 2023`, `Gentoo Linux`, `Alpine Linux edge`, `FreeBSD 14.1-RELEASE`) | a display name only. PatchSight does not match it against CVEs. The host is "not covered: OS not supported" (see "Operating systems that are not supported"). |
+
+### Arch Linux hosts (`patchsight.pacman`, `patchsight.pacman.upgradable`)
+
+Why: [Trivy](GLOSSARY.md#trivy) has no vulnerability data for Arch Linux. PatchSight matches the packages of an Arch
+Linux host with the [Arch Linux Security Tracker](https://security.archlinux.org) instead (see
+[ARCHITECTURE.md](ARCHITECTURE.md) and the `[arch]` section in [CONFIG.md](CONFIG.md)).
+
+**How PatchSight knows the host is an Arch Linux host.** The OS item `system.sw.os.get` must report the product name
+`Arch Linux` (exactly). Derivatives such as Manjaro, EndeavourOS and Arch Linux ARM use their own repositories and
+package versions, so the tracker does not describe them: they are not covered. On a host that is not an Arch Linux host,
+PatchSight does not read the two `pacman` items. On an Arch Linux host it does not read `patchsight.dpkg`,
+`patchsight.apt.upgradable` and `patchsight.dpkg.origin` (their scripts cannot run on Arch Linux). The two `pacman`
+items take their place. All later rules (stale values, incomplete lists, `stale_items`, `truncated_items`) use the names
+`patchsight.dpkg` and `patchsight.apt.upgradable` for them. So a failed `pacman` item shows as one of these names.
+
+```
+#pw-v1 pacman
+<name>\t<version>\t<arch>\t<origin>
+```
+
+- `name` matches `^[A-Za-z0-9@._+][A-Za-z0-9@._+-]*$`. `version` is the pacman version `[epoch:]pkgver-pkgrel`, for
+  example `1:2.14.4-1`, and matches `^[A-Za-z0-9.+:~_-]+$`. `arch` matches `^[a-z0-9_]+$` (`x86_64`, `any`).
+- `origin` is `repo` or `foreign`. `foreign` is a package from `pacman -Qm`: AUR, built by hand, or from a repository
+  that the host no longer has. The tracker has no data for these packages. PatchSight lists them as "outside the
+  distribution" (the same list as `patchsight.dpkg.origin`) and counts them as not covered. The script cannot mark a
+  package as `foreign` when the sync databases of the host are empty.
+- The script reads only the local pacman database. It needs no root, takes no lock and never syncs.
+- A row that does not fit the format makes the list incomplete (the same rule as for `patchsight.dpkg`). A list with only
+  a header counts as incomplete too. The script fails (no value) when a package does not fit the format. The item is
+  then "not covered", never a partial list.
+- A host without `pacman` prints the header and one line `@absent`, and exits 0. This is a valid answer, not an
+  unsupported item. On an Arch Linux host, `@absent` means "not covered", never "no packages" and never clean.
+
+```
+#pw-v1 pacman-upgradable
+<name>\t<current_version>\t<candidate_version>
+```
+
+- The script runs `checkupdates` (package `pacman-contrib`). `checkupdates` synchronises a **copy** of the pacman
+  database in a private temporary directory. So it needs no root and does not change the databases of the host. It does
+  contact the mirrors of the host, so the item runs every 6 hours. PatchSight uses the list to check that the fixed
+  version is on offer ("fix clear").
+- The script does **not** use `pacman -Qu`. Without a sync it only shows what the last sync of the host saw. On a rolling
+  release that is almost always nothing, which would be wrong.
+- Without `checkupdates` (or when it fails) the item is unsupported. PatchSight reads this as unknown: the fix of a
+  proposal is then "not verified". It is never read as "nothing to upgrade". An empty list (only the header) is a valid
+  answer: the host is up to date.
+- A host without `pacman` prints the header and one line `@absent`, and exits 0. On an Arch Linux host this is read as
+  "not covered", not as "nothing to upgrade". If `pacman` exists and `checkupdates` is missing, the item stays
+  unsupported.
+- Arch Linux does **not** support partial upgrades. So the proposal for an Arch Linux host shows `pacman -Syu` (a full
+  system upgrade), not a list of single packages. See [PLAYBOOKS.md](PLAYBOOKS.md).
+
+These items also work on an Arch Linux host: `patchsight.reboot.required` (the answer is `1` when `/usr/lib/modules` has a
+kernel directory but none for the running kernel: the kernel package removed the old one), `patchsight.unmanaged.files`
+and `patchsight.unmanaged.procs` (the owner of a path comes from `pacman -Qo`), `patchsight.docker.containers`,
+`patchsight.virt.container` and `patchsight.virt.machine`. `patchsight.dpkg.origin` is replaced by the `foreign` rows of
+`patchsight.pacman`.
+
+What the tracker covers, and what it does not:
+
+- The tracker lists the advisory groups (AVG) that the Arch Linux security team has judged. It is a curated list, not
+  every CVE of every package. A package with no entry has no known advisory. That is not a proof that it is free of
+  vulnerabilities.
+- A group with the status `Not affected` never matches. A group with the status `Unknown` (not judged yet) matches only
+  when it names a fixed version. Every other status matches (`Vulnerable`, `Fixed`, and a status that PatchSight does not
+  know yet). A false alarm is better than a missed vulnerability.
+- A group with a fixed version matches when the installed version is older. The comparison follows `vercmp` of pacman
+  (epoch, then version, then release). There is no lower limit: Arch ships one version, so an older one is as
+  vulnerable. A group `Vulnerable` with no fixed version matches every installed version. The finding has no fixed
+  version ("no fix available"), and it still counts.
+- A finding links to `https://security.archlinux.org/AVG-<number>`. Its severity is the severity of the group. The
+  tracker gives no CVSS vector, so the attack path of the finding stays "unknown".
+- Without tracker data (the `[arch]` feed is off, or no download worked yet) an Arch Linux host is **not covered**. The scan
+  is recorded as failed. When the data is older than three refresh intervals the scan gets the limit `feed-stale` (see
+  `scan_limits`): the findings stay, but the host is not fully covered, and proposals are not closed as fixed.
+
+### Alpine Linux hosts (`patchsight.apk`, `patchsight.apk.upgradable`)
+
+Why: [Trivy](GLOSSARY.md#trivy) has the Alpine secdb advisories, but a host had no way to send its apk packages. These
+two items close the gap. PatchSight matches the packages like the packages of an Alpine image (see
+`patchsight.docker.image.pkgs`): Trivy offline, with an apk SBOM that names the origin package of each row.
+
+**How PatchSight knows the host is an Alpine Linux host.** The OS item `system.sw.os.get` must report
+`Alpine Linux v<major>.<minor>` (for example `Alpine Linux v3.21`; this is `PRETTY_NAME` of `/etc/os-release`). The
+release is `major.minor`, as Trivy keys the Alpine advisories. `Alpine Linux edge` has no release and is **not
+covered**. On a host that is not an Alpine host, PatchSight does not read the two `apk` items. On an Alpine host it
+does not read `patchsight.dpkg` and `patchsight.apt.upgradable`. The two `apk` items take their place, and all later
+rules (stale values, incomplete lists, `stale_items`, `truncated_items`) use the names `patchsight.dpkg` and
+`patchsight.apt.upgradable` for them.
+
+```
+#pw-v1 apk
+<name>\t<version>\t<arch>\t<origin>
+```
+
+- `name` and `origin` match `^[A-Za-z0-9@._+][A-Za-z0-9@._+-]*$`. `version` is the apk version with the build number
+  (`3.3.2-r1`, `1.0_p1-r0`) and matches `^[A-Za-z0-9.+:~_-]+$`. `arch` matches `^[A-Za-z0-9_]+$`.
+- `origin` is the source package that the Alpine advisories name (`libcrypto3` has the origin `openssl`). It is the
+  package itself when the database has no origin.
+- The script reads only the database file `/lib/apk/db/installed`. It never starts `apk`, needs no root and takes no
+  lock. It fails (no value) when a package does not fit the format or the database has no package. The item is then
+  "not covered", never a partial list. A row that does not fit the format makes the list incomplete, as for
+  `patchsight.dpkg`.
+- A host without the database prints the header and one line `@absent`, and exits 0. On an Alpine host this is read as
+  "not covered", never "no packages" and never clean.
+- The apk database has no report of packages from outside the Alpine repositories (built with `abuild`, added with
+  `--allow-untrusted`). PatchSight does not list "outside the distribution" packages on an Alpine host. Such a package
+  is matched by its name, like the others.
+
+```
+#pw-v1 apk-upgradable
+<name>\t<current_version>\t<candidate_version>
+```
+
+- The script runs `apk list -u`: what `apk upgrade` would install, from the package indexes the host already has.
+  Nothing is refreshed, installed or locked. PatchSight uses the list to check that the fixed version is on offer
+  ("fix clear").
+- The answer is only as fresh as the last `apk update` on the host (run it from cron). When the newest
+  `APKINDEX*.tar.gz` in `/var/cache/apk` is older than 7 days, or there is none, the script fails. The item is then
+  unsupported: PatchSight reads this as unknown, and the fix of a proposal is "not verified". It is never read as
+  "nothing to upgrade". An empty list (only the header) is a valid answer: the host is up to date.
+- A host without `apk` prints the header and one line `@absent`, and exits 0.
+- The proposal for an Alpine host shows `apk update && apk upgrade <packages>`. Versions compare with the apk rules
+  (`_rc` before the release, `_p` after it, then the build number).
+
+`patchsight.reboot.required`, `patchsight.unmanaged.files` and `patchsight.unmanaged.procs` need the package manager
+of the host (`dpkg-query`, `rpm` or `pacman`). They do not know `apk` yet: on an Alpine host these items are
+unsupported, and the host shows them as not covered (unknown). `patchsight.docker.containers`, `patchsight.virt.container` and
+`patchsight.virt.machine` work. `patchsight.dpkg.origin` has no replacement: an Alpine host has no origin report.
+
+### Operating systems that are not supported
+
+A host whose OS item reports a name that PatchSight cannot match to advisories (any name that is not in the table of
+`system.sw.os.get`) is **not covered: OS not supported**. This is true for every other Linux and for a host of another
+kernel (FreeBSD, Windows). PatchSight shows it in all of these places, and never as clean:
+
+- the host list: the Data column says "unsupported OS" (it sorts last);
+- the host page: a banner "Not covered: OS not supported";
+- the scan state of the host: "OS not supported (name): ..." (the host is not scanned, no engine call);
+- the status API: `coverage_state` is `os-unsupported` and `not_covered` is `null`;
+- `check_vuln`, `coverage` and the chat caveat (MCP and chat): the host is in the list of hosts with incomplete
+  coverage, with the reason "not covered: OS not supported (name)". A "not found" answer is never "safe" for it.
+
+The list of supported systems is in [INSTALL.md](INSTALL.md), "Supported operating systems".
 
 ### `patchsight.docker.containers`
 
 ```
 #pw-v1 docker
-<container_name>\t<image_ref>\t<image_digest>\t<compose_project>\t<state>\t<compose_working_dir>\t<compose_config_files>
+<container_name>\t<image_ref>\t<image_digest>\t<compose_project>\t<state>\t<compose_working_dir>\t<compose_config_files>\t<image_id>
 ```
 
 An *image* is the template that a container starts from. A *registry* is the server that stores images. A *compose
@@ -455,8 +741,11 @@ project* is a group of containers that one Docker Compose file starts.
 
 - `compose_working_dir` and `compose_config_files` are the Docker labels `com.docker.compose.project.working_dir` and
   `com.docker.compose.project.config_files`. They are empty for a container that has no such label.
-- Older agents send only the first five fields. PatchSight accepts that: the two labels are then empty. A line that
-  Zabbix shortened (empty last fields cut off) is read the same way.
+- `image_id` is the local image ID (`sha256:` and 64 hex characters), or empty. It links the container to its block in
+  `patchsight.docker.image.pkgs`. A value of another shape makes the line invalid.
+- Older agents send only the first five or seven fields. PatchSight accepts that: the missing fields are then empty. A
+  container without an image ID is never linked to a package list. Update PatchSight before the agent scripts: a
+  PatchSight that is too old rejects a line with eight fields.
 - The two labels are host input and are not trusted. `compose_working_dir` must be an absolute path of at most 512
   bytes. `compose_config_files` is a comma separated list of such paths, at most 2048 bytes in all. A path must have
   no control character, no backslash and no `..` element. A value that breaks a rule is dropped (empty). The
@@ -475,6 +764,131 @@ project* is a group of containers that one Docker Compose file starts.
 - Only a host without any container program gives the bare header, which means "no containers".
 
 Test: `lab/scripts/test-pw-docker-runtimes.sh`.
+
+### `patchsight.docker.image.pkgs`
+
+Why: an image that was built on the host (`docker build`, Compose `build:`) has no registry digest. PatchSight cannot pull
+it, and PatchSight never connects to a host. So the agent reads the list of OS packages of such an image, and PatchSight
+matches the list with the vulnerability database, as it does for the packages of a host. The item is optional. Without it,
+such a container stays "not scanned".
+
+```
+#pw-v1 docker-image-pkgs
+@image\t<image_id>\t<status>\t<format>\t<pretty_name>
+<package row>
+...
+@skipped\t<n>
+@end
+```
+
+- One `@image` block for each image ID (not for each container). The blocks of the images without a registry digest come
+  first, then the blocks of the images with a registry digest. Each group is sorted by image ID. The first container of the
+  image is the source of the files. The images with a registry digest are in the list because Docker with the containerd
+  image store gives an image that was built on the host a digest that looks like the one of a pulled image. The host cannot
+  tell them apart. PatchSight decides (see "How PatchSight reads the item").
+- `image_id` is `sha256:` and 64 hex characters. It is the `image_id` field of `patchsight.docker.containers`.
+- `format` is the package database that was read: `deb` (`/var/lib/dpkg/status`), `rpm` (the rpm database), `pacman`
+  (`/var/lib/pacman/local`) or `apk` (`/lib/apk/db/installed`). It is `-` when no database was read.
+- `pretty_name` is `PRETTY_NAME` of `/etc/os-release` (or `/usr/lib/os-release`) of the image. PatchSight maps it with the
+  same rules as the `PRETTY_NAME` of a host (Debian, Ubuntu, the Red Hat family, SUSE, Arch Linux, Alpine Linux
+  `Alpine Linux v3.20`, release `3.20`). The name must match
+  `[A-Za-z0-9 ._/()+-]{1,128}`.
+- `status` is `ok` or the reason why the image has no list. Only the status `ok` has package rows.
+
+| Status | Meaning | Result in PatchSight |
+|---|---|---|
+| `ok` | The package rows follow. | Scanned (OS packages only, see below). |
+| `cut` | The list is longer than a limit of the agent. | Not scanned. |
+| `no-os-release` | The image has no usable `os-release` file. | Not scanned. |
+| `no-pkg-db` | The image has no package database that the agent knows. | Not scanned. |
+| `unsupported-db` | A package database that PatchSight does not know. The current script does not send it. | Not scanned. |
+| `rpm-no-tool` | The image has an rpm database, but the host has no `rpm` command. | Not scanned. |
+| `rpm-unreadable` | The `rpm` command of the host could not read the database. | Not scanned. |
+| `copy-failed` | `docker cp` failed for a reason other than "file not found". | Not scanned. |
+
+The package rows have the fields of the host items, separated by a tab:
+
+| Format | Fields |
+|---|---|
+| `deb` | `name`, `version`, `arch`, `source`, `source_version` (as `patchsight.dpkg`). A package counts when it has files on disk (not `not-installed`, not `config-files`). |
+| `rpm` | `name`, `epoch`, `version`, `release`, `arch`, `source_rpm` (as `patchsight.rpm`). The key pseudo packages `gpg-pubkey` are left out. |
+| `pacman` | `name`, `version`, `arch` (as `patchsight.pacman` without the origin). |
+| `apk` | `name`, `version`, `arch`, `origin`. The origin is the source package (`o:` in the database); it is the package name when the package has none. |
+
+How the agent reads the image:
+
+- With the Docker info service, the service reads the paths from the container and returns them as a tar. On the legacy
+  path the script uses `docker cp -L <container>:<path> -`. This is a read-only call of the Docker API. It writes a tar stream
+  to the standard output. The script does not start the image and does not run a command in the container. No code of
+  the image runs. PatchSight and the script pull no image.
+- It reads these paths: `/etc/os-release`, `/usr/lib/os-release`, `/var/lib/dpkg/status`, `/var/lib/pacman/local` (only
+  the `desc` files, read from the stream), `/var/lib/rpm` and `/usr/lib/sysimage/rpm`, and `/lib/apk/db/installed` (a
+  text file).
+- The rpm database is a binary file (sqlite, Berkeley DB or ndb). The script unpacks it into a private temporary
+  directory and reads it with the `rpm` command of the host (`rpm --dbpath <dir> -qa`). It unpacks the tar only when it
+  has regular files and directories. A link, a device or any other entry gives `rpm-unreadable`. A host without the `rpm`
+  command reports `rpm-no-tool`. It never reports such an image as empty.
+- The agent user needs the same Docker access as for `pw-docker-containers.sh`: the PatchSight Docker info service
+  (`/run/patchsight/docker.sock`). The service copies only the package database paths that this list names. The
+  insecure legacy path (`/etc/patchsight/docker-host`) needs a proxy that allows `GET` and `HEAD` for
+  `/containers/<id>/archive`. The script warns when it uses that path.
+- A daemon that fails makes the script fail. The value then has no header and the item is not covered. A host without the
+  `docker` command prints only the header and `@end`.
+- Test hook: `PW_CONTAINER_FILTER` (a `docker container ls --filter` expression).
+
+Limits (the script and PatchSight both enforce them):
+
+| Limit | Value | Setting of the script |
+|---|---|---|
+| Images for each host | 10 | `PW_IMAGES_MAX`. The images over the limit are counted in `@skipped`. The images without a registry digest are read first. |
+| Package rows for each image | 4000 | `PW_IMAGE_PKGS_MAX` |
+| Bytes of all package rows | 160000 | `PW_IMAGES_BYTES`. The compressed value must fit in 65530 bytes (Zabbix cuts a text item at 65535). |
+| Bytes of one tar stream | 128 MiB | `PW_TAR_MAX` |
+
+A limit never gives a list that is partly silent: the image gets the status `cut` and no rows. PatchSight reads at most 50
+blocks and 10000 rows for each block, and 20000 lines in all.
+
+How PatchSight reads the item (all of it is host input and is not trusted):
+
+- The value must have the header `#pw-v1 docker-image-pkgs` and the last line `@end`. A value without `@end` is
+  rejected: it can be cut. A malformed `@image` or `@skipped` line rejects the value. A value that is missing, old (more
+  than `MaxItemAge`), unsupported, cut or invalid is **unknown**: the containers that need the list then stay "not scanned"
+  (or keep their registry result). It does not change the coverage state of the host itself.
+- The rows pass the same checks as the rows of the host items. A row that fails the check is dropped and counted. The
+  scan then has the limit `findings-rejected`.
+- The image is scanned only if its `pretty_name` is a supported OS, its `format` fits that OS (`deb` for Debian and
+  Ubuntu, `rpm` for the RPM distributions, `pacman` for Arch Linux, `apk` for Alpine Linux) and it has at least one row.
+  Else it is "not scanned"
+  with a fixed reason.
+- PatchSight builds one CycloneDX SBOM for each image (the same builder as for a host) and runs `trivy sbom` offline.
+  An Arch Linux image goes to the Arch Linux Security Tracker, as an Arch Linux host does. An Alpine image uses
+  `pkg:apk` purls with the operating system `alpine` (release as `major.minor`) and the origin as the source package. This
+  was checked with Trivy 0.75 and its database: for example the package `libcrypto1.1` is matched through its origin
+  `openssl`.
+- A container **without** a registry digest uses the list when the block is usable. A container **with** a registry digest
+  goes to the registry scan first, and a successful registry scan always wins. PatchSight uses the list for such a
+  container only when the block is usable and one of these is true: the registry of the image is not in `[images]
+  registries`; registry scanning is not configured; the registry scan ended with "not found" (the registry does not
+  have the digest: the normal case of an image that was built on the host); or the registry scan failed for another
+  reason (login, network). In the last case the scan has the limit `registry-scan-failed` with the cleaned error text,
+  so the error stays visible and the container is never clean. The registry scan of such a container goes on (a failure
+  every 15 minutes, "not found" every 24 hours). When it works, the registry result wins at the next poll.
+- The scan is stored under a key that is the SHA-256 of the image ID, the OS and the sorted rows. The same list on
+  two hosts gives one scan. A host that sends another list for an image ID gets its own key: it cannot change the
+  result of another host. The scan runs again only when the Trivy database (or the tracker data) is newer.
+- The list is what the package database of the image says. A container that changes its own database can hide a
+  package. This is the same for the host items.
+
+What the scan covers: **only the OS packages** of the package database. Language packages (Python, npm, Go, Java),
+binaries that were copied into the image and all other files of the image are **not** scanned. So the container is
+"scanned: OS packages only". It always counts as **not covered** (the scan limit `local-os-packages-only`), and it is never
+shown as clean. The findings are shown anyway. They are container findings (source `container`): they appear on the
+"Vulnerabilities" tab of the host, on `/vulns`, in the `findings` of the status API and in Zabbix. There are no fix
+proposals and no rollouts: build the image again.
+
+Test: `lab/scripts/test-pw-docker-image-pkgs.sh` (a fake `docker`, no daemon needed). With a real Docker daemon:
+`PW_CONTAINER_FILTER=name=<prefix> bash lab/agent/pw-docker-image-pkgs.sh`.
+The Alpine SBOM against the real Trivy: `PW_TRIVY_BIN=<trivy> PW_TRIVY_CACHE=<cache dir with the DB> go test ./internal/vuln -run APK`.
 
 ### Container scan (visibility only, no fix proposals)
 
@@ -511,7 +925,8 @@ The state of each container is one of these:
 | `scanned` | The scan worked. The counts are real, also when they are 0. |
 | `pending` | PatchSight can scan the image. There is no result yet. |
 | `failed` | The last attempt failed. |
-| `skipped` | PatchSight cannot scan the image. Reasons: no digest because the image was built on the host, the registry is not in the allowlist, the reference is invalid, or the container scan is off. |
+| `skipped` | PatchSight cannot scan the image. Reasons: no digest because the image was built on the host (and no usable package list, see `patchsight.docker.image.pkgs`), the registry is not in the allowlist, the reference is invalid, or the container scan is off. |
+| `limited` | The scan worked, and the findings are shown, but PatchSight could not judge the image completely (end-of-life OS, no OS found, rejected entries, or a locally built image: only OS packages are scanned). It counts as not covered. |
 
 **Every state except `scanned` means "not scanned". It never means "clean".** Such a container counts in `not_covered`
 (status API). The "Containers" tab of the host page lists it with the reason. `not_covered` counts containers, not images. Two containers of
@@ -614,28 +1029,74 @@ This item lists packages whose **installed version** comes from no Debian or Ubu
   it shows the `label` if there is one, else the `repo`. The raw `origin` stays visible as small text.
   `dpkg-status` is shown as "Local .deb / no archive".
 
+### `patchsight.rpm.origin`
+
+Why: an RPM package that does not come from the distribution (for example from the Docker repository, or from EPEL)
+gets no advisory of the distribution. An admin must know this. This is the item of RPM hosts for what
+`patchsight.dpkg.origin` does on Debian and Ubuntu.
+
+```
+#pw-v1 rpm-origin
+@distro\tknown|unknown
+<name>\t<version>\t<origin>\t<label>\t<repo>
+```
+
+The format is the one of `patchsight.dpkg.origin`. These rules are different:
+
+- RPM does not record the repository. The decision uses the **vendor** tag of the package (`rpm -qa --queryformat
+  '%{VENDOR}'`). A Red Hat family host accepts its own vendor and `Red Hat, Inc.` (the clones rebuild Red Hat sources).
+  A SUSE host accepts `SUSE LLC` and `openSUSE`. EPEL packages (vendor `Fedora Project`) are reported on a Red Hat family
+  host.
+- `origin` is the vendor with every character outside `A-Za-z0-9._+-` replaced by `-`. Example: `Docker, Inc.` becomes
+  `Docker-Inc.`. It is `unknown-vendor` if the package has no vendor tag.
+- `label` and `repo` are empty.
+- The line `@distro unknown` means that `/etc/os-release` does not name a distribution that the script knows. No
+  package lines follow.
+- A host without `rpm` prints `@absent`.
+
 ### `patchsight.unmanaged.files`
 
-Why: a program in `/opt` or `/usr/local` was not installed by dpkg. So no distribution advisory covers it.
+Why: a program in `/opt`, `/srv`, `/var/www`, `/var/opt`, `/usr/local`, a home folder or a temporary folder was not installed by a package manager. So no distribution advisory covers it.
 
 ```
 #pw-v1 unmanaged-files
 <path>
 ```
 
-The item lists what dpkg does not manage:
+The item lists what the package manager does not manage (dpkg on Debian and Ubuntu, rpm on RPM hosts; the script asks
+`rpm -qf` for each path):
 
-- top-level entries in `/opt`;
+- top-level entries in `/opt`, `/srv`, `/var/www` and `/var/opt` (an empty directory and `lost+found` are skipped);
 - files in `/usr/local/bin` and `/usr/local/sbin`;
 - non-empty directories directly below `/usr/local/lib` and `/usr/local/share`, except `/usr/local/lib/patchsight`
   (that folder holds the PatchSight scripts).
 
-The item holds at most 200 entries. A shortened list ends with the line `@truncated`. The item is then also in
+- executable files in the home folders, `/root`, `/tmp`, `/var/tmp` and `/dev/shm`, up to 4 levels deep. In a `bin` folder
+  (for example `~/.local/bin`, `~/bin`, `~/go/bin`, `~/.cargo/bin`) symlinks are listed too.
+
+The scan of these user and temporary folders follows these rules:
+
+- It is read-only. It never runs or opens a found file.
+- It never follows a symlink and never leaves the file system of the folder.
+- It skips trees that hold no user programs: `node_modules`, `.cache`, `.git`, `.npm`, `.rustup`, `snap`,
+  `.cargo/registry`, `.local/share` and `go/pkg`.
+- All these scans together get at most 15 seconds (the item timeout is 30 seconds). If the time runs out, the list is marked `@truncated`.
+- These entries have their own cap of 100. A longer list is marked `@truncated`.
+- The `zabbix` user cannot read the home folders of other users or `/root`. The script stays silent for such a
+  folder. The programs there are then not scanned. To cover them, run the agent with a user that can read them.
+
+PatchSight shows these entries as "Not scanned". A file under `/tmp`, `/var/tmp` or `/dev/shm` has the origin
+"File in a temporary folder - check it".
+
+The script does not scan `/var/lib`. That folder holds mostly program state (databases, caches, container storage), so
+a scan would add much noise and find few programs.
+
+The item holds at most 200 entries in total, all folders together. A shortened list ends with the line `@truncated`. The item is then also in
 `truncated_items`.
 
 ### `patchsight.unmanaged.procs`
 
-Why: a running program that belongs to no dpkg package is outside the scan. This holds even when the program is not in the folders above.
+Why: a running program that belongs to no package is outside the scan. This holds even when the program is not in the folders above.
 
 ```
 #pw-v1 unmanaged-procs
@@ -643,29 +1104,36 @@ Why: a running program that belongs to no dpkg package is outside the scan. This
 ```
 
 A *process* is a program that runs right now. The item lists the executables of running processes that belong to no
-dpkg package.
+package.
 
 - For interpreters (perl, python*, php*, ruby*, node, java, sh, bash, dash, zsh) it lists the script path from the
   command line. Example: `/usr/bin/perl /usr/local/bin/x` becomes `/usr/local/bin/x`. The interpreter is also listed
   if it is itself unmanaged.
 - It lists only the path, never the command line.
+- It always lists a program that runs from `/home`, `/root`, `/tmp`, `/var/tmp` or `/dev/shm`, also when the path
+  looks owned. A program from `/tmp`, `/var/tmp` or `/dev/shm` is also a security signal. The software tab shows it
+  as "Program from a temporary folder - security signal".
+- A program whose file is deleted, but that still runs, ends with ` (deleted)`. Example: `/tmp/x (deleted)`. The
+  software tab shows it as "Deleted program that still runs - security signal". A deleted file of an owned package
+  (the package was updated, the process runs the old file) is not listed.
 - It skips container processes (cgroup names docker, kubepods, libpod, lxc, crio).
 - It holds at most 200 paths. A shortened list ends with `@truncated`.
 
 Limits of the method:
 
-- The `zabbix` user cannot read `/proc/<pid>/exe` of foreign processes. So the path comes from `argv[0]` (the first
-  word of the command line).
+- The `zabbix` user can read `/proc/<pid>/exe` only for its own processes (or with the ptrace capability). For
+  other processes the path comes from `argv[0]` (the first word of the command line). Then a deleted file is not
+  visible, and a relative `argv[0]` is not captured.
 - Processes that rewrite their title are not captured.
 - Relative script paths are not captured.
 
-Path field for both items: `^/[A-Za-z0-9._+/@-]{0,254}$`. The agent scripts replace other characters with `_`. An item
+Path field for both items: `^/[A-Za-z0-9._+/@-]{0,254}( \(deleted\))?$`. The agent scripts replace other characters with `_`. An item
 holds at most 1000 lines.
 
-## Python, npm and composer packages (`patchsight.lang`)
+## Python, npm, composer, Cargo, Go and Maven packages (`patchsight.lang`)
 
-Why: Trivy also knows GitHub advisories for the package systems `pypi` (Python), `npm` (JavaScript) and `composer`
-(PHP). These packages live outside dpkg: pip, virtual environments, `~/.local` and `node_modules`. This item reports
+Why: Trivy also knows advisories for the package systems `pypi` (Python), `npm` (JavaScript), `composer`
+(PHP), `cargo` (Rust), `golang` (Go) and `maven` (Java). These packages live outside the package manager of the operating system: pip, virtual environments, `~/.local` and `node_modules`. This item reports
 them. Trivy finds them through an [SBOM](GLOSSARY.md#sbom) (a list of all software parts of a host).
 
 These packages are often in home directories (mode 0700) that the unprivileged `zabbix` user cannot read. So a **root
@@ -687,7 +1155,7 @@ up", Step 3.
 <ecosystem>\t<name>\t<version>\t<example_path>\t<count>
 ```
 
-- `ecosystem` is `pypi`, `npm` or `composer`.
+- `ecosystem` is `pypi`, `npm`, `composer`, `cargo`, `golang`, `maven` or `plugin`. The row type `plugin` is described in "Plugins of web applications" below.
 - There is one line per `(ecosystem, name, version, role)`.
 - `example_path` is the first location found (sorted).
 - `count` is the number of locations.
@@ -716,7 +1184,7 @@ How the job finds the version of an application:
    `version/<x.y.z>` next to `vendor/`. GLPI ships this way, and its root is only `glpi/glpi` with a placeholder. That
    file name is then the version.
 2. If there is no such file, the application is listed with the version `unknown`. This means: detected, but not
-   matchable. It is **not covered**, and never "clean". The version `unknown` is allowed only for `composer`.
+   matchable. It is **not covered**, and never "clean". The version `unknown` is allowed only for `composer` and for the marker row of the lockfile systems (see "Cargo, Go and Maven").
 
 **Role.** The path in the line decides the role, never the name:
 
@@ -740,8 +1208,128 @@ More rules for composer:
 - The composer name is lower case `vendor/name` and matches `^[a-z0-9][a-z0-9._-]{0,99}/[a-z0-9][a-z0-9._-]{0,99}$`.
 - The version starts with a digit and contains neither `dev` nor `no-version-set`.
 - The file, the item and the unit are the same as for pypi and npm.
+
+**Plugins of web applications** (row type `plugin`). A *plugin* is an add-on of a web application. The most vulnerabilities
+of web applications are in plugins, and no package manager knows them. This part is **off by default**. It has two
+switches, and both must be on:
+
+- On the host, set `PW_PLUGINS=1` for `pw-lang-scan.service`. Put the line in `/etc/patchsight/lang-scan.env` (the service
+  reads this file if it exists).
+- On the PatchSight server, set `enabled = true` in `[app_plugins]`. If it is off, PatchSight drops the plugin rows.
+
+The line has the same five fields. The name is `<app>/<kind>/<slug>`, for example `wordpress/plugin/akismet`. The version is
+`unknown` if the metadata has no usable version. The file is read, never run, and never included.
+
+| Application | File that the job reads | What it reads |
+|---|---|---|
+| WordPress plugin | `wp-content/plugins/<slug>/*.php` and `wp-content/plugins/<slug>.php` | The header lines `Plugin Name:` and `Version:` in the first 60 lines |
+| WordPress theme | `wp-content/themes/<slug>/style.css` | `Theme Name:` and `Version:` |
+| Drupal 8 and later | `*.info.yml` below `modules`, `themes` or `profiles` | `type:` (`module`, `theme` or `profile`) and `version:`. The job skips `core` and test folders, and the placeholder `VERSION` |
+| Nextcloud and ownCloud | `apps/<id>/appinfo/info.xml` and `custom_apps/<id>/appinfo/info.xml` | `<id>` and `<version>`. Both are listed as `nextcloud` |
+| GLPI plugin | `plugins/<dir>/setup.php` | `define('PLUGIN_<NAME>_VERSION', '...')` |
+| Joomla | The manifest of a component, module, plugin or template | `<extension type="...">` and `<version>`. The slug is `com_x`, `mod_x`, `plg_<group>_<name>` or `tpl_<name>` |
+| Moodle | `<type>/<name>/version.php` | `$plugin->component` and `$plugin->release` (or `$plugin->version`). The job lists it only below a folder that has `lib/moodlelib.php` |
+
+Not covered: Drupal 7 `*.info` files, WordPress `mu-plugins`, plugins that have no metadata file in these places and the
+plugins of other applications. A plugin that is not on the list can still be installed.
+
+Limits: at most 2000 plugin rows (more are cut and the line `@truncated 1` is set) and at most 20000 metadata files are read.
+The job uses the same roots and the same dpkg filter as composer. The names are validated: `<app>` is lower case,
+`<kind>` is 3 to 16 lower-case letters and `<slug>` matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`. A row that fails is counted
+as rejected.
+
+**Coverage.** No advisory source exists for plugins in PatchSight yet. So every plugin is **not scanned**, never clean. The
+host page lists them in the section "PHP applications and their advisory coverage" and in the software list. The table
+`app_plugins` keeps them (docs/DATA-LOCATIONS.md).
 - An older PatchSight version drops the line with the unknown ecosystem and counts it as a rejected line. The rest stays
   valid. You need to do nothing, but update PatchSight to see the composer lines.
+
+### Cargo, Go and Maven (lockfiles)
+
+The job also reads the files that pin dependency versions. The names of the ecosystems are the names of the purl
+types. They map to the OSV ecosystems crates.io (`cargo`), Go (`golang`) and Maven (`maven`).
+
+| Ecosystem | Name | Version | Source |
+|---|---|---|---|
+| `cargo` | crate name | `1.0.150` | `Cargo.lock`: each `[[package]]` that has a `source` (registry or git). The crates of the workspace have no `source` and are skipped. |
+| `golang` | module path, case kept (`github.com/gin-gonic/gin`) | with `v` (`v1.9.0`, `v2.0.0+incompatible`) | `go.mod`: each `require` entry, single line or block, `// indirect` included. |
+| `maven` | `group:artifact` | `31.0-jre` | `gradle.lockfile` and `*-gradle.lockfile` (`group:artifact:version=configurations`). |
+| `maven` | `group:artifact` | `2.14.1` | `pom.xml`: each `<dependency>` of the project (also in profiles) with a literal version, a version from the `<properties>` of the same file, or a version from the `<dependencyManagement>` of the same file. |
+| `maven` | `group:artifact` | `1.2.3` | `META-INF/maven/<group>/<artifact>/pom.properties`, inside `*.jar` and `*.war` files (read with `unzip -p`, never extracted) or as a plain file (unpacked archive). A jar that holds many artifacts (shaded jar) gives many rows. |
+
+`go.sum` is not read. It lists hashes of modules that the build may not use, so it is not a list of what runs.
+
+**Not scanned is never clean.** If the job cannot read a file, or the file is not a complete list, it writes one marker
+row for the ecosystem: `<ecosystem>\tunparsed-lockfile\tunknown\t<example_path>\t<count>`. `count` is the number of such
+files. PatchSight never sends this row to Trivy. It counts as **not covered** on the host (like an application), and the
+"Software" tab shows it. These cases make a marker row:
+
+- The file is bigger than its limit (`Cargo.lock` and `gradle.lockfile` 8 MiB, `go.mod` 1 MiB, `pom.xml` 2 MiB), or the
+  job cannot read it, or it is empty.
+- `Cargo.lock` has no `[[package]]` entry, or a package with a `source` has no valid name or version.
+- `go.mod` has no `module` line, has a line that the job does not know, or a `require` entry that is not
+  `module version`. A `go.mod` with a `go` directive older than 1.17 (or none) is not a full list: older Go versions leave
+  out the indirect modules. A `replace` directive changes what is built. In these two cases the job reports the modules it
+  found and also the marker row.
+- `gradle.lockfile` has a line in another form than `group:artifact:version=...`.
+- `pom.xml` is not well-formed (for example unbalanced tags or CDATA), or a dependency has a version that the job cannot
+  resolve: the version comes from a parent POM or an imported BOM, uses a range such as `[1.0,2.0)`, or uses a
+  property that the file does not define. Dependencies that a parent POM adds are read only if the pom.xml of the parent
+  is on the host too. Transitive dependencies are not in a `pom.xml`.
+- A jar has no `pom.properties` (not built by Maven, or the metadata was removed), cannot be opened, is bigger than
+  512 MiB, or holds nested jars (`BOOT-INF/lib`, `WEB-INF/lib`, `APP-INF/lib`, `lib/`). The nested jars are not read.
+  If `unzip` is not installed, the job reads no jar and reports each jar as not scanned.
+
+Limits of the job: at most 2000 jars (the rest is reported as not scanned), 240 seconds for all jars together, 10 seconds
+for one jar, 120 seconds for all lockfiles together. The search uses the roots and the depth of Python and npm. It
+does not enter `node_modules`, `vendor`, `pkg/mod`, `.m2`, `.gradle` and `.cargo/registry`. These folders are dependency
+caches that hold files of other projects. The jar search also enters `vendor`.
+
+### Compiled Go and Rust programs (switch, off by default)
+
+A program that was built and copied to a host has no lockfile next to it. The job can read the dependency list that the
+build put inside the program. This is **off by default**. To switch it on, put `PW_LANG_BINARIES=1` in
+`/etc/patchsight/lang-scan.env` on the host (the unit file reads this file; the dash in `EnvironmentFile=-` means that the
+file is optional). Without the switch the job does not open any program.
+
+What the job does (it only reads, it never runs a program):
+
+- It looks for executable regular files from 100 KiB to 256 MiB below the roots of Python and npm. Files that belong to a
+  dpkg package are skipped. `node_modules` is searched, because tools such as `esbuild` ship Go programs. `.m2`, `.gradle`,
+  `.cargo/registry` and `pkg/mod` are not searched.
+- One `grep` pass keeps ELF files that hold the Go build info marker, a Rust toolchain path (`/rustc/`) or the section
+  name `.dep-v0`.
+- **Go** (Go 1.18 and later). The job reads the build info block of the program: the Go version and the module list.
+  Rows: `golang stdlib <go version without "go">` (for example `1.22.3`; `go1.21` becomes `1.21.0`) so that Go standard
+  library CVEs match, and one `golang <module> <version>` row for each `dep` entry. For a replaced module (`=>`) the
+  replacement is listed. The program's own module is not listed.
+- **Rust** with [cargo-auditable](https://github.com/rust-secure-code/cargo-auditable). The job reads the section
+  `.dep-v0` (zlib compressed JSON) and writes one `cargo <crate> <version>` row for each package whose source is not
+  `local`. Build dependencies are listed too (a false alarm is better than a missed vulnerability). Only ELF64 files
+  with little endian byte order are read.
+
+**Not scanned is never clean.** These cases write the marker row `golang unparsed-lockfile unknown <path>` or
+`cargo unparsed-lockfile unknown <path>`:
+
+- A Go program with an older build info format (before Go 1.18), a damaged block, a version string that the job does not
+  know, or a module with a version that is not usable (for example a replacement by a local path).
+- A Rust program (it holds a `/rustc/` path) without a readable `.dep-v0` section. Most Rust programs are built with
+  plain `cargo build`, so they show as "not scanned" until someone builds them with cargo-auditable.
+
+The limits are 3000 programs and 240 seconds for all programs together, 20 seconds for one `grep`. If the job reaches a
+limit, it sets `@truncated 1`. Programs written in other languages, and Go or Rust programs that are not ELF files, are
+not found. Jars and wars were already read (see above); a jar without `pom.properties` stays a marker row, because the
+`MANIFEST.MF` file does not name a Maven coordinate.
+
+Rules for the new rows:
+
+- cargo name `^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`.
+- golang name `^[A-Za-z0-9][A-Za-z0-9._~/-]{0,213}$`.
+- maven name `^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}:[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$`.
+- The name `unparsed-lockfile` is only valid with the version `unknown`, and only for these three ecosystems.
+- The key that removes duplicates is `(ecosystem, name, version, role)`. Go and Maven names keep their case. The other
+  names are compared in lower case.
+- An older PatchSight version drops the rows of these ecosystems and counts them as rejected lines. The rest stays valid.
 
 **More rules for the whole item:**
 
@@ -768,6 +1356,12 @@ language packages. The last known language findings stay, and the UI marks them 
 | pypi | `pkg:pypi/<name>@<version>` (name in lower case, each of `-_.` becomes `-`) |
 | npm | `pkg:npm/<name>@<version>` (a scope is written as `%40scope/name`) |
 | composer | `pkg:composer/<vendor>/<name>@<version>` (applications with version `unknown` do not go in) |
+| cargo | `pkg:cargo/<name>@<version>` |
+| golang | `pkg:golang/<module path>@<version>` (each path segment is escaped, `+` becomes `%2B`) |
+| maven | `pkg:maven/<group>/<artifact>@<version>` |
+
+The marker row `unparsed-lockfile` does not go in. Findings of these systems have the ecosystem `cargo`, `golang` or
+`maven` and the path of the file or jar.
 
 When the package set changes, the SBOM hash changes, and a new scan runs. Findings carry the ecosystem and an example
 path.
@@ -778,11 +1372,11 @@ others) are matched. The application itself is not, and the UI says so. Language
 apt or Semaphore fix proposal. The proposal text is "manual fix needed". (Semaphore is the tool that runs the fix
 playbooks.)
 
-## Crypto inventory (`patchsight.crypto.host`)
+## Cryptography inventory (`patchsight.crypto.host`)
 
-Why: PatchSight shows which crypto algorithms each host offers (SSH, TLS, certificates, OpenSSL settings) and flags
+Why: PatchSight shows which cryptography algorithms each host offers (SSH, TLS, certificates, OpenSSL settings) and flags
 the weak ones. PatchSight does not connect to the hosts. Each host tests itself, and this item carries the result.
-The item is read only when `[crypto] enabled = true` (see [CRYPTO-EXPOSURE.md](CRYPTO-EXPOSURE.md)).
+The item is read only when `[cryptography] enabled = true` (see [CRYPTO-EXPOSURE.md](CRYPTO-EXPOSURE.md)).
 
 The key `patchsight.crypto.host` is not the same as the status keys `patchsight.crypto[...]` of the `PatchSight status`
 template. Those are on the PatchSight host.
@@ -835,10 +1429,10 @@ Rules:
 - Limits of the script: at most 40 ports, 800 handshakes in all and 200 for one port, 80 suites for each version, 30
   certificate files and 5 seconds for each handshake. Limits of the parser: at most 200 ports, 100 certificate files, 8
   certificates for each chain, 300 entries in a list and 512 bytes for a text. A value beyond them is rejected.
-- Rules that PatchSight applies: a scan older than `[crypto] agent_max_age` (default 72 hours) or dated more than 1 hour
+- Rules that PatchSight applies: a scan older than `[cryptography] agent_max_age` (default 72 hours) or dated more than 1 hour
   in the future makes the host not covered. An item with state 1 (unsupported) is not used, because Zabbix keeps its old
   value. A scan that PatchSight stored already is not stored again.
-- The status of the item does not go to `stale_items`. The crypto pages show the reason (status `no-agent-data`).
+- The status of the item does not go to `stale_items`. The cryptography pages show the reason (status `no-agent-data`).
 
 The script `pw-crypto-scan.sh` has these environment variables for tests in the lab: `PW_CRYPTO_OPENSSL`,
 `PW_CRYPTO_SSHD`, `PW_CRYPTO_SSHKEYGEN`, `PW_CRYPTO_OPENSSL_CNF`, `PW_CRYPTO_PORTS`, `PW_CRYPTO_NO_CERTFILES`,
@@ -904,6 +1498,76 @@ Rules:
 The script `pw-firmware-scan.sh` has these environment variables for tests in the lab: `PW_FW_DETECT_VIRT`,
 `PW_FW_DMI_DIR`, `PW_FW_DMIDECODE`, `PW_FW_IPMITOOL`, `PW_FW_IPMI_DEV`, `PW_FW_FWUPDMGR`, `PW_FW_ETHTOOL`, `PW_FW_NET_DIR`,
 `PW_FW_NVME_DIR`, `PW_FW_BLOCK_DIR`, `PW_FW_SMARTCTL`, `PW_FW_MAX_ITEMS` and `PW_FW_TIMEOUT`. Do not set them in production.
+
+## Kernel modules and NIC drivers (`patchsight.kmod`)
+
+Why: a kernel module that comes with the kernel package is covered by the CVEs of that package. A module that is built
+outside the kernel tree (a DKMS build, a vendor `.ko` file such as NVIDIA, ZFS, VirtualBox or a vendor NIC driver) is
+not. Without this item such a module is invisible, and the host can look clean. With this item PatchSight shows the
+module on the host as "not scanned". PatchSight does not connect to the host. NIC firmware is a different item (see
+[FIRMWARE.md](FIRMWARE.md)); this item only lists the driver module of each interface.
+The item is read only when `[kmod] enabled = true` (see [KMOD.md](KMOD.md)).
+
+How it works: the script `pw-kmod.sh` (UserParameter) runs live on each poll, as the `zabbix` user. It needs no root.
+`pw-compress.sh` wraps the output as `#pw-gz1`. If `/proc/modules` is not readable, the script exits with an error and
+PatchSight shows the host as not covered.
+
+Format:
+
+```
+#pw-v1 kmod
+<one line of JSON>
+```
+
+The JSON has the field `"format":1`. A newer format makes PatchSight reject the whole value (the host is not covered).
+Text values are ASCII only and at most 200 characters:
+
+```
+{"format":1,"generated":"<UTC, RFC 3339>","container":"",
+ "modules":[{"name":"nvidia","version":"535.54.03","srcversion":"B2...","vermagic":"6.1.0-18-amd64 SMP mod_unload",
+   "path":"/lib/modules/6.1.0-18-amd64/updates/dkms/nvidia.ko","taint":"POE","owner":""}],
+ "dkms":["nvidia/535.54.03, 6.1.0-18-amd64, x86_64: installed"],
+ "nics":[{"iface":"eno1","driver":"igc","version":""}],
+ "errors":["modinfo not found: file paths of the modules are not known, origin by taint flags only"]}
+```
+
+Rules:
+
+- `modules` lists every module of `/proc/modules`. `taint` is the flag list of `/proc/modules` (`O` = built outside the
+  kernel tree, `E` = unsigned, `P` = proprietary). `version`, `srcversion`, `vermagic` and `path` come from `modinfo`.
+  Without `modinfo` the script reads `version` and `srcversion` from `/sys/module`, and `path` stays empty.
+- `modinfo` runs once for all modules, not once for each module. This keeps the item fast on hosts that load many
+  modules and are under load.
+- `owner` is the package that owns the module file (`dpkg -S` or `rpm -qf`). The script asks only for a module that
+  can be out-of-tree (taint `O` or `E`, or a file that is not below `kernel/`), for at most 40 files, in one call. If
+  `dpkg` and `rpm` are missing, or a command is too slow, `owner` is empty.
+- `container` is the container type of the host (`systemd-detect-virt -c`, or the file `/run/systemd/container`), or
+  an empty string: not a container, or not known. An agent without this field is the same as an empty string. In a
+  system container (`lxc`, `lxc-libvirt`, `systemd-nspawn`, `openvz`) the modules are the modules of the kernel of the
+  hypervisor. The script then does not run `modinfo`, `dpkg` or `rpm`. PatchSight stores the list, but does not mark
+  any of its modules as out-of-tree for the container: the hypervisor host reports them and stays not covered for
+  them. Any other or unknown container type, and a host that is not a container, keep the strict rule.
+- PatchSight decides "out-of-tree": taint `O` or `E`, or a file path that is not below `kernel/` (`updates/`, `extra/`,
+  `dkms/`, `misc/`), and no `owner`. An owning package takes a module out of this group: the package, with its CVEs,
+  covers it. In case of doubt PatchSight flags the module: a false alarm is better than a missed vulnerability.
+- `dkms` has the lines of `dkms status`. PatchSight reads the formats `name/version, kernel, arch: state`,
+  `name, version, kernel, arch: state` and `name/version: state`. A line in another format is ignored.
+- `nics` has the driver of each interface that has a device (`/sys/class/net/*/device/driver`). Virtual interfaces are
+  not listed.
+- `errors` lists every part that could not be read. A tool that is not installed (`modinfo`, `dkms`, `dpkg`, `rpm`) is
+  not an error of the item: the part is left out and `errors` says so.
+- Limits of the script: 400 modules, 40 owner look-ups, 200 DKMS lines, 100 interfaces, 8 seconds for each command and
+  15 seconds in total (each command gets at most the time that is left). When the limit is reached, `errors` says so. Limits of the parser: at most 500
+  modules, 300 DKMS lines, 200 interfaces. A module name with other characters than letters, digits, `_`, `.`, `-`, a
+  duplicate name or a bad taint makes PatchSight reject the whole value.
+- Rules that PatchSight applies: a list older than `[kmod] agent_max_age` (default 48 hours) or dated more than 1 hour
+  in the future makes the host not covered. An item with state 1 (unsupported) is not used. A list that PatchSight stored
+  already is not stored again. A host that is not covered shows no module as current.
+- The status of the item does not go to `stale_items`.
+
+The script `pw-kmod.sh` has these environment variables for tests in the lab: `PW_KMOD_PROC`, `PW_KMOD_SYS_DIR`,
+`PW_KMOD_MODINFO`, `PW_KMOD_DKMS`, `PW_KMOD_DPKG`, `PW_KMOD_RPM`, `PW_KMOD_NET_DIR`, `PW_KMOD_DETECT`, `PW_KMOD_CONTAINER_FILE`, `PW_KMOD_MAX`, `PW_KMOD_TIMEOUT`
+and `PW_KMOD_TOTAL`. Do not set them in production.
 
 ## GitHub repository advisories (applications)
 
@@ -1164,6 +1828,7 @@ shows "unknown".
   - The Zabbix item is unsupported (state 1). This happens when an agent run failed. The old history value stays in
     Zabbix.
   - `patchsight.dpkg` or `patchsight.apt.upgradable` is missing, or has no value, on a host that is otherwise collected.
+    On an Arch Linux host this means `patchsight.pacman` or `patchsight.pacman.upgradable`.
 
   More rules for stale values:
   - If a coverage item is missing, its source state is already `unknown`. There is no second entry in `stale_items`.
@@ -1181,6 +1846,8 @@ shows "unknown".
     counts too (it is not a real Debian or Ubuntu host). PatchSight still scans the valid lines.
   - For `patchsight.docker.containers`, each unreadable line counts as incomplete (that container was never scanned).
   - For `patchsight.apt.upgradable`, each parse error counts. An empty list is normal there.
+  - The same rules apply to `patchsight.pacman` (as `patchsight.dpkg`) and `patchsight.pacman.upgradable` (as
+    `patchsight.apt.upgradable`) on an Arch Linux host.
   - An error in a coverage item (origin, unmanaged, docker, lang) leaves its source state `unknown`.
 - **Scan limits** (`scan_limits`). They do not come from Zabbix but from the scan. See "Status API" below.
 - **Field size.** A field is at most 256 bytes. Each field has an allowed character pattern: package name
@@ -1224,7 +1891,7 @@ In production, do these steps (the copy-paste version is in "Set it up", Step 6)
 **Fleet numbers.** Why: the per-host values tell you where to act. The `fleet` object tells you how much there is to do in the whole install. Both endpoints carry it. On the tenant endpoint, it counts only the hosts of that tenant. It holds numbers only, never CVE IDs or names:
 
 ```json
-"fleet":{"act_now_cves":12,"images_act_now":2,"images_unscanned":1,"unscanned_hosts":3,"hosts_updates_pending":40,"packages_to_update":513,"updates_unknown_hosts":4}
+"fleet":{"act_now_cves":12,"images_act_now":2,"images_unscanned":1,"unscanned_hosts":3,"hosts_updates_pending":40,"packages_to_update":513,"updates_unknown_hosts":4,"agent_outdated_hosts":2}
 ```
 
 | Field | Meaning |
@@ -1236,14 +1903,17 @@ In production, do these steps (the copy-paste version is in "Set it up", Step 6)
 | `hosts_updates_pending` | The hosts that have at least one package update waiting. |
 | `packages_to_update` | The number of packages with a pending update, added up over all hosts. |
 | `updates_unknown_hosts` | The hosts whose package data is missing, old or cut off. |
+| `agent_outdated_hosts` | The hosts that do not run the agent scripts of this server (`agent_outdated` of the host). It is a number, never `null`. |
 
 `act_now_cves` and `images_act_now` are `null` until one host scan succeeded. `hosts_updates_pending` and `packages_to_update` are `null` while no host has current package data. `null` means unknown, never 0. While one of the three "unknown" counts is above 0, the other numbers are lower bounds. The template discards `null`, so the item has no value. The item does not go unsupported.
 
-The template has one item for each field (`patchsight.fleet[...]`) and one trigger. It uses `min()` over a time window, so one scan cannot make it flap:
+The template has one item for each field (`patchsight.fleet[...]`) and two triggers. It uses `min()` over a time window, so one scan cannot make it flap:
 
 | Trigger | Priority | Rule |
 |---|---|---|
 | Container images have findings to patch now | Average | `images_act_now` stays above 0 for 1 hour. A planned update does not clear it. A `not_affected` assessment does. |
+
+| Hosts run outdated agent scripts | Warning | `agent_outdated_hosts` stays above 0 for 1 day. A rollout in progress does not raise it. |
 
 There is no trigger for the other numbers. The per-host High trigger already asks for action on act-now CVEs. Some host always has updates pending, so a trigger on them would never clear. Hosts that are not agent hosts always count as unknown, so a trigger on the unknown counts would never clear.
 
@@ -1260,12 +1930,12 @@ endpoint, they count only the assets of that tenant. They hold numbers only, nev
 |---|---|
 | `assets.affected`, `assets.assess` | CVEs that no valid review silences. A CVE with several source rows counts once, at its worst state. |
 | `assets.review_due` | The number of assets (not CVEs) whose review is due. |
-| `assets.version_unknown` | The number of assets with an unknown version. |
+| `assets.version_unknown` | The number of assets (not SaaS) with no version that can be compared: no version set, a version that cannot be parsed, or a Zabbix item without a usable value. |
 | `feeds.stale` | The number of distinct advisory feeds of the counted assets that are older than 2 days, or were never fetched. |
 
 The Zabbix template has one item for each counter, and triggers for them. A stale feed has the priority HIGH.
 
-**Crypto inventory (optional).** With `[crypto] enabled = true`, both endpoints carry a `crypto` object
+**Cryptography inventory (optional).** With `[cryptography] enabled = true`, both endpoints carry a `crypto` object (the JSON key does not change)
 (see [CRYPTO-EXPOSURE.md](CRYPTO-EXPOSURE.md)). Without it, the object is absent. On the tenant endpoint it counts only
 the hosts of that tenant. It holds numbers only:
 
@@ -1275,7 +1945,7 @@ the hosts of that tenant. It holds numbers only:
 
 | Field | Meaning |
 |---|---|
-| `crypto.high_hosts`, `medium_hosts`, `low_hosts` | Hosts, assets and targets by their worst crypto finding. Each is counted once. |
+| `crypto.high_hosts`, `medium_hosts`, `low_hosts` | Hosts, assets and targets by their worst cryptography finding. Each is counted once. |
 | `crypto.unknown_hosts` | Hosts that are not covered: no current scan from the host (`no-agent-data`), no port answered, no address, public and not opted in, excluded, or not probed yet. They are not clean. |
 | `crypto.quantum_no_pq_endpoints` | Endpoints with a quantum-vulnerable key, signature or key exchange and no post-quantum hybrid key exchange. |
 | `crypto.last_run_at`, `age_seconds` | End of the last finished run. `null` = no run yet. |
@@ -1313,6 +1983,9 @@ Two triggers with priority AVERAGE watch the scanner: `[age_seconds]` above the 
   that nobody installed still counts. The unit is the same as for the other counts. The whole `findings` object is `null` before the first
   successful scan, so `act_now` is unknown then, not 0. The `parked` object has no `act_now`.
 
+- `agent_outdated`: `true` when the host does not run the agent scripts of this server: its `patchsight.agent.bundle`
+  fingerprint is different, or missing, unsupported or old (see "`patchsight.agent.bundle`"). It is always a boolean, never
+  `null`. A host without the item counts as outdated, not as current, but only if it has an item newer than 24 hours (a host that is switched off is never outdated). It does not change `coverage_state`.
 - `zabbix_name`: the Zabbix technical name, when `name` was derived from it. Example: `"Zabbix server"` for the host
   `Zabbix-server`. Otherwise it is `null`. It is free text. Do not trust it as HTML. Escape it where you show it.
 - **Host names.** `name` is the PatchSight host name. PatchSight uses it in URLs, store keys and logs. PatchSight builds it
@@ -1350,6 +2023,7 @@ A non-empty list makes `coverage_state` `unknown` and `not_covered` `null`. The 
 | `findings-rejected` | Report entries failed the checks and were dropped. |
 | `findings-capped` | There were more than 250000 findings. PatchSight dropped the lowest severities. |
 | `lang-truncated` | The host cut its Python and npm list at 5000 rows. |
+| `feed-stale` | The advisory data for the distribution of the host (the Arch Linux Security Tracker) is older than three refresh intervals. A finding that is missing proves nothing. |
 
 The list is the result of the newest successful scan. It clears with the next scan that finds no limit. You need no new
 Zabbix item or trigger. The trigger `coverage_state <> "ok"` in the template already fires.
@@ -1401,7 +2075,10 @@ binary.
   verified fixed.
 - `verified_fixed_7d`: proposals that were verified fixed within the last 7 days.
 - `rollout_failed`: `true` when the latest proposal of the host is `failed`. (A rollout is the run of a fix on the host.)
-- `coverage_state`: `ok`, `unknown` or `no-distro`.
+- `coverage_state`: `ok`, `unknown`, `no-distro` or `os-unsupported`.
+  - `os-unsupported` means that the OS of the host has no package list or advisory support in PatchSight (see
+    "Operating systems that are not supported"). It comes before `unknown`. `not_covered` is `null`. The Zabbix
+    trigger on `coverage_state<>"ok"` fires for it. That is the intended alarm: the host is not covered.
   - `unknown` means that a source is missing or unsupported.
   - `no-distro` means that the host has no Debian or Ubuntu archive that PatchSight can judge (see
     `patchsight.dpkg.origin`, line `@distro unknown`).

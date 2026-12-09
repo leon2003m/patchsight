@@ -71,8 +71,12 @@ func ApplyReviews(views []AssetView, ov Overview, reviews []store.AssetReview, n
 		if v.LastReview != nil {
 			last = v.LastReview.At
 		}
-		v.ReviewDue = store.ReviewDue(last, v.Asset.ReviewDays, now)
-		v.VersionUnknown = v.Asset.VersionSource == "zabbix" && v.Version == ""
+		// A confirmation of unmanaged software has no review timer: the admin
+		// who confirmed it is the review.
+		v.ReviewDue = v.Asset.Kind != store.UnmanagedAssetKind && store.ReviewDue(last, v.Asset.ReviewDays, now)
+		// A SaaS asset has no version by design (the vendor patches it). Every other asset
+		// without a usable version, set or not, counts: the matcher then lists CVEs to assess.
+		v.VersionUnknown = v.Asset.Kind != "saas" && !VersionUsable(v.Version)
 		// the hash of a CVE covers all its source rows, in source order
 		rows := map[string][]store.AssetFinding{}
 		for _, f := range v.Findings {

@@ -1,0 +1,56 @@
+{
+ "SchemaVersion": 2,
+ "Trivy": {"Version": "0.76.2"},
+ "ArtifactName": "registry.example/app:1.0",
+ "ArtifactType": "container_image",
+ "Metadata": {"OS": {"Family": "debian", "Name": "12.5"}},
+ "Results": [
+  {
+   "Target": "registry.example/app:1.0 (debian 12.5)",
+   "Class": "os-pkgs",
+   "Type": "debian",
+   "Vulnerabilities": [
+    {"VulnerabilityID": "CVE-2024-0001", "PkgName": "libssl3", "PkgIdentifier": {"PURL": "pkg:deb/debian/libssl3@3.0.11-1?arch=amd64&distro=debian-12.5"},
+     "InstalledVersion": "3.0.11-1", "FixedVersion": "3.0.13-1", "Status": "fixed", "Title": "openssl: demo OS flaw", "Severity": "HIGH",
+     "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-0001"}
+   ]
+  },
+  {
+   "Target": "Python",
+   "Class": "lang-pkgs",
+   "Type": "python-pkg",
+   "Vulnerabilities": [
+    {"VulnerabilityID": "CVE-2023-3001", "PkgName": "requests", "PkgPath": "usr/lib/python3/site-packages/requests-2.25.0.dist-info/METADATA",
+     "PkgIdentifier": {"PURL": "pkg:pypi/requests@2.25.0"}, "InstalledVersion": "2.25.0", "FixedVersion": "2.31.0", "Status": "fixed",
+     "Title": "requests: demo python flaw", "Severity": "MEDIUM", "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-3001"}
+   ]
+  },
+  {
+   "Target": "Node.js",
+   "Class": "lang-pkgs",
+   "Type": "node-pkg",
+   "Vulnerabilities": [
+    {"VulnerabilityID": "CVE-2022-3002", "PkgName": "minimist", "PkgIdentifier": {"PURL": "pkg:npm/minimist@1.2.5"},
+     "InstalledVersion": "1.2.5", "FixedVersion": "1.2.6", "Status": "fixed", "Title": "minimist: prototype pollution", "Severity": "CRITICAL"}
+   ]
+  },
+  {
+   "Target": "app/lib/log4j-core-2.14.1.jar",
+   "Class": "lang-pkgs",
+   "Type": "jar",
+   "Vulnerabilities": [
+    {"VulnerabilityID": "CVE-2021-44228", "PkgName": "org.apache.logging.log4j:log4j-core", "PkgIdentifier": {"PURL": "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1"},
+     "InstalledVersion": "2.14.1", "FixedVersion": "2.15.0, 2.12.2", "Status": "fixed", "Title": "log4j: demo remote code execution", "Severity": "CRITICAL"}
+   ]
+  },
+  {
+   "Target": "app/server",
+   "Class": "lang-pkgs",
+   "Type": "gobinary",
+   "Vulnerabilities": [
+    {"VulnerabilityID": "CVE-2023-3003", "PkgName": "golang.org/x/net", "PkgIdentifier": {"PURL": "pkg:golang/golang.org/x/net@v0.7.0"},
+     "InstalledVersion": "v0.7.0", "Status": "affected", "Title": "x/net: demo go flaw", "Severity": "HIGH"}
+   ]
+  }
+ ]
+}

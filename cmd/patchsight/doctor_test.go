@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -253,5 +254,50 @@ func TestDoctorFactsReal(t *testing.T) {
 	}
 	if f.MigrationsKnown == 0 || f.MigrationsApplied != f.MigrationsKnown || f.Hosts != 0 || !f.LastScan.IsZero() {
 		t.Errorf("facts %+v", f)
+	}
+}
+
+func TestHostsCheckItemsLinkedNoDataYet(t *testing.T) {
+	now := time.Now()
+	d := hostsCheck(3, true, store.DoctorFacts{Hosts: 2}, nil, now)
+	if d.Status != docWarn {
+		t.Fatalf("status = %v, want WARN (not covered is never clean)", d.Status)
+	}
+	if !strings.Contains(d.Fact, "no package data yet") {
+		t.Errorf("fact = %q", d.Fact)
+	}
+	for _, w := range append([]string{packageItemInterval, "restart the Zabbix agent", "Execute now"}, packageItemKeys...) {
+		if !strings.Contains(d.Next, w) {
+			t.Errorf("next lacks %q: %s", w, d.Next)
+		}
+	}
+	// No hosts row at all: the old text stays, still a WARN.
+	d = hostsCheck(3, true, store.DoctorFacts{}, nil, now)
+	if d.Status != docWarn || !strings.Contains(d.Fact, "0 sent a package inventory") {
+		t.Errorf("no hosts: %+v", d)
+	}
+	// Data present: OK.
+	d = hostsCheck(3, true, store.DoctorFacts{Hosts: 2, HostsWithInventory: 2, NewestInventory: now}, nil, now)
+	if d.Status != docOK {
+		t.Errorf("with data: %+v", d)
+	}
+}
+
+func TestPackageItemIntervalMatchesTemplate(t *testing.T) {
+	b, err := os.ReadFile("../../lab/zabbix/patchsight-template.yaml")
+	if err != nil {
+		t.Skip("template not in the tree")
+	}
+	for _, key := range packageItemKeys {
+		i := strings.Index(string(b), "key: "+key+"\n")
+		if i < 0 {
+			t.Fatalf("item %s not in the template", key)
+		}
+		rest := string(b[i:])
+		j := strings.Index(rest, "delay: ")
+		k := strings.Index(rest[j:], "\n")
+		if got := rest[j+len("delay: ") : j+k]; got != packageItemInterval {
+			t.Errorf("%s: template delay %q, doctor says %q", key, got, packageItemInterval)
+		}
 	}
 }

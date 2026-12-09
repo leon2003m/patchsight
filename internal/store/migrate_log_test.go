@@ -21,8 +21,8 @@ func TestMigrationsAreLogged(t *testing.T) {
 	}
 	_ = st.Close()
 	out := buf.String()
-	if !strings.Contains(out, "database migration applied") || !strings.Contains(out, "name=0155_") || !strings.Contains(out, "took=") ||
-		!strings.Contains(out, "database migrated") || !strings.Contains(out, "latest=0155_") {
+	if !strings.Contains(out, "database migration applied") || !strings.Contains(out, "name=0167_") || !strings.Contains(out, "took=") ||
+		!strings.Contains(out, "database migrated") || !strings.Contains(out, "latest=0169_") {
 		t.Fatalf("log: %s", out)
 	}
 	buf.Reset()

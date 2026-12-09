@@ -32,8 +32,6 @@ func (s *Server) Routes() []Route {
 		{http.MethodGet, "/cves/{id}", RoleViewer, s.handleCVE},
 		{http.MethodGet, "/packages", RoleViewer, s.handlePackages},
 		{http.MethodGet, "/package", RoleViewer, s.handlePackageDetail},
-		{http.MethodGet, "/crypto/libraries", RoleViewer, s.handleCryptoLibraries},
-		{http.MethodGet, "/crypto/library", RoleViewer, s.handleCryptoLibrary},
 		{http.MethodGet, "/containers", RoleViewer, s.handleContainers},
 		{http.MethodGet, "/images/{digest}", RoleViewer, s.handleImage},
 		{http.MethodGet, "/sources", RoleViewer, s.handleSources},
@@ -44,9 +42,6 @@ func (s *Server) Routes() []Route {
 		{http.MethodGet, "/history/day", RoleViewer, s.handleHistoryDay},
 		{http.MethodGet, "/history/changes", RoleViewer, s.handleHistoryChanges},
 		{http.MethodGet, "/history/trends", RoleViewer, s.handleHistoryTrends},
-		{http.MethodGet, "/crypto", RoleViewer, s.handleCrypto},
-		{http.MethodGet, "/crypto/endpoints/{id}", RoleViewer, s.handleCryptoEndpoint},
-		{http.MethodGet, "/firmware", RoleViewer, s.handleFirmware},
 		// Display preference only (cookie, no state): a viewer may use it.
 		{http.MethodGet, "/theme", RoleViewer, s.handleTheme},
 		{http.MethodGet, "/palette", RoleViewer, s.handlePalette},
@@ -58,9 +53,33 @@ func (s *Server) Routes() []Route {
 		{http.MethodPost, "/hosts/{name}/assess", RoleAdmin, s.handleAssessSave},
 		{http.MethodPost, "/hosts/{name}/facts", RoleAdmin, s.handleFact},
 		{http.MethodPost, "/hosts/{name}/apps/repo", RoleAdmin, s.handleAppRepo},
+		// Confirmed unmanaged software: product and version of a path outside the package manager.
+		{http.MethodGet, "/hosts/{name}/confirm", RoleAdmin, s.handleConfirmForm},
+		{http.MethodPost, "/hosts/{name}/confirm", RoleAdmin, s.handleConfirmSave},
+		{http.MethodGet, "/confirmations", RoleViewer, s.handleConfirmations},
+		{http.MethodGet, "/confirmations/{id}", RoleViewer, s.handleConfirmation},
+		{http.MethodPost, "/confirmations/{id}/edit", RoleAdmin, s.handleConfirmEdit},
+		{http.MethodPost, "/confirmations/{id}/remove", RoleAdmin, s.handleConfirmRemove},
 		// The same for one CVE on many hosts (and images) in one step.
 		{http.MethodGet, "/vulns/assess", RoleViewer, s.handleBulkAssess},
 		{http.MethodPost, "/vulns/assess", RoleAdmin, s.handleBulkAssessSave},
+	}
+	// The cryptography pages exist only when [cryptography] is on. Off: they answer 404.
+	// The old /crypto* paths answer with a permanent redirect (bookmarks, chat links).
+	if s.crypto {
+		rs = append(rs,
+			Route{http.MethodGet, "/crypto/libraries", RoleViewer, redirectCryptography},
+			Route{http.MethodGet, "/crypto/library", RoleViewer, redirectCryptography},
+			Route{http.MethodGet, "/crypto", RoleViewer, redirectCryptography},
+			Route{http.MethodGet, "/crypto/endpoints/{id}", RoleViewer, redirectCryptography},
+			Route{http.MethodGet, "/cryptography/libraries", RoleViewer, s.handleCryptoLibraries},
+			Route{http.MethodGet, "/cryptography/library", RoleViewer, s.handleCryptoLibrary},
+			Route{http.MethodGet, "/cryptography", RoleViewer, s.handleCrypto},
+			Route{http.MethodGet, "/cryptography/endpoints/{id}", RoleViewer, s.handleCryptoEndpoint})
+	}
+	// The firmware page exists only when [firmware] is on.
+	if s.firmware {
+		rs = append(rs, Route{http.MethodGet, "/firmware", RoleViewer, s.handleFirmware})
 	}
 	// The overdue list exists only when [sla] is on.
 	if s.sla != nil {

@@ -2,7 +2,7 @@
 
 Why: a BIOS, BMC, NIC or disk firmware can have a vulnerability long before a CVE or a vendor advisory exists for it.
 With the firmware inventory you can see which firmware versions your physical hosts run, search them by vendor, model
-and version, and see when a version changed. It is the same idea as the crypto library inventory
+and version, and see when a version changed. It is the same idea as the cryptography library inventory
 ([CRYPTO-LIBRARIES.md](CRYPTO-LIBRARIES.md)).
 
 ## How it works
@@ -16,7 +16,7 @@ inventory", for the format.
 | System BIOS/UEFI, system model | `/sys/class/dmi/id` (`dmidecode` if a file is empty) |
 | BMC (iDRAC, iLO, IPMI) | `ipmitool mc info`, only if `ipmitool` is installed and `/dev/ipmi0` exists |
 | Other devices | `fwupdmgr get-devices --json`, only if fwupd and `jq` are installed. No refresh, no network. |
-| NICs | `ethtool -i` for physical interfaces |
+| NICs | `ethtool -i` for physical interfaces (the driver module of a NIC is in [KMOD.md](KMOD.md)) |
 | NVMe and SATA/SAS disks | `/sys/class/nvme`, and `smartctl -i` if installed |
 
 A virtual machine reports only its type (`systemd-detect-virt --vm`). It has no firmware to check, and PatchSight does

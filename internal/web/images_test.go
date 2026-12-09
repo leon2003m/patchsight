@@ -113,3 +113,28 @@ func TestImageDetailPage(t *testing.T) {
 		}
 	}
 }
+
+// Language package findings of an image show on its detail page and in the image list with
+// ecosystem, fixed version and location, apart from the OS findings. A Java DB limit shows as not covered.
+func TestImageLangFindingsDisplay(t *testing.T) {
+	e := setup(t, false)
+	d := "sha256:" + strings.Repeat("4", 64)
+	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "web1", ZabbixID: "1", ContainersKnown: true,
+		Containers: []inventory.Container{{Name: "j", ImageRef: "reg/java:1", ImageDigest: d, State: "running", ScanRef: "reg/java@" + d}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SaveImageScanLimits(context.Background(), d, "reg/java@"+d, "db", 0, []store.Finding{
+		{Ecosystem: "maven", Pkg: "org.apache.logging.log4j:log4j-core", Installed: "2.14.1", VulnID: "CVE-2021-44228", Severity: "CRITICAL", FixedVersion: "2.15.0", Status: "fixed", Title: "t", Path: "app/lib/log4j.jar"},
+	}, []string{store.LimitFindingsRejected}); err != nil {
+		t.Fatal(err)
+	}
+	b := do(e, "GET", "/images/"+d, viewer, nil).Body.String()
+	for _, want := range []string{"Language package findings", "maven", "org.apache.logging.log4j:log4j-core", "2.15.0", "app/lib/log4j.jar", "not fully covered", "failed validation"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("image page lacks %q", want)
+		}
+	}
+	if l := do(e, "GET", "/containers", viewer, nil).Body.String(); !strings.Contains(l, "incl. 1 language") {
+		t.Errorf("image list lacks the language count")
+	}
+}

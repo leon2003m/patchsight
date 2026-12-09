@@ -158,6 +158,9 @@ func (s *Server) handleFirmware(w http.ResponseWriter, r *http.Request, sess Ses
 // hostFirmware builds the Firmware card of the host page. nil = no host delivers firmware data (the
 // feature is not in use), so the card would only be noise.
 func (s *Server) hostFirmware(ctx context.Context, sc store.Scope, host string) *hostFirmwareView {
+	if !s.firmware {
+		return nil
+	}
 	use, err := s.store.FirmwareInUse(ctx, sc)
 	if err != nil || !use {
 		if err != nil {

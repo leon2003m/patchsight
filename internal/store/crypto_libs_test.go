@@ -226,3 +226,50 @@ func TestCryptoVersionMatches(t *testing.T) {
 		}
 	}
 }
+
+// Crypto libraries of the lockfile ecosystems come from the host lists; the marker row never matches.
+func TestCryptoLibrariesLockfileEcosystems(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	lp := func(eco, name, ver string) inventory.LangPackage {
+		return inventory.LangPackage{Ecosystem: eco, Name: name, Version: ver, Path: "/srv/x", Count: 1}
+	}
+	err := s.ReplaceSnapshot(ctx, []HostSnapshot{{Name: "host-a", ZabbixID: "1", TenantID: "t1",
+		Packages: []inventory.Package{pkg("curl", "7.1", "curl")},
+		Lang: &inventory.LangScan{GeneratedAt: time.Now().UTC(), Packages: []inventory.LangPackage{
+			lp("cargo", "ring", "0.17.5"), lp("cargo", "rustls", "0.21.0"), lp("cargo", "openssl", "0.10.60"), lp("cargo", "serde", "1.0.1"),
+			lp("golang", "golang.org/x/crypto", "v0.14.0"), lp("golang", "github.com/pkg/errors", "v0.9.1"),
+			lp("maven", "org.bouncycastle:bcprov-jdk18on", "1.70"), lp("maven", "org.apache.commons:commons-lang3", "3.12.0"),
+			lp("cargo", "unparsed-lockfile", "unknown"), lp("golang", "unparsed-lockfile", "unknown"), lp("maven", "unparsed-lockfile", "unknown")}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := cryptolibs.Default()
+	pg, err := s.CryptoLibrariesScoped(ctx, AllScope, set, CryptoLibFilter{Limit: 500})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := cryptoKey(pg)
+	for key, fam := range map[string]string{
+		"cargo/ring/0.17.5":                         "Rust crypto",
+		"cargo/rustls/0.21.0":                       "Rust crypto",
+		"cargo/openssl/0.10.60":                     "OpenSSL",
+		"golang/golang.org/x/crypto/v0.14.0":        "Go crypto",
+		"java/org.bouncycastle:bcprov-jdk18on/1.70": "Bouncy Castle",
+	} {
+		if r, ok := m[key]; !ok || r.Hosts != 1 || r.Family != fam {
+			t.Errorf("%s: %+v (want family %s)", key, r, fam)
+		}
+	}
+	if len(m) != 5 {
+		t.Errorf("rows: %+v", m)
+	}
+	us, err := s.CryptoLibraryUsersScoped(ctx, AllScope, set, CryptoLibKey{Kind: "java", Name: "org.bouncycastle:bcprov-jdk18on", Version: "1.70"}, CryptoUsersFilter{})
+	if err != nil || us.HostN != 1 || us.Rows[0].Name != "host-a" {
+		t.Errorf("users: %+v %v", us, err)
+	}
+	us, err = s.CryptoLibraryUsersScoped(ctx, AllScope, set, CryptoLibKey{Kind: "cargo", Name: "ring", Version: "0.17.5"}, CryptoUsersFilter{})
+	if err != nil || us.HostN != 1 {
+		t.Errorf("cargo users: %+v %v", us, err)
+	}
+}

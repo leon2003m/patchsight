@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Check that every PatchSight config key named in docs/RUNBOOK.md and deploy/ exists in
-internal/config/config.go, and that every PW_* variable is declared in deploy/.env.example.
+internal/config/*.go, and that every PW_* variable is declared in deploy/.env.example.
 
     python3 -I deploy/check-config-keys.py          # exit 0 = all names are real, 1 = at least one is not
     python3 -I deploy/check-config-keys.py FILE...  # also check generated files: *.toml = config keys,
                                                     # anything else (.env) = PW_* names against deploy/.env.example
 
 What it reads (stdlib only, nothing is executed or contacted):
-  * valid key paths: the `toml:"..."` struct tags of internal/config/config.go, resolved from `Config`
+  * valid key paths: the `toml:"..."` struct tags of internal/config/*.go (not the tests), resolved from `Config`
     (a map such as semaphore.templates.<name> accepts any name);
   * deploy/patchsight.toml.template: parsed as TOML, every key (also nested) must be valid;
   * docs/RUNBOOK.md: every fenced ```toml block is parsed the same way; in addition every inline
@@ -18,7 +18,7 @@ block or a <section>.<key> code span.
 import os, re, sys, tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FILE_NAMES = {"trivy.db"}      # file names in prose that look like <section>.<key> (trivy is a config table)
+FILE_NAMES = {"trivy.db", "history.get"}      # names in prose that look like <section>.<key> (trivy, history are config tables)
 read = lambda p: open(os.path.join(ROOT, p), encoding="utf-8").read()
 
 
@@ -48,7 +48,7 @@ def parse_structs(src):
                 stack[-1][1][key] = "map:" + t[len("map[string]"):]
             else:
                 bare = t[2:] if t.startswith("[]") else t     # a list of tables ([[tenant]]) has the keys of its element type
-                stack[-1][1][key] = bare if bare in ("Zabbix", "Semaphore", "Trivy", "Images", "LLM", "Notify", "Template", "Diagnostics", "Tenant", "Chatbot", "Crypto", "CryptoRule") else "leaf"
+                stack[-1][1][key] = bare if bare in ("Zabbix", "Semaphore", "Trivy", "Images", "LLM", "Notify", "Template", "Diagnostics", "Tenant", "Chatbot", "Crypto", "CryptoRule", "History", "Exploit", "Vendor", "Firmware", "Arch") else "leaf"
     return types
 
 
@@ -87,7 +87,9 @@ def flatten(d, prefix=()):
 
 
 def main():
-    valid = valid_paths(parse_structs(read("internal/config/config.go")))
+    cfgdir = os.path.join(ROOT, "internal", "config")      # types may live in any non-test file (history.go, firmware.go)
+    cfgsrc = "\n".join(read("internal/config/" + n) for n in sorted(os.listdir(cfgdir)) if n.endswith(".go") and not n.endswith("_test.go"))
+    valid = valid_paths(parse_structs(cfgsrc))
     sections = {p.split(".")[0] for p in valid if "." in p}      # config tables: zabbix, semaphore, ...
     bad, seen = [], 0
 

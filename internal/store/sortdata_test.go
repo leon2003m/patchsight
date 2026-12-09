@@ -375,7 +375,7 @@ func TestSortSideDataFollowsWrites(t *testing.T) {
 func TestVendorSQLMappingEqualsGo(t *testing.T) {
 	s := open(t)
 	for _, c := range [][2]string{{"debian", "12"}, {"debian", "8"}, {"debian", ""}, {"ubuntu", "22.04"}, {"ubuntu", "21.10"}, {"rocky", "9.3"}, {"rhel", "8"},
-		{"centos", "7.9.2009"}, {"almalinux", "10"}, {"rocky", "x"}, {"rocky", "123"}, {"rocky", ""}, {"alpine", "3.19"}, {"", ""}, {"rocky", "9a"}} {
+		{"centos", "7.9.2009"}, {"almalinux", "10"}, {"alma", "9.3"}, {"redhat", "9"}, {"oracle", "9.3"}, {"fedora", "40"}, {"sles", "15.5"}, {"rocky", "x"}, {"rocky", "123"}, {"rocky", ""}, {"alpine", "3.19"}, {"", ""}, {"rocky", "9a"}} {
 		var src, rel *string
 		if err := s.db.QueryRow(`SELECT `+vendorSourceSQL("h")+`,`+vendorReleaseSQL("h")+` FROM (SELECT ?1 os_id, ?2 os_version) h`, c[0], c[1]).Scan(&src, &rel); err != nil {
 			t.Fatal(err)

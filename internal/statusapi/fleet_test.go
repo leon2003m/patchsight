@@ -49,6 +49,19 @@ func TestFleetNumbers(t *testing.T) {
 	}
 }
 
+// A host that does not run this server's agent scripts counts once, in the fleet and on the host.
+func TestFleetAgentOutdated(t *testing.T) {
+	cur := store.HostStatus{Name: "cur", ScanState: store.ScanNever, CoverageState: store.StateUnknown}
+	old := store.HostStatus{Name: "old", ScanState: store.ScanNever, CoverageState: store.StateUnknown, AgentOutdated: true}
+	src := fleetSrc{fakeSrc{hs: []store.HostStatus{cur, old, old}}, store.ActNowFleet{}}
+	if f := fleetOf(t, src); f["agent_outdated_hosts"] != 2.0 {
+		t.Errorf("agent_outdated_hosts = %v, want 2", f["agent_outdated_hosts"])
+	}
+	if h := convert(old); !h.AgentOutdated || convert(cur).AgentOutdated {
+		t.Error("per host flag wrong")
+	}
+}
+
 // With no scan and no usable package data every count that needs them is null, never 0.
 func TestFleetUnknownIsNullNotZero(t *testing.T) {
 	src := fleetSrc{fakeSrc{hs: []store.HostStatus{{Name: "new", ScanState: store.ScanNever, CoverageState: store.StateUnknown}}}, store.ActNowFleet{}}
@@ -75,7 +88,7 @@ func TestFleetTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := string(b)
-	for _, k := range []string{"act_now_cves", "images_act_now", "images_unscanned", "unscanned_hosts", "hosts_updates_pending", "packages_to_update", "updates_unknown_hosts"} {
+	for _, k := range []string{"act_now_cves", "images_act_now", "images_unscanned", "unscanned_hosts", "hosts_updates_pending", "packages_to_update", "updates_unknown_hosts", "agent_outdated_hosts"} {
 		i := strings.Index(raw, "key: 'patchsight.fleet["+k+"]'")
 		if i < 0 {
 			t.Errorf("item %s missing", k)
@@ -90,8 +103,11 @@ func TestFleetTemplate(t *testing.T) {
 	}
 	// The other fleet numbers never get a trigger: act-now CVEs duplicate the per-host HIGH trigger
 	// and some host always has updates pending, so such a trigger would never clear.
-	if n := strings.Count(raw, "patchsight.fleet[") - strings.Count(raw, "key: 'patchsight.fleet["); n != 1 {
-		t.Errorf("want exactly one fleet trigger expression, found %d", n)
+	if !strings.Contains(raw, "min(/PatchSight status/patchsight.fleet[agent_outdated_hosts],1d)>0") {
+		t.Error("agent outdated trigger missing")
+	}
+	if n := strings.Count(raw, "patchsight.fleet[") - strings.Count(raw, "key: 'patchsight.fleet["); n != 2 {
+		t.Errorf("want exactly two fleet trigger expressions, found %d", n)
 	}
 	if strings.Contains(raw, "last(/PatchSight status/patchsight.fleet") {
 		t.Error("fleet triggers must use min over a window, not last()")

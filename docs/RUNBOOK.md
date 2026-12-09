@@ -128,7 +128,7 @@ requests use https, except where you set `allow_http` (lab only).
 | Traefik | the ACME address of step-ca (`PW_ACME_CA_SERVER`) | certificate request and renewal | Get the https certificate. |
 | `trivy-db` job | `mirror.gcr.io/aquasec/trivy-db:2`, fallback `ghcr.io/aquasecurity/trivy-db:2`; and the matching Java database (`trivy-java-db:1`) | every run of the job (section 11) | Download the Trivy databases. Use your own mirror if egress is restricted. |
 
-**Only when you turn on the feature**
+**Only when the feature is on** (the shipped deploy config turns on `[exploit]` and `[vendor]`)
 
 | Feature (config section) | To | Why |
 |---|---|---|
@@ -138,6 +138,7 @@ requests use https, except where you set `allow_http` (lab only).
 | Maintainer VEX (`[vex]`, [MAINTAINER-VEX.md](MAINTAINER-VEX.md)) | the image registry (`oci`); `github.com` and other hosts in `repo_urls` (`repo`) | Get the statements of image makers. |
 | Vendor verdicts (`[vendor]`, [VENDOR-VERDICTS.md](VENDOR-VERDICTS.md)) | `security-tracker.debian.org`, `access.redhat.com`, `ubuntu.com` (port 443; only the sources you turn on) | Get the reasons of the distribution. |
 | Exploit feeds (`[exploit]`) | the host of `kev_url` (CISA KEV) and the host of `epss_url` (EPSS) | Rank findings by how likely an attack is. |
+| Arch Linux Security Tracker (`[arch]`, [ZABBIX-KEYS.md](ZABBIX-KEYS.md)) | `security.archlinux.org` (port 443) | Get the advisories for Arch Linux hosts. Without it these hosts are not covered. |
 | NVD data for external assets (`[nvd]`) | the host of `nvd.url`, for example `services.nvd.nist.gov` | Get CVE data for assets that are not hosts. |
 | Vendor CSAF advisories (`[[csaf_provider]]`) | the host of each provider `url`, or only the host of `mirror_url` if you set it | Get advisories of device makers. |
 | Application advisories (`[advisories]`) | `api.github.com`; with `packagist = true` also `repo.packagist.org` | Get advisories for applications that Trivy does not know. |
@@ -501,7 +502,7 @@ Why: Zabbix agents on your hosts send the package lists. PatchSight reads them t
 
 **Step 1. Import the template.**
 
-1. Import `lab/zabbix/patchsight-template.yaml` into Zabbix. The template is named `PatchSight` (export format 8.0). In recent Zabbix versions the menu is Data collection > Templates > Import. TODO(admin): the menu path can differ in your Zabbix version. (The lab imports the file through the API in `lab/scripts/bootstrap.py`.)
+1. Import `lab/zabbix/patchsight-template.yaml` into Zabbix. The template is named `PatchSight` (export format 8.0). On Zabbix 7.0, import `lab/zabbix/7.0/patchsight-template.yaml` instead (format 7.0). The 7.0 files are generated from the 8.0 files with `make zabbix70`; `make check` fails when they drift. In recent Zabbix versions the menu is Data collection > Templates > Import. TODO(admin): the menu path can differ in your Zabbix version. (The lab imports the file through the API in `lab/scripts/bootstrap.py`.)
 2. Link the template to every host that you want to analyse.
 
 **Step 2. Install the agent scripts on each of those hosts.**
@@ -640,7 +641,7 @@ When this happens, the status API shows `scan_limits`. The host list shows a "li
 | `findings-rejected` | Report entries failed the checks and PatchSight dropped them. | Look for `rejected` in the log line `vulnerability scan done`. |
 | `lang-truncated` | The host cut its Python/npm list at 5000 rows. | No fix. The list ends at 5000 rows. |
 
-For containers, the same codes appear next to "not covered" in the container table. One more code exists: `no-os-no-packages`. It means a busybox or scratch image in which Trivy sees no OS and no packages. Nothing was checked. An image with a Go program but no OS stays covered.
+For containers, the same codes appear next to "not covered" in the container table. One more code exists: `no-os-no-packages`. It means a busybox or scratch image in which Trivy sees no OS and no packages. Nothing was checked. An image with a Go program but no OS stays covered. The findings in the Go program, and in other language packages of the image, show on the image page under "Language package findings". If the Java database is missing, the scan of an image with jars fails with `Unable to initialize the Java DB`; the image shows as "not scanned".
 
 Package list problems use `truncated_items`. This happens in three cases: a `patchsight.dpkg` line that PatchSight cannot parse (that package is never scanned); a list with a header and no rows; any error of `patchsight.apt.upgradable`. In each case the "incomplete" marker shows. Look at the item value in Zabbix. Look in the collector log for `package list incomplete or empty` or `package item rejected`.
 
@@ -650,7 +651,7 @@ Proof against the real Trivy and database: `lab/scripts/trivy-limits.sh`. Proof 
 
 Why: the scripts fail loudly on purpose. A loud failure shows "not covered". A quiet failure would show "no containers", which is a wrong "clean".
 
-- A host with podman, containerd/nerdctl, k3s or LXD/incus (or a docker socket) but no `docker` command makes `pw-docker-containers.sh` fail. The host then shows "not covered" for the docker item. To fix it, install the docker command with a read-only socket proxy, or accept the gap.
+- A host with podman, containerd/nerdctl, k3s or LXD/incus (or a docker socket) but no `docker` command makes `pw-docker-containers.sh` fail. The host then shows "not covered" for the docker item. To fix it, install the docker command and the PatchSight Docker info service (`pw-docker-info`), or accept the gap. Do not use a generic Docker socket proxy: it leaks container environment variables.
 - `patchsight.reboot.required` is 1 whenever the running kernel is older than the installed kernel package. This holds also when `/var/run/reboot-required` does not exist. Reboot the host to clear it.
 - A container guest (LXC, Docker) with installed `linux-image-*` packages used to stay at 1. This is fixed with the item `patchsight.virt.container`. To use it, deploy `pw-virt-container.sh` next to `pw-reboot-required.sh`, add its `UserParameter` line, and add the Zabbix item. PatchSight then skips the kernel part for such a host. It marks the kernel packages "no effect in a container" ([KERNEL-NOISE.md](KERNEL-NOISE.md)). Without that item, a container host behaves as it did before.
 
@@ -703,7 +704,7 @@ Why: Zabbix needs PatchSight's numbers to raise alarms.
 
 `status_listen = "unix:/run/pwstatus/status.sock"` is already in the template. It serves only `GET /api/v1/status`. The answer has numbers and states per host. It has no CVE ids, package names or links. The listener has no authentication of its own. Traefik enforces HTTP Basic Auth (`pw-status-auth` in `traefik-dynamic.yaml`, user `pw-status`, hash in `status_htpasswd`).
 
-1. Import `lab/zabbix/patchsight-status-template.yaml` into Zabbix. The template is named `PatchSight status`.
+1. Import `lab/zabbix/patchsight-status-template.yaml` into Zabbix (`lab/zabbix/7.0/patchsight-status-template.yaml` on Zabbix 7.0). The template is named `PatchSight status`.
 2. Link it to **one** host that represents PatchSight. Use a host without agent items. HTTP agent items need no agent.
 3. On that host, set these macros (a macro is a named setting in Zabbix):
    - `{$PW.STATUS.URL}` = `https://<PW_HOST>/api/v1/status`
@@ -736,7 +737,7 @@ They fire on the status host. Macros on that host override the defaults.
 | Trigger | Priority | Fires when | What to do |
 |---|---|---|---|
 | `Trivy DB stale or missing` | High | `health.trivy_db` is not present or is older than 48 h (also when `trivy.enabled = false`). | Update the database (section 11). Until then PatchSight does not match new CVEs. |
-| `inventory refresh failing or too old` | High | `health.inventory.stale` is true. This means: the last refresh failed; or the last success is older than the limit of the server (`max(3 x poll interval, 30m)`); or no refresh succeeded since PatchSight started. There is no macro: the server decides. | See the table below this one. |
+| `inventory refresh failing or too old` | High | `health.inventory.stale` is true. This means: two refreshes failed in a row (one failure alone does not count); or the last refresh returned zero hosts; or the last success is older than the limit of the server (`max(3 x poll interval, 30m)`); or no refresh succeeded since PatchSight started. There is no macro: the server decides. | See the table below this one. |
 | `no data from the status endpoint` | High | No value from the raw item, from the `inventory_failed`, `inventory_stale` or `trivy_db_stale` health items, for `{$PW.STATUS.NODATA}` (default `15m`). | Possible causes: PatchSight is down; the proxy or the Basic Auth password is wrong (item error 401); the URL or certificate is wrong; the `version` is not supported; an old PatchSight has no `health`. Read the item error of `patchsight.status.raw`. |
 | `host count dropped by more than half` | High | `host_count` is below half of its maximum within `{$PW.HOSTS.DROPWINDOW}` (default `1d`). | Many hosts left the inventory at once (group, template or token permissions). It does **not** resolve by itself (recovery mode none). Find the cause, then close the problem by hand. |
 | `host count dropped` | Warning | `host_count` is lower than its maximum in the window, but not by more than half. | A host left the inventory (group, template or Zabbix removal). Check that this is intended. The trigger resolves by itself after the window. Without it, a vanished host would only disappear from LLD after 7 days. |
@@ -1014,7 +1015,9 @@ Verified on the throwaway stack: the download works as uid 65532 into the volume
 
 ### 11.6 Optional data feeds
 
-Why: these feeds add context to findings. All are **off by default**. Each one needs an outbound connection (section 2.2).
+Why: these feeds add context to findings. Each one needs an outbound connection (section 2.2).
+
+The shipped deploy config (`deploy/patchsight.toml.template`) turns on `[exploit]` and `[vendor]`, like `[history]`. The code default is off. A feed is off when its section is absent or its URL is empty. Maintainer VEX (`[vex]`) stays off until you turn it on.
 
 | Feature | Config section | Page |
 |---|---|---|
@@ -1022,7 +1025,7 @@ Why: these feeds add context to findings. All are **off by default**. Each one n
 | Vendor verdicts (the reason of the distribution, shown as "Vendor says") | `[vendor]` | [VENDOR-VERDICTS.md](VENDOR-VERDICTS.md) |
 | Exploit feeds: [KEV](GLOSSARY.md#kev) and [EPSS](GLOSSARY.md#epss) | `[exploit]` | [CONFIG.md](CONFIG.md) |
 
-To turn one on: edit its section in `/opt/patchsight/config.toml`, restart PatchSight, and read the page for the checks.
+To turn one off: delete its URL line in `/opt/patchsight/config.toml` and restart PatchSight. To turn off a whole section, delete the section. To turn `[vex]` on: add its section, restart PatchSight, and read the page for the checks.
 
 ### For developers: how the database refresh works
 
@@ -1251,6 +1254,48 @@ Run the commands on the Docker host, unless the text says otherwise.
 12. The config keys are real. This command prints `RESULT: OK`:
 
         python3 -I deploy/check-config-keys.py
+
+### 14.1 Doctor: cryptography owners and data feeds
+
+Run `patchsight doctor` (see INSTALL.md, "Check the install"). Two groups of lines need a note.
+
+**The `cryptography` line.** It splits the owners that have no usable cryptography result into three groups.
+
+- `not covered`: the host runs, but no port answered and it sent no agent result. This is a gap. The check is a WARN.
+  UNKNOWN is never clean. Open a port for the probe, or install the agent part.
+- `offline`: the host does not report. PatchSight uses the age of the host package list (the same test as the
+  "offline" filter on `/hosts`): older than 24 hours, missing or not usable. An offline host is not counted as
+  covered and not as not covered. It gives no WARN. The line lists its name. It is on `/cryptography` too.
+  When the host runs again, it moves back to the normal groups by itself.
+- `excluded`: the host matches `[cryptography] exclude`. It is not probed on purpose. It gives no WARN. The line and
+  `/cryptography` list it.
+
+To skip a host that you keep off, do nothing: it shows as offline. To skip a host that runs, add its name to
+`[cryptography] exclude` (docs/CONFIG.md).
+
+**The feed lines.** `feed-exploit` (KEV and EPSS), `feed-vendor` (Debian, Red Hat, Ubuntu), `feed-arch` (Arch Security Tracker) and `feed-firmware`.
+
+- The doctor reads the refresh state in the database. It makes no network call.
+- OK: the last fetch worked, and it is not older than 2 times `refresh`.
+- WARN: the feed never worked, is older than 2 times `refresh`, or the last try failed. The line ends with a
+  hint in brackets. The hint depends on the error:
+  - A network error (dial, timeout, DNS, TLS) gives `egress or DNS to <host>`. Open outbound HTTPS to that host.
+  - An HTTP status error (for example 403, 404, 429, 5xx) gives `HTTP <status> from <URL>`. The host answered, so
+    the network is open. Check the URL and the access rules of the source.
+  - No error and no fetch yet gives `egress to <host>`. Also check that the refresher runs.
+- `feed-vendor` reports `idle` for a source that has nothing to ask. The status is OK. Debian is idle when no
+  Debian host exists. Red Hat and Ubuntu are idle when no host of that distro has a finding with a CVE id. The
+  refresher fetches nothing then, so there is no gap. When such a host gets a finding, the source changes to
+  WARN until the first fetch worked.
+- Red Hat and Ubuntu are asked per CVE. They keep their state per CVE, so the doctor counts it: `N CVEs queried
+  (M not found (404))`, `F failed`, `P still to ask`. The time of the last fetch is the newest successful query.
+- The check is a WARN when a per-CVE source has 20 or more recorded answers and 95 percent or more of them
+  are HTTP 404. An answer with no verdict rows (for example a fix that is already released) is not a 404.
+  Answers stored before this check existed have no recorded type. The doctor does not count them. The base URL may be wrong. Check `[vendor] redhat_url` or `ubuntu_url`.
+- `feed-arch` is a WARN until the first fetch worked, also when no Arch Linux host exists. Open outbound HTTPS to `security.archlinux.org`.
+- `not configured`: the feed URL is empty (or `[firmware] enabled = false`). This is OK.
+- `feed-firmware` has no outbound host. The hosts send the data in the Zabbix item `patchsight.firmware`. The line
+  is a WARN when the newest host data is older than `[firmware] agent_max_age`.
 
 ## 15. Troubleshooting
 

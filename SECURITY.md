@@ -184,7 +184,15 @@ It is not the key to your hosts.
     `docker.sock` is the Docker control socket. Whoever can use it controls all containers on the host.
   - Encrypt database backups and test the restores.
   - Rotate tokens (replace them with new ones) at least once a year and after any suspicion.
-  - On the Zabbix side, the Docker plugin must use only a read-only socket proxy.
+  - On Docker hosts, install the PatchSight Docker info service (`pw-docker-info`, `playbooks/agent-install.yml`).
+    It listens on the unix socket `/run/patchsight/docker.sock`. Only the `zabbix` user can connect.
+    It answers with fixed fields: the container list, the compose labels, the image RepoDigests, and a few
+    package database files. It never returns container environment variables, mounts or other inspect data.
+    Do not use a generic Docker socket proxy (for example tecnativa or linuxserver socket-proxy). It allows
+    `GET /containers/<id>/json`, which returns the environment variables (secrets) of every container,
+    and it allows the container archive and image inspect. Everything that reaches its port can read them.
+    The agent scripts still read `/etc/patchsight/docker-host` when the service is missing. They warn on stderr.
+    Treat that path as insecure and remove it.
     The UserParameter scripts must be read-only. Distribute them with your configuration management tool
     (for example Ansible), and review them in git.
 - **Incident procedure.** An incident is a suspected compromise. Do these steps in this order:

@@ -58,10 +58,24 @@ human assessments, feed data and an append-only audit log that is hash-chained (
 
 ### Scanners
 
-- **Trivy** matches Debian and Ubuntu packages. PatchSight builds a CycloneDX SBOM per host from the inventory and runs
+- **Trivy** matches the packages of Debian, Ubuntu, the Red Hat family and SUSE (see "Supported distributions" below).
+  PatchSight builds a CycloneDX SBOM per host from the inventory and runs
   `trivy sbom` offline. For running containers it runs `trivy image` against the image digest, pulled directly from an
   allowlisted registry. Both use a local vulnerability DB that a separate job refreshes. A scan runs again when the
   package set or the DB changes, and at least every `scan_interval`.
+- **Inferred fixes (Debian and Ubuntu)**: the Trivy DB can lag. A package may be "affected" without a fixed version,
+  while apt already offers a newer version. PatchSight then uses the apt candidate (`patchsight.apt.upgradable`) as the
+  fixed version and marks the finding as inferred (`findings.fix_inferred`). The mark is 1 when the origin of the
+  candidate is a security source (`<codename>-security`). It is 2 when the origin is not a security source or is
+  unknown (an old agent). A label tells the admin: "security update available, CVE mapping pending" or "update available,
+  not confirmed as security". The scanner's own fixed version is never changed, and only findings with status `affected`
+  get an inferred fix. The inferred fix goes away when the candidate goes away (the update is installed) or when the list
+  of candidates is stale. Inferred fixes count as fixable: they are not in `vuln_no_fix`, and they are in proposals and in
+  the fix plan. There is no switch. The assumption is that the update closes all open CVEs of the package.
+- **Arch Linux hosts**: Trivy has no data for Arch Linux. PatchSight downloads the Arch Linux Security Tracker
+  (`[arch]`) and matches its advisory groups with the packages of each Arch Linux host. The version order is the one of
+  `pacman`. A group with no fixed version is a finding with no fix available. The findings go to the same store as all
+  other findings. Without tracker data the host is not covered.
 - **Applications Trivy does not know** (for example PHP applications from composer metadata) are matched with GitHub
   repository advisories that an admin has mapped to the application.
 - **Exploit feeds**: CISA KEV and EPSS scores feed the ranking.
@@ -69,6 +83,55 @@ human assessments, feed data and an append-only audit log that is hash-chained (
 - **Vendor VEX and CSAF**: maintainer VEX statements lower image findings (never hide them). Vendor CSAF 2.0 advisories,
   NVD data and KEV match the external assets that have no inventory.
 - **Coverage**: everything a scan cannot judge is recorded as "not covered". Zero findings never means clean.
+
+### Supported distributions
+
+PatchSight matches a host only when it knows the package format and the Trivy advisories of its distribution. The
+operating system comes from the Zabbix item `system.sw.os.get`. The agent items for the packages are in
+[ZABBIX-KEYS.md](ZABBIX-KEYS.md).
+
+| Distribution | Packages | Trivy family | Advisories |
+|---|---|---|---|
+| Debian, Ubuntu | dpkg (`pkg:deb`) | `debian`, `ubuntu` | Debian and Ubuntu security trackers |
+| Red Hat Enterprise Linux | rpm (`pkg:rpm`) | `redhat` | Red Hat security data |
+| CentOS Stream and CentOS Linux | rpm | `centos` | Red Hat security data |
+| Rocky Linux | rpm | `rocky` | Rocky errata |
+| AlmaLinux | rpm | `alma` | AlmaLinux errata |
+| Oracle Linux | rpm | `oracle` | Oracle OVAL |
+| Fedora | rpm | `fedora` | no data in the Trivy database (see below) |
+| SUSE Linux Enterprise Server | rpm | `sles` | SUSE OVAL |
+| openSUSE Leap | rpm | `opensuse-leap` | SUSE OVAL |
+
+How an RPM host is matched:
+
+- PatchSight builds the same kind of SBOM as for Debian, with `pkg:rpm` purls. The namespace of the purl is part of the
+  match in Trivy. PatchSight uses `redhat`, `centos`, `rocky`, `alma`, `oracle`, `fedora`, `suse` (SLES) and `opensuse`
+  (Leap). A wrong namespace gives zero findings and no error. The operating-system component carries the Trivy family
+  name. The epoch and the architecture are purl qualifiers, and the version has no epoch. The source RPM is sent as the
+  properties `SrcName`, `SrcVersion`, `SrcRelease` and `SrcEpoch`.
+- The release is the major version for the Red Hat family and Fedora. For SUSE it is `15.5` for "15 SP5" and `15` for a
+  Service Pack 0 system.
+- Versions are compared by the RPM rules (epoch, then version, then release; `~` and `^` as in `rpmvercmp`). The fix
+  plan of a proposal uses them for RPM hosts, and its command is `dnf upgrade --refresh` (Red Hat family) or
+  `zypper refresh && zypper update` (SUSE).
+- A release that the Trivy database does not know is "not covered", never clean. PatchSight asks a canary scan (a
+  package at version `0-0`) once per release and database version. Fedora has no advisories in the database, so a Fedora
+  host is always shown as not covered. End-of-life releases are marked too.
+- The Red Hat verdicts (see Scanners) also apply to Rocky Linux, AlmaLinux, CentOS and Oracle Linux.
+
+What is not the same as on Debian:
+
+- SUSE advisories have the ID of the SUSE advisory (`SUSE-SU-2025:1234-1`), not a CVE number. Pages and data that look
+  up a CVE ID (KEV, EPSS, vendor verdicts) have no match for them.
+- Red Hat data lists many findings without a fix (`affected`). PatchSight shows them like the findings without a fix of
+  Debian.
+- The kernel rules of PatchSight (old kernels that never booted, container kernels) are written for the Debian package
+  names. An RPM host keeps several kernel packages side by side, and the old ones are listed as normal packages until
+  the host removes them. The reboot flag of an RPM host does compare the running kernel with the installed ones.
+- Alpine Linux hosts (`Alpine Linux v<major>.<minor>`) are matched with Trivy through the apk items, like Alpine
+  images. Arch Linux hosts are matched with the Arch Linux Security Tracker.
+- Amazon Linux, openSUSE Tumbleweed, Alpine edge, Gentoo, FreeBSD and other systems are not matched. They show as
+  "not covered: OS not supported", never as clean (see "Supported operating systems" in INSTALL.md).
 
 ### Ranking and proposals
 
@@ -97,7 +160,7 @@ score override a lowering.
 1. The agent scripts on each host run as Zabbix active checks and send their text values to Zabbix.
 2. The collector reads the latest values through the Zabbix API and parses them into the store.
 3. The scan loop notices changed packages or a new DB, builds the SBOM and runs Trivy. Findings go to the store.
-4. Feed jobs download KEV, EPSS, vendor data and VEX on their own schedule. A failed download keeps the last good data.
+4. Feed jobs download KEV, EPSS, vendor data, the Arch Linux tracker and VEX on their own schedule. A failed download keeps the last good data.
 5. The ranking reads findings, feeds, host exposure and assessments and produces the ordered proposals.
 6. The UI, the status API and the MCP API read the store. The notifier sends new proposals to chat.
 7. A person opens the link, logs in through the proxy, reviews, assesses if needed, and patches by their own means
@@ -126,7 +189,7 @@ can talk to PatchSight with any identity. Keep that group small.
 |---|---|---|
 | PatchSight | Zabbix API | read inventory |
 | PatchSight | Trivy DB files, registries of your allowlist | offline scan, image pull by digest |
-| PatchSight | feed hosts you configure | KEV, EPSS, vendor verdicts, NVD, CSAF, VEX, GitHub advisories |
+| PatchSight | feed hosts you configure | KEV, EPSS, vendor verdicts, Arch Linux Security Tracker, NVD, CSAF, VEX, GitHub advisories |
 | PatchSight | Matrix, Rocket.Chat | notifications |
 | PatchSight | AI endpoint (optional) | summaries, preconditions |
 | PatchSight | Semaphore (optional) | read status, read templates, start fixed templates when enabled |

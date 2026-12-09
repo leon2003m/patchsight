@@ -99,32 +99,45 @@ func UnreadableApt() *store.HostApt {
 // release line, the advice is to remove it, else the fix is flagged unreachable
 // (apt may just not know the new version yet: run apt-get update).
 func Assess(pkg, installed, target string, apt *store.HostApt) Assessment {
+	cmp := versionCompare(apt)
+	// The name heuristics are for Debian names and version markers; on an RPM host they could only
+	// advise to remove a package by mistake.
+	other := func() bool { return (apt == nil || apt.Manager == "") && OtherReleaseLine(pkg, installed, target) }
 	if IsKernelABI(pkg) {
 		return Assessment{Action: ActionKernel, Note: "kernel ABI package: --only-upgrade cannot reach another ABI; install the current kernel, reboot, then remove this old ABI"}
 	}
 	if apt == nil {
 		// no host data supplied: only the name rules can say something
-		if OtherReleaseLine(pkg, installed, target) {
+		if other() {
 			return Assessment{Action: ActionRemove, Note: removeNote(target)}
 		}
 		return Assessment{Action: ActionUpgrade, Clear: true}
 	}
 	if apt.Usable {
-		if c := apt.Candidates[pkg]; c != "" && CompareDeb(c, target) >= 0 {
+		if c := apt.Candidates[pkg]; c != "" && cmp(c, target) >= 0 {
 			return Assessment{Action: ActionUpgrade, Clear: true}
 		}
 	}
-	if OtherReleaseLine(pkg, installed, target) {
+	if other() {
 		return Assessment{Action: ActionRemove, Note: removeNote(target)}
 	}
+	name, refresh := "apt", "apt-get update"
+	switch apt.Manager {
+	case store.ManagerDnf:
+		name, refresh = "dnf", "dnf upgrade --refresh"
+	case store.ManagerZypper:
+		name, refresh = "zypper", "zypper refresh"
+	case store.ManagerApk:
+		name, refresh = "apk", "apk update"
+	}
 	if !apt.Usable {
-		return Assessment{Action: ActionUpgrade, Note: "apt candidate data of this host is missing or stale: not verified that apt offers " + target}
+		return Assessment{Action: ActionUpgrade, Note: name + " candidate data of this host is missing or stale: not verified that " + name + " offers " + target}
 	}
 	cand := "none"
 	if c := apt.Candidates[pkg]; c != "" {
 		cand = c
 	}
-	return Assessment{Action: ActionUpgrade, Note: "apt offers no version >= " + target + " (candidate: " + cand + "); run apt-get update first, if still none the repository does not carry the fix for this package"}
+	return Assessment{Action: ActionUpgrade, Note: name + " offers no version >= " + target + " (candidate: " + cand + "); run " + refresh + " first, if still none the repository does not carry the fix for this package"}
 }
 
 func removeNote(target string) string {

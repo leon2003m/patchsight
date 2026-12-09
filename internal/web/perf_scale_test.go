@@ -59,6 +59,7 @@ func scalePaths(fl perffix.Fleet, m scalegen.Meta) []string {
 // PW_PERF_ONLY filters the paths, PW_PERF_CPU writes a CPU profile and
 // PW_PERF_OUT a tab separated result file.
 func TestPerfScalePaths(t *testing.T) {
+	t.Setenv(store.TestProdSQLiteEnv, "1") // needs the production WAL files / timings
 	p := os.Getenv("PW_PERF_SCALE_DB")
 	if p == "" {
 		t.Skip("set PW_PERF_SCALE_DB to a database built by pw-scalegen")

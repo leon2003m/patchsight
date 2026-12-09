@@ -30,7 +30,8 @@ fedora-44|fedora:44|redhat|python3|/usr/bin/python3|ok|pam
 amazon-2023|amazonlinux:2023.12.20261120.0|redhat|python3|/usr/bin/python3|ok|pam
 leap-156|opensuse/leap:15.6|suse|python311|/usr/bin/python3.11|ok|pam
 tumbleweed|opensuse/tumbleweed@sha256:de198006bb92ea500f18a3b34fc8d06f2aab019e0eeb42f0963e002633ab2f4f|suse|python3|/usr/bin/python3|refuse|pam
-alpine-324|alpine:3.24.4|alpine|python3|/usr/bin/python3|refuse|libcrypto3'
+alpine-324|alpine:3.24.4|alpine|python3|/usr/bin/python3|refuse|libcrypto3
+arch-20261129|archlinux:base-20261129.0.632636|archlinux|python|/usr/bin/python3|refuse|libcap'
 
 want=" $* "
 if [ ! -S "$SOCK" ]; then echo "no docker socket at $SOCK" >&2; exit 2; fi

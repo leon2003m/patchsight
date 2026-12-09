@@ -42,7 +42,7 @@ func perfServer(t *testing.T, st *store.Store) *env {
 		t.Fatal(err)
 	}
 	runner := rollout.New(rollout.Options{Sem: sem, Enabled: true, KillSwitchPath: filepath.Join(t.TempDir(), "KILL"), MaxPerHour: 100})
-	srv, err := New(Options{Assets: true, History: true, Store: st, ReadStore: perfPool(t, st), Runner: runner, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	srv, err := New(Options{Assets: true, History: true, Crypto: true, Firmware: true, Store: st, ReadStore: perfPool(t, st), Runner: runner, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		AdminGroup: "patchsight-admin", ViewerGroup: "patchsight-viewer", Approvals: true,
 		Tenants: []TenantAccess{
 			{ID: "t1", ViewerGroup: "pw-t1-viewer", AdminGroup: "pw-t1-admin"},

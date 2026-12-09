@@ -1,15 +1,24 @@
 #!/bin/bash
 # patchsight.docker.containers  -- ZABBIX-KEYS "docker" v1
-#   <container_name>\t<image_ref>\t<image_digest>\t<compose_project>\t<state>\t<compose_working_dir>\t<compose_config_files>
-# The last two are the Docker labels com.docker.compose.project.working_dir and
-# com.docker.compose.project.config_files (empty for a container without them).
-# PatchSight also accepts the older five-field lines.
+#   <container_name>\t<image_ref>\t<image_digest>\t<compose_project>\t<state>\t<compose_working_dir>\t<compose_config_files>\t<image_id>
+# compose_working_dir and compose_config_files are the Docker labels
+# com.docker.compose.project.working_dir and com.docker.compose.project.config_files
+# (empty for a container without them). image_id is the local image ID (sha256:...):
+# it links a container to its block in patchsight.docker.image.pkgs.
+# PatchSight also accepts the older five-, six- and seven-field lines.
 #
-# Talks to Docker with READ-ONLY API calls only (container list/inspect, image
-# inspect). Do NOT give the zabbix user docker-group membership (= root).
-# Point it at a read-only socket proxy instead, via the one-line file
-#   /etc/patchsight/docker-host     e.g.  tcp://127.0.0.1:2375
-# (or the PW_DOCKER_HOST env var). Without it the docker CLI default is used.
+# Where the data comes from (first match wins):
+#   1. the PatchSight Docker info service: the unix socket /run/patchsight/docker.sock (units
+#      pw-docker-info.socket and pw-docker-info.service, binary cmd/pw-docker-info). It answers with
+#      fixed fields only (container list, compose labels, RepoDigests). It never returns container
+#      environment variables, mounts or other inspect data. This is the secure way.
+#      PW_DOCKER_INFO_SOCK moves the socket path (for tests). The script needs curl for it.
+#   2. INSECURE, legacy: a Docker API proxy in /etc/patchsight/docker-host (one line, e.g.
+#      tcp://127.0.0.1:2375) or the PW_DOCKER_HOST env var. A generic proxy lets every local user
+#      read the environment variables of all containers (secrets) with container inspect. The
+#      script prints a warning on stderr. Move to the info service.
+#   3. the docker CLI default (the zabbix user then needs docker access = root: do not do that).
+# Do NOT give the zabbix user docker-group membership (= root).
 #
 # Hosts without any container runtime get just the header (empty inventory). A
 # docker host whose daemon cannot be reached makes the script fail rather than
@@ -89,6 +98,49 @@ other_runtime() {
   return 1
 }
 
+
+info_sock=${PW_DOCKER_INFO_SOCK:-/run/patchsight/docker.sock}
+clean() { printf '%s' "$1" | tr -d '\000-\037\177'; }   # strip control chars (incl. tab/newline)
+
+# emit <name> <ref> <imgid> <project> <state> <workdir> <cfgfiles> <repodigests>: one output row.
+# repodigests: the RepoDigests of the image, one per line.
+emit() {
+  local name=$1 ref=$2 imgid=$3 project=$4 state=$5 workdir=$6 cfgfiles=$7 rds=$8 imgid2 repo digest rd
+  name=$(clean "${name#/}"); ref=$(clean "$ref"); project=$(clean "$project"); state=$(clean "$state")
+  workdir=$(clean "$workdir"); cfgfiles=$(clean "$cfgfiles"); imgid2=$(clean "$imgid")
+  case "$imgid2" in sha256:[0-9a-f]*) ;; *) imgid2="" ;; esac
+  # repository part of the reference: drop @digest, then a :tag after the last '/'
+  repo=${ref%%@*}
+  case "${repo##*/}" in *:*) repo=${repo%:*} ;; esac
+  digest=""
+  while IFS= read -r rd; do
+    [ -n "$rd" ] || continue
+    [ -n "$digest" ] || digest=${rd#*@}            # fallback: first digest
+    case "$rd" in "$repo"@*) digest=${rd#*@}; break ;; esac
+  done <<<"$rds"
+  case "$digest" in sha256:[0-9a-f]*) ;; *) digest="" ;; esac
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ref" "$digest" "$project" "$state" "$workdir" "$cfgfiles" "$imgid2"
+}
+
+# The info service: a unix socket with fixed answers (see the header). The list is read before
+# anything is printed, so a failed call gives no header and never an empty list.
+if [ -S "$info_sock" ]; then
+  command -v curl >/dev/null 2>&1 || { echo "curl is needed for the PatchSight Docker info service" >&2; exit 1; }
+  info() { curl --silent --show-error --fail --max-time 60 --unix-socket "$info_sock" "http://pw$1"; }
+  list=$(info "/v1/containers?format=tsv")
+  body=""
+  # service fields: id name image image_id state project working_dir config_files (US separated)
+  while IFS=$'\x1f' read -r _ name ref imgid state project workdir cfgfiles; do
+    [ -n "$name" ] || continue
+    rds=""
+    case "$imgid" in sha256:[0-9a-f]*) rds=$(info "/v1/images/$imgid/repodigests?format=text" 2>/dev/null || true) ;; esac
+    body+=$(emit "$name" "$ref" "$imgid" "$project" "$state" "$workdir" "$cfgfiles" "$rds")$'\n'
+  done <<<"$list"
+  printf '#pw-v1 docker\n'
+  [ -z "$body" ] || printf '%s' "$body"
+  exit 0
+fi
+
 # Decide before anything is printed: a failure must not carry the header.
 if ! command -v docker >/dev/null 2>&1; then
   if found=$(other_runtime); then
@@ -101,9 +153,11 @@ fi
 
 if [ -n "${PW_DOCKER_HOST:-}" ]; then
   export DOCKER_HOST="$PW_DOCKER_HOST"
+  echo "WARNING: insecure Docker access: PW_DOCKER_HOST lets its users read container environment variables. Install pw-docker-info instead." >&2
 elif [ -r /etc/patchsight/docker-host ]; then
   DOCKER_HOST=$(head -n1 /etc/patchsight/docker-host)
   export DOCKER_HOST
+  echo "WARNING: insecure Docker access: /etc/patchsight/docker-host lets its users read container environment variables. Install pw-docker-info instead." >&2
 elif [ -r /etc/patchwarden/docker-host ]; then
   echo "/etc/patchwarden/docker-host is no longer read: move it to /etc/patchsight/docker-host" >&2
   exit 1
@@ -115,8 +169,6 @@ list=$(docker container ls -a -q --no-trunc)
 [ -n "$list" ] || { printf '#pw-v1 docker\n'; exit 0; }
 mapfile -t ids <<<"$list"
 
-clean() { printf '%s' "$1" | tr -d '\000-\037\177'; }   # strip control chars (incl. tab/newline)
-
 # Fields are separated by US (0x1f), not tab: tab is IFS whitespace, so `read` would collapse
 # an empty compose project (containers started with plain `docker run`) and shift the state.
 # The header comes after the last call that can fail: the list is captured
@@ -125,19 +177,8 @@ body=$(docker container inspect \
   --format '{{.Name}}{{"\x1f"}}{{.Config.Image}}{{"\x1f"}}{{.Image}}{{"\x1f"}}{{index .Config.Labels "com.docker.compose.project"}}{{"\x1f"}}{{.State.Status}}{{"\x1f"}}{{index .Config.Labels "com.docker.compose.project.working_dir"}}{{"\x1f"}}{{index .Config.Labels "com.docker.compose.project.config_files"}}' \
   "${ids[@]}" |
 while IFS=$'\x1f' read -r name ref imgid project state workdir cfgfiles; do
-  name=$(clean "${name#/}"); ref=$(clean "$ref"); project=$(clean "$project"); state=$(clean "$state")
-  workdir=$(clean "$workdir"); cfgfiles=$(clean "$cfgfiles")
-  # repository part of the reference: drop @digest, then a :tag after the last '/'
-  repo=${ref%%@*}
-  case "${repo##*/}" in *:*) repo=${repo%:*} ;; esac
-  digest=""
-  while IFS= read -r rd; do
-    [ -n "$rd" ] || continue
-    [ -n "$digest" ] || digest=${rd#*@}            # fallback: first digest
-    case "$rd" in "$repo"@*) digest=${rd#*@}; break ;; esac
-  done < <(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$imgid" 2>/dev/null || true)
-  case "$digest" in sha256:[0-9a-f]*) ;; *) digest="" ;; esac
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ref" "$digest" "$project" "$state" "$workdir" "$cfgfiles"
+  rds=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$imgid" 2>/dev/null || true)
+  emit "$name" "$ref" "$imgid" "$project" "$state" "$workdir" "$cfgfiles" "$rds"
 done)
 printf '#pw-v1 docker\n'
 [ -z "$body" ] || printf '%s\n' "$body"

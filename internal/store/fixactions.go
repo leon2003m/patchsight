@@ -100,7 +100,10 @@ type FixCandidates struct {
 	// PkgVersions is the installed version of the binary packages of the host
 	// findings, (host, package).
 	PkgVersions map[[2]string]string
-	Still       map[string]StillVulnerable
+	// Inferred is the worst FixInferred* level of the findings of a package, (host, package); a
+	// package without an entry has a scanner fix (see inferfix.go).
+	Inferred map[[2]string]int
+	Still    map[string]StillVulnerable
 }
 
 // FunnelUnitKey is the key of FixCandidates.DoNow for a host package: the unit
@@ -307,6 +310,25 @@ func (s *Store) fixFill(ctx context.Context, sc Scope, out *FixCandidates) error
 			return nil
 		})
 	}
+	eg2.Go(func() error {
+		ir, err := queryAll(ctx, s.q(), `SELECT host,pkg,MAX(fix_inferred) FROM findings WHERE fix_inferred>0 AND host IN (SELECT value FROM json_each(?1)) GROUP BY host,pkg`,
+			func(r *sql.Rows, v *struct {
+				host, pkg string
+				lvl       int
+			}) error {
+				return r.Scan(&v.host, &v.pkg, &v.lvl)
+			}, hj)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		out.Inferred = make(map[[2]string]int, len(ir))
+		for _, v := range ir {
+			out.Inferred[[2]string{v.host, v.pkg}] = v.lvl
+		}
+		return nil
+	})
 	eg2.Go(func() error {
 		st, err := s.fixStillOf(ctx, sc, hosts)
 		mu.Lock()

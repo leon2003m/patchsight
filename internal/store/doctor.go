@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -22,8 +25,57 @@ type DoctorFacts struct {
 	CryptoRunEnd                                                     time.Time
 	CryptoRunError                                                   string
 	CryptoOwners, CryptoHigh, CryptoMedium, CryptoLow, CryptoUnknown int
-	// CryptoNotCovered names the first UNKNOWN owners (at most DoctorNotCoveredMax, by name).
-	CryptoNotCovered []CryptoNotCovered
+	// CryptoUnknown counts only the owners that are not covered and should be: it leaves out
+	// CryptoOffline (host owners that do not report, see HostOffline) and CryptoExcluded (owners the
+	// config excludes from probing). Both are still listed, never hidden.
+	CryptoOffline, CryptoExcluded int
+	// CryptoNotCovered names the first not covered owners (at most DoctorNotCoveredMax, by name);
+	// CryptoOfflineNames and CryptoExcludedNames name the first offline and excluded ones.
+	// Feeds: stored state of the KEV and EPSS feeds and of the vendor sources (a missing key = never
+	// tried), and the newest time a host stored usable firmware data (zero = none).
+	ExploitFeeds map[string]FeedState
+	VendorFeeds  map[string]VendorState
+	// VendorWork is what each vendor source has to ask about (keys VendorDebian, VendorRedHat, VendorUbuntu):
+	// Debian = hosts of that distro, Red Hat and Ubuntu = distinct finding CVEs on hosts of that distro.
+	// 0 = nothing to ask: the refresher fetches nothing and writes no state.
+	VendorWork map[string]int
+	// VendorCVE is the per-CVE query state of Red Hat and Ubuntu. These sources write vendor_cve_cache and
+	// no vendor_feeds row, so the doctor reads their state from here.
+	VendorCVE                               map[string]VendorCVEStats
+	FirmwareNewest                          time.Time
+	ArchFeed                                FeedState // Arch Security Tracker; zero value = never tried
+	CryptoNotCovered                        []CryptoNotCovered
+	CryptoOfflineNames, CryptoExcludedNames []string
+}
+
+// CryptoHostExcluded is the crypto_hosts status of an owner that the config excludes from probing
+// (the same value as cryptoscan.CryptoHostExcluded).
+const CryptoHostExcluded = "excluded"
+
+// HostOffline reports that a host does not report: the package list of its last inventory is
+// older than MaxItemAge, missing or unusable. It is the test behind HostSummary.Online (the
+// "offline" tile and filter of the host list). Zabbix keeps serving the last values of a host
+// that is down, so the clock of the value, not the sync time, tells.
+func HostOffline(packagesAt, updatedAt, staleItems string, now time.Time) bool {
+	return slices.Contains(ageStale(splitItems(staleItems), packagesAt, updatedAt, "", now), keyPackages)
+}
+
+// HostsOffline returns the names (of the given ones) that are inventoried hosts and offline.
+func (s *Store) HostsOffline(ctx context.Context, sc Scope, names []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	now := s.now()
+	for _, n := range names {
+		var pkgs, upd, stale string
+		err := s.q().QueryRowContext(ctx, `SELECT packages_at, updated_at, stale_items FROM hosts WHERE name=?1 AND `+hostScopeSQL("name", "?2"), n, sc.json()).Scan(&pkgs, &upd, &stale)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out[n] = HostOffline(pkgs, upd, stale, now)
+	}
+	return out, nil
 }
 
 // DoctorNotCoveredMax caps CryptoNotCovered.
@@ -60,16 +112,63 @@ func (s *Store) DoctorFacts(ctx context.Context) (DoctorFacts, error) {
 	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(scanned_at), '') FROM scan_state WHERE ok = 1`).Scan(&scan); err != nil {
 		return f, err
 	}
-	if err := q.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(verdict='HIGH'),0), COALESCE(SUM(verdict='MEDIUM'),0), COALESCE(SUM(verdict='LOW'),0), COALESCE(SUM(verdict='UNKNOWN'),0) FROM crypto_hosts`).
-		Scan(&f.CryptoOwners, &f.CryptoHigh, &f.CryptoMedium, &f.CryptoLow, &f.CryptoUnknown); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(verdict='HIGH'),0), COALESCE(SUM(verdict='MEDIUM'),0), COALESCE(SUM(verdict='LOW'),0) FROM crypto_hosts`).
+		Scan(&f.CryptoOwners, &f.CryptoHigh, &f.CryptoMedium, &f.CryptoLow); err != nil {
 		return f, err
 	}
-	if f.CryptoNotCovered, err = queryAll(ctx, q, `SELECT owner_kind, owner, status, note, probed FROM crypto_hosts WHERE verdict='UNKNOWN' ORDER BY owner, owner_kind LIMIT ?1`,
-		func(r *sql.Rows, n *CryptoNotCovered) error {
-			return r.Scan(&n.OwnerKind, &n.Owner, &n.Status, &n.Note, &n.Probed)
-		}, DoctorNotCoveredMax); err != nil {
+	type unk struct {
+		n                CryptoNotCovered
+		pkgs, upd, stale string
+		inInventory      bool
+	}
+	unks, err := queryAll(ctx, q, `SELECT c.owner_kind, c.owner, c.status, c.note, c.probed, COALESCE(h.packages_at,''), COALESCE(h.updated_at,''), COALESCE(h.stale_items,''), h.name IS NOT NULL
+FROM crypto_hosts c LEFT JOIN hosts h ON c.owner_kind='host' AND h.name=c.owner WHERE c.verdict='UNKNOWN' ORDER BY c.owner, c.owner_kind`,
+		func(r *sql.Rows, u *unk) error {
+			return r.Scan(&u.n.OwnerKind, &u.n.Owner, &u.n.Status, &u.n.Note, &u.n.Probed, &u.pkgs, &u.upd, &u.stale, &u.inInventory)
+		})
+	if err != nil {
 		return f, err
 	}
+	now := s.now()
+	for _, u := range unks {
+		switch {
+		case u.n.Status == CryptoHostExcluded:
+			f.CryptoExcluded++
+			if len(f.CryptoExcludedNames) < DoctorNotCoveredMax {
+				f.CryptoExcludedNames = append(f.CryptoExcludedNames, u.n.Owner)
+			}
+		case u.inInventory && HostOffline(u.pkgs, u.upd, u.stale, now):
+			f.CryptoOffline++
+			if len(f.CryptoOfflineNames) < DoctorNotCoveredMax {
+				f.CryptoOfflineNames = append(f.CryptoOfflineNames, u.n.Owner)
+			}
+		default:
+			f.CryptoUnknown++
+			if len(f.CryptoNotCovered) < DoctorNotCoveredMax {
+				f.CryptoNotCovered = append(f.CryptoNotCovered, u.n)
+			}
+		}
+	}
+	if f.ExploitFeeds, err = s.FeedStates(ctx); err != nil {
+		return f, err
+	}
+	if f.VendorFeeds, err = s.VendorStates(ctx); err != nil {
+		return f, err
+	}
+	if f.VendorWork, err = s.vendorWork(ctx, q); err != nil {
+		return f, err
+	}
+	if f.VendorCVE, err = s.vendorCVEStats(ctx, q); err != nil {
+		return f, err
+	}
+	if f.ArchFeed, _, err = s.ArchFeedState(ctx); err != nil {
+		return f, err
+	}
+	var fw string
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(updated_at), '') FROM firmware_hosts WHERE status IN ('ok','virtual')`).Scan(&fw); err != nil {
+		return f, err
+	}
+	f.FirmwareNewest, _ = time.Parse(time.RFC3339, fw)
 	run, err := s.CryptoLastRun(ctx)
 	if err != nil {
 		return f, err
@@ -79,4 +178,78 @@ func (s *Store) DoctorFacts(ctx context.Context) (DoctorFacts, error) {
 	f.NewestInventory, _ = time.Parse(time.RFC3339, newest)
 	f.LastScan, _ = time.Parse(time.RFC3339, scan)
 	return f, nil
+}
+
+// vendorWork counts what each vendor source has to ask about (see DoctorFacts.VendorWork).
+func (s *Store) vendorWork(ctx context.Context, q querier) (map[string]int, error) {
+	out := map[string]int{}
+	var n int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM hosts WHERE os_id='debian'`).Scan(&n); err != nil {
+		return nil, err
+	}
+	out[VendorDebian] = n
+	for _, src := range []struct {
+		key string
+		ids []string
+	}{{VendorRedHat, RedHatFamily}, {VendorUbuntu, []string{"ubuntu"}}} {
+		args := make([]any, len(src.ids))
+		for i, o := range src.ids {
+			args[i] = o
+		}
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(src.ids)), ",")
+		if err := q.QueryRowContext(ctx, `SELECT COUNT(DISTINCT f.vuln_id) FROM findings f JOIN hosts h ON h.name=f.host
+			WHERE h.os_id IN (`+ph+`) AND f.vuln_id LIKE 'CVE-%'`, args...).Scan(&n); err != nil {
+			return nil, err
+		}
+		out[src.key] = n
+	}
+	return out, nil
+}
+
+// VendorCVEStats is the state of one per-CVE vendor source, from vendor_cve_cache.
+type VendorCVEStats struct {
+	OK        int    // CVEs whose last query worked
+	NotFound  int    // of these, CVEs whose last answer was HTTP 404
+	Known     int    // of these, CVEs where the answer type is recorded (not_found is set); old rows are unknown
+	Failed    int    // CVEs whose last query failed
+	Pending   int    // finding CVEs of the distro never asked yet
+	NewestOK  string // RFC3339Nano, "" = none
+	NewestTry string
+	LastError string // error of the newest failed try, "" = none
+	ErrorAt   string // time of that try
+}
+
+// vendorCVEStats reads the per-CVE query state of Red Hat and Ubuntu.
+func (s *Store) vendorCVEStats(ctx context.Context, q querier) (map[string]VendorCVEStats, error) {
+	out := map[string]VendorCVEStats{}
+	for _, src := range []struct {
+		key string
+		ids []string
+	}{{VendorRedHat, RedHatFamily}, {VendorUbuntu, []string{"ubuntu"}}} {
+		var st VendorCVEStats
+		if err := q.QueryRowContext(ctx, `SELECT
+			COALESCE(SUM(c.last_ok<>''),0),
+			COALESCE(SUM(c.not_found=1),0), COALESCE(SUM(c.last_ok<>'' AND c.not_found IS NOT NULL),0),
+			COALESCE(SUM(c.error<>''),0),
+			COALESCE(MAX(c.last_ok),''), COALESCE(MAX(c.last_try),'')
+			FROM vendor_cve_cache c WHERE c.source=?`, src.key).Scan(&st.OK, &st.NotFound, &st.Known, &st.Failed, &st.NewestOK, &st.NewestTry); err != nil {
+			return nil, err
+		}
+		if err := q.QueryRowContext(ctx, `SELECT COALESCE(error,''), COALESCE(last_try,'') FROM vendor_cve_cache
+			WHERE source=? AND error<>'' ORDER BY last_try DESC LIMIT 1`, src.key).Scan(&st.LastError, &st.ErrorAt); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		args := []any{src.key}
+		for _, o := range src.ids {
+			args = append(args, o)
+		}
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(src.ids)), ",")
+		if err := q.QueryRowContext(ctx, `SELECT COUNT(DISTINCT f.vuln_id) FROM findings f JOIN hosts h ON h.name=f.host
+			WHERE h.os_id IN (`+ph+`) AND f.vuln_id LIKE 'CVE-%'
+			AND NOT EXISTS (SELECT 1 FROM vendor_cve_cache c WHERE c.source=? AND c.cve=f.vuln_id)`, append(args[1:], src.key)...).Scan(&st.Pending); err != nil {
+			return nil, err
+		}
+		out[src.key] = st
+	}
+	return out, nil
 }

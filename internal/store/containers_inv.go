@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"patchsight/internal/images"
 	"slices"
 	"sort"
 	"strings"
@@ -65,6 +66,9 @@ type ContainerUse struct {
 // running it and its scan state.
 type ContainerImageRef struct {
 	Ref, Digest string
+	// Local: the image was built on the host and is scanned from the package list of the host (the Digest is the
+	// content key of that list, not a registry digest).
+	Local bool
 	// Scan is ImageScanned, ImageLimited, ImagePending, ImageFailed,
 	// ImageMissing or ImageSkipped; anything but ImageScanned is NOT clean (see Reason, Limits).
 	Scan, Reason string
@@ -78,6 +82,9 @@ type ContainerImageRef struct {
 	Severities Severities
 	Total      int
 	Assessed   int
+	// LangTotal counts the open findings in language packages inside the image. They are part of Total,
+	// Severities and ActNow as well; this is the share of Total that is not an OS package.
+	LangTotal int
 	// ActNow counts, among the open findings (the Total), those that ask for an update now: a fix exists and
 	// the CVE is on KEV, has an EPSS score at the floor, or is critical, or the tier is "now"; a maintainer
 	// VEX statement that lowers a finding takes it out unless KEV or EPSS override (same rule as
@@ -220,7 +227,7 @@ ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
 		k := refKey{r.ref, r.digest, scan}
 		ir := g.refs[k]
 		if ir == nil {
-			ir = &ContainerImageRef{Ref: r.ref, Digest: r.digest, Scan: scan, Reason: reason, Limits: lim}
+			ir = &ContainerImageRef{Ref: r.ref, Digest: r.digest, Scan: scan, Reason: reason, Limits: lim, Local: images.IsLocalScanRef(r.scanRef)}
 			g.refs[k] = ir
 			g.order = append(g.order, k)
 			refHosts[ir] = map[string]bool{}
@@ -366,15 +373,15 @@ ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
 	}
 	type frow struct {
 		vuln, sev string
-		act       bool
+		act, lang bool
 	}
 	byDigest := map[string][]frow{}
 	type drow struct {
 		digest string
 		frow
 	}
-	frs, err := queryAll(ctx, s.db, `SELECT digest, vuln_id, severity, `+imageActSQL(s.thirdEPSSFloor())+` FROM image_findings f WHERE digest IN (SELECT value FROM json_each(?1))`, // #nosec G202 -- constant SQL fragments, the floor is a formatted number
-		func(r *sql.Rows, d *drow) error { return r.Scan(&d.digest, &d.vuln, &d.sev, &d.act) }, jsonNames(digests))
+	frs, err := queryAll(ctx, s.db, `SELECT digest, vuln_id, severity, ecosystem<>'deb', `+imageActSQL(s.thirdEPSSFloor())+` FROM image_findings f WHERE digest IN (SELECT value FROM json_each(?1))`, // #nosec G202 -- constant SQL fragments, the floor is a formatted number
+		func(r *sql.Rows, d *drow) error { return r.Scan(&d.digest, &d.vuln, &d.sev, &d.lang, &d.act) }, jsonNames(digests))
 	if err != nil {
 		return inv, err
 	}
@@ -397,6 +404,9 @@ ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
 					continue
 				}
 				r.Total++
+				if f.lang {
+					r.LangTotal++
+				}
 				r.Severities.Add(f.sev, 1)
 				if f.act {
 					r.ActNow++

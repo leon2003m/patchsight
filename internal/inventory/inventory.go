@@ -42,7 +42,8 @@ var (
 	reOrigin  = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
 	// reRepo: "host[:port]/path suite" of an apt repository (no user info, no query).
 	reRepo = regexp.MustCompile(`^[A-Za-z0-9._+/:~ -]{1,200}$`)
-	rePath = regexp.MustCompile(`^/[A-Za-z0-9._+/@-]{0,254}$`)
+	// rePath: an absolute path; the unmanaged-procs item may end with " (deleted)" (the file of a running program is gone).
+	rePath = regexp.MustCompile(`^/[A-Za-z0-9._+/@-]{0,254}( \(deleted\))?$`)
 )
 
 // Errors that reject a whole item value.
@@ -65,9 +66,13 @@ type Result[T any] struct {
 	// Truncated: the agent cut the list at its cap (a "@truncated" line, the
 	// unmanaged-files and unmanaged-procs items).
 	Truncated bool
+	// Absent: the host has no such package manager ("@absent" is the only line
+	// after the header). It is no error and no data: the other item of the pair
+	// (dpkg or rpm) is the one that counts.
+	Absent bool
 }
 
-// Package is one installed dpkg package.
+// Package is one installed package (dpkg, rpm or pacman).
 type Package struct {
 	Name, Version, Arch, SourceName, SourceVersion string
 }
@@ -86,6 +91,17 @@ type Container struct {
 	// input: ParseDocker keeps only a value that passes CleanComposePath /
 	// CleanComposeFiles, else leaves it empty.
 	ComposeWorkingDir, ComposeConfigFiles string
+	// ImageID is the local image ID (sha256:<64 hex>, "" = an agent that does not send it). It links the
+	// container to its block of the patchsight.docker.image.pkgs item.
+	ImageID string
+	// LocalImage is set by the collector for a container whose image was built on the host and whose
+	// package list is scanned (see ParseDockerImagePkgs). It is not stored with the container: the store
+	// keeps the package list once per image (local_image_pkgs).
+	LocalImage *LocalImage
+	// RegistryDigest and RegistryRef are set by the collector when a container with a registry digest is scanned
+	// from the package list of the host in place of the registry (the registry scan failed or is not possible, see
+	// the collector): the digest and the scan reference of the registry scan, which keeps being tried.
+	RegistryDigest, RegistryRef string
 	// Filled by the collector (images.Policy), not by the parser: the
 	// reference PatchSight may hand to Trivy, or why there is none.
 	ScanRef, SkipReason string
@@ -96,44 +112,54 @@ type Container struct {
 
 // ParseDpkg parses the patchsight.dpkg item.
 func ParseDpkg(s string) (Result[Package], error) {
-	return parseWire(s, "dpkg", 5, func(f []string) (Package, bool) {
-		ok := match(reName, f[0]) && match(reVersion, f[1]) && match(reArch, f[2]) &&
-			match(reName, f[3]) && match(reVersion, f[4])
-		return Package{f[0], f[1], f[2], f[3], f[4]}, ok
-	})
+	return parseWire(s, "dpkg", 5, dpkgRow)
+}
+
+// dpkgRow validates one row of the dpkg package list (also used for the package rows of a
+// container image, see ParseDockerImagePkgs).
+func dpkgRow(f []string) (Package, bool) {
+	ok := match(reName, f[0]) && match(reVersion, f[1]) && match(reArch, f[2]) &&
+		match(reName, f[3]) && match(reVersion, f[4])
+	return Package{f[0], f[1], f[2], f[3], f[4]}, ok
 }
 
 // ParseUpgradable parses the patchsight.apt.upgradable item.
 func ParseUpgradable(s string) (Result[Upgradable], error) {
-	return parseWire(s, "apt-upgradable", 4, func(f []string) (Upgradable, bool) {
-		// The suite may be empty. Zabbix strips trailing whitespace from the
+	return parseUpgradable(s, "apt-upgradable", reName, reVersion, reSuite)
+}
+
+// parseUpgradable is the parser of the apt-upgradable and rpm-updates items (same four fields; only the
+// grammar of the package name, the versions and the last field differs).
+func parseUpgradable(s, kind string, nameRe, verRe, lastRe *regexp.Regexp) (Result[Upgradable], error) {
+	return parseWire(s, kind, 4, func(f []string) (Upgradable, bool) {
+		// The last field may be empty. Zabbix strips trailing whitespace from the
 		// item value, so the last line can lose its trailing tab: accept 3
-		// fields as an empty suite.
+		// fields as an empty last field.
 		if len(f) == 3 {
 			f = append(f, "")
 		}
-		ok := match(reName, f[0]) && match(reVersion, f[1]) && match(reVersion, f[2]) &&
-			match(reSuite, f[3])
+		ok := match(nameRe, f[0]) && match(verRe, f[1]) && match(verRe, f[2]) && match(lastRe, f[3])
 		return Upgradable{f[0], f[1], f[2], f[3]}, ok
 	})
 }
 
 // ParseDocker parses the patchsight.docker.containers item.
 //
-// A line has seven fields: name, image reference, image digest, compose project,
-// state, compose working directory, compose config files. An agent from before
-// the two compose labels sends five; a line with six or with trailing empty
-// fields stripped by Zabbix is read the same way (the missing ones are empty).
-// A label value that is not valid is dropped, the container line stays.
+// A line has eight fields: name, image reference, image digest, compose project,
+// state, compose working directory, compose config files, image ID. An agent from
+// before the image ID sends seven, one from before the two compose labels sends
+// five; a line with six or with trailing empty fields stripped by Zabbix is read
+// the same way (the missing ones are empty). A label value that is not valid is
+// dropped, the container line stays. The image ID must be empty or sha256:<64 hex>.
 func ParseDocker(s string) (Result[Container], error) {
-	return parseWire(s, "docker", 7, func(f []string) (Container, bool) {
-		for len(f) < 7 {
+	return parseWire(s, "docker", 8, func(f []string) (Container, bool) {
+		for len(f) < 8 {
 			f = append(f, "")
 		}
 		ok := match(reCName, f[0]) && match(reImage, f[1]) && match(reDigest, f[2]) &&
-			match(reProject, f[3]) && match(reState, f[4])
+			match(reProject, f[3]) && match(reState, f[4]) && match(reDigest, f[7])
 		return Container{Name: f[0], ImageRef: f[1], ImageDigest: f[2], ComposeProject: f[3], State: f[4],
-			ComposeWorkingDir: CleanComposePath(f[5]), ComposeConfigFiles: CleanComposeFiles(f[6])}, ok
+			ComposeWorkingDir: CleanComposePath(f[5]), ComposeConfigFiles: CleanComposeFiles(f[6]), ImageID: f[7]}, ok
 	})
 }
 
@@ -190,6 +216,8 @@ type OutOfDistro struct {
 // host has no Debian/Ubuntu archive configured (or apt's lists are missing):
 // then the origin of the packages cannot be judged and Packages is empty.
 type Origins struct {
+	// Absent: the host has no such package manager (see Result.Absent); nothing else is set.
+	Absent   bool
 	Known    bool
 	Packages []OutOfDistro
 	Rejected int
@@ -202,16 +230,28 @@ const MaxPathRows = 1000
 // ParseDpkgOrigin parses the patchsight.dpkg.origin item: the header, a
 // "@distro\tknown|unknown" line, then one row per out-of-distro package.
 func ParseDpkgOrigin(s string) (Origins, error) {
+	return parseOrigins(s, "dpkg-origin", reName, reVersion)
+}
+
+// parseOrigins is the parser of the dpkg-origin and rpm-origin items (same
+// format; only the grammar of the package name and version differs).
+func parseOrigins(s, kind string, nameRe, verRe *regexp.Regexp) (Origins, error) {
 	var o Origins
 	s, err := decode(s)
 	if err != nil {
 		return o, err
 	}
 	parts := strings.SplitN(strings.TrimSuffix(s, "\n"), "\n", 3)
-	if parts[0] != "#pw-v1 dpkg-origin" || len(parts) < 2 {
+	if parts[0] != "#pw-v1 "+kind || len(parts) < 2 {
 		return o, ErrBadHeader
 	}
 	switch parts[1] {
+	case "@absent":
+		if len(parts) != 2 {
+			return o, ErrBadHeader
+		}
+		o.Absent = true
+		return o, nil
 	case "@distro\tknown":
 		o.Known = true
 	case "@distro\tunknown":
@@ -222,9 +262,9 @@ func ParseDpkgOrigin(s string) (Origins, error) {
 	if len(parts) == 3 {
 		body += "\n" + parts[2]
 	}
-	r, err := parse(body, "dpkg-origin", 5, func(f []string) (OutOfDistro, bool) {
+	r, err := parse(body, kind, 5, func(f []string) (OutOfDistro, bool) {
 		p := OutOfDistro{Name: f[0], Version: f[1], Origin: f[2]}
-		ok := match(reName, f[0]) && match(reVersion, f[1]) && match(reOrigin, f[2])
+		ok := match(nameRe, f[0]) && match(verRe, f[1]) && match(reOrigin, f[2])
 		if len(f) == 5 { // newer agents; the old format has 3 fields
 			p.Label, p.Repo = f[3], f[4]
 			ok = ok && (p.Label == "" || match(reOrigin, p.Label)) && (p.Repo == "" || match(reRepo, p.Repo))
@@ -244,12 +284,14 @@ func ParseDpkgOrigin(s string) (Origins, error) {
 }
 
 // ParseUnmanagedFiles parses the patchsight.unmanaged.files item: one
-// absolute path per line, software outside dpkg under /opt and /usr/local.
+// absolute path per line, software outside the package manager under /opt and /usr/local,
+// and executables in /home, /root, /tmp, /var/tmp and /dev/shm.
 func ParseUnmanagedFiles(s string) (Result[string], error) { return parsePaths(s, "unmanaged-files") }
 
 // ParseUnmanagedProcs parses the patchsight.unmanaged.procs item: one
 // absolute path per line, executables (or interpreter scripts) of running
-// processes that no dpkg package owns.
+// processes that no package owns, and every program that runs from /home, /root, /tmp, /var/tmp or
+// /dev/shm. A path may end with " (deleted)": the file is gone but the program still runs.
 func ParseUnmanagedProcs(s string) (Result[string], error) { return parsePaths(s, "unmanaged-procs") }
 
 func parsePaths(s, kind string) (Result[string], error) {
@@ -355,12 +397,16 @@ func parse[T any](s, kind string, nfields int, row func([]string) (T, bool)) (Re
 		return res, ErrBadHeader
 	}
 	lines = lines[1:]
+	if len(lines) == 1 && lines[0] == "@absent" {
+		res.Absent = true
+		return res, nil
+	}
 	if len(lines) > MaxLines {
 		return res, ErrTooManyRows
 	}
 	for _, line := range lines {
 		f := strings.Split(line, "\t")
-		if len(f) != nfields && !(kind == "apt-upgradable" && len(f) == nfields-1) && !(kind == "docker" && len(f) >= 5 && len(f) < nfields) && !(kind == "dpkg-origin" && len(f) == 3) {
+		if len(f) != nfields && !(kind == "apt-upgradable" && len(f) == nfields-1) && !(kind == "docker" && len(f) >= 5 && len(f) < nfields) && !(kind == "dpkg-origin" && len(f) == 3) && !(kind == "rpm-origin" && len(f) == 3) && !(kind == "rpm" && len(f) == nfields-1) && !(kind == "rpm-updates" && len(f) == nfields-1) {
 			res.Rejected++
 			continue
 		}
@@ -383,15 +429,31 @@ var (
 	reUbuntu = regexp.MustCompile(`^Ubuntu ([0-9]{2}\.[0-9]{2})(?:\.[0-9]+)?(?: |$)`)
 )
 
+// Arch Linux is a rolling release: it has no release number. Only the exact
+// PRETTY_NAME of the distribution counts. Derivatives (Manjaro, EndeavourOS,
+// Arch Linux ARM) keep their own repositories and package versions, so the
+// Arch Linux Security Tracker does not describe them.
+const (
+	OSArch        = "arch"
+	OSArchVersion = "rolling"
+	archPretty    = "Arch Linux"
+)
+
 // OS identifies the distribution of a host. ID and Version are what Trivy
-// needs ("debian" + major, "ubuntu" + "YY.MM"); both are empty for a
-// distribution PatchSight cannot match (Pretty is still set).
+// needs ("debian" + major, "ubuntu" + "YY.MM", the RPM ids of rpm.go); both are empty for a
+// distribution PatchSight cannot match (Pretty is still set). An Arch Linux host
+// is "arch" + "rolling": Trivy has no data for it, the Arch Linux Security
+// Tracker matcher (package archsec) scans it.
 type OS struct {
 	ID, Version, Pretty string
 }
 
-// Supported reports whether CVE matching is possible for this OS.
-func (o OS) Supported() bool { return o.ID != "" }
+// Supported reports whether Trivy can match this OS (an Arch Linux host is
+// matched by the Arch Linux Security Tracker, not by Trivy: see IsArch).
+func (o OS) Supported() bool { return o.ID != "" && o.ID != OSArch }
+
+// IsArch reports whether the host runs Arch Linux.
+func (o OS) IsArch() bool { return o.ID == OSArch }
 
 // ParseOS parses the system.sw.os.get item: a JSON object of which only
 // os_type and product_name are used. Unknown fields are ignored (Zabbix adds
@@ -416,17 +478,32 @@ func ParseOS(s string) (OS, error) {
 	if dec.More() {
 		return o, errors.New("inventory: os json: trailing data")
 	}
-	if v.OSType != "linux" {
-		return o, errors.New("inventory: os_type is not linux")
-	}
 	if !rePretty.MatchString(v.ProductName) {
 		return o, errors.New("inventory: os product_name missing or has invalid characters")
 	}
-	o.Pretty = v.ProductName
-	if m := reDebian.FindStringSubmatch(v.ProductName); m != nil {
-		o.ID, o.Version = "debian", m[1]
-	} else if m := reUbuntu.FindStringSubmatch(v.ProductName); m != nil {
-		o.ID, o.Version = "ubuntu", m[1]
+	if v.OSType != "linux" {
+		// FreeBSD, Windows or any other kernel: the host reports its OS, but PatchSight has no package
+		// list or advisory data for it. It is kept with its name and no ID: "OS not supported", never clean.
+		return OS{Pretty: v.ProductName}, nil
 	}
-	return o, nil
+	return OSFromPretty(v.ProductName), nil
+}
+
+// OSFromPretty maps a PRETTY_NAME to the OS PatchSight can match (ID and Version empty for
+// any other distribution). It is the one mapping of the host OS item and of the os-release of a
+// container image. The caller has checked that pretty has the shape rePretty allows.
+func OSFromPretty(pretty string) OS {
+	o := OS{Pretty: pretty}
+	if m := reDebian.FindStringSubmatch(pretty); m != nil {
+		o.ID, o.Version = "debian", m[1]
+	} else if m := reUbuntu.FindStringSubmatch(pretty); m != nil {
+		o.ID, o.Version = "ubuntu", m[1]
+	} else if m := reAlpine.FindStringSubmatch(pretty); m != nil {
+		o.ID, o.Version = OSAlpine, m[1]
+	} else if pretty == archPretty {
+		o.ID, o.Version = OSArch, OSArchVersion
+	} else if id, ver, ok := rpmOS(pretty); ok {
+		o.ID, o.Version = id, ver
+	}
+	return o
 }

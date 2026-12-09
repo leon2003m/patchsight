@@ -115,7 +115,8 @@ func TestParseOS(t *testing.T) {
 		{`{"os_type":"linux","product_name":"Ubuntu 24.04.5 LTS"` + tail, "ubuntu", "24.04"},
 		{`{"os_type":"linux","product_name":"Ubuntu 22.04 LTS"` + tail, "ubuntu", "22.04"},
 		{`{"os_type":"linux","product_name":"Debian GNU/Linux trixie/sid"` + tail, "", ""},
-		{`{"os_type":"linux","product_name":"Alpine Linux v3.20"` + tail, "", ""},
+		{`{"os_type":"linux","product_name":"Alpine Linux v3.20"` + tail, "alpine", "3.20"},
+		{`{"os_type":"linux","product_name":"Gentoo Linux"` + tail, "", ""},
 	}
 	for _, g := range good {
 		o, err := ParseOS(g.in)
@@ -124,8 +125,7 @@ func TestParseOS(t *testing.T) {
 		}
 	}
 	bad := []string{
-		``, `[]`, `{"os_type":"linux"}`, `{"os_type":"windows","product_name":"Windows"}`,
-		`{"os_type":"linux","product_name":"Debian\u0000 12"}`,
+		``, `[]`, `{"os_type":"linux"}`, `{"os_type":"linux","product_name":"Debian\u0000 12"}`,
 		`{"os_type":"linux","product_name":"<script>"}`,
 		`{"os_type":"linux","product_name":"Ubuntu 24.04 LTS"} x`,
 		`{"os_type":"linux","product_name":"` + strings.Repeat("a", 200) + `"}`,
@@ -145,7 +145,7 @@ func FuzzParseOS(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if !rePretty.MatchString(o.Pretty) || (o.ID != "" && o.ID != "debian" && o.ID != "ubuntu") {
+		if !rePretty.MatchString(o.Pretty) || (o.ID != "" && o.ID != "debian" && o.ID != "ubuntu" && o.ID != OSArch) {
 			t.Fatalf("invalid OS accepted: %+v", o)
 		}
 	})

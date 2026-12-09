@@ -378,8 +378,8 @@ SELECT h.name,
   (SELECT COUNT(*) FROM upgradable WHERE host=h.name),
   (SELECT COUNT(*) FROM containers WHERE host=h.name),
   (SELECT COUNT(*) FROM out_of_distro WHERE host=h.name),
-  (SELECT COUNT(*) FROM unmanaged WHERE host=h.name AND kind='file'),
-  (SELECT COUNT(*) FROM unmanaged WHERE host=h.name AND kind='process')
+  (SELECT COUNT(*) FROM unmanaged_all u WHERE u.host=h.name AND u.kind IN ('file','kmod') AND NOT `+confMatchedSQL+`),
+  (SELECT COUNT(*) FROM unmanaged u WHERE u.host=h.name AND u.kind='process' AND NOT `+confMatchedSQL+`)
 FROM hosts h WHERE `+sc.cond("h.name", "?1"), sc.with(sc.json())...) // #nosec G202 -- constant fragments, every value is bound
 	if err != nil {
 		return err

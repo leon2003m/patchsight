@@ -100,10 +100,10 @@ func writeSnapshots(t *testing.T, dir string, hosts int) []string {
 		"vulns-findings":    "/vulns?view=findings",
 		"cve":               "/cves/" + url.PathEscape(fl.SampleCVE),
 		"start":             "/",
-		"crypto":            "/crypto",
-		"crypto-plaintext":  fmt.Sprintf("/crypto/endpoints/%d", cryptoEndpointID(t, st, "host-f.example.test", 25)),
-		"crypto-filtered":   "/crypto?category=pubkey&algorithm=rsa",
-		"crypto-endpoint":   fmt.Sprintf("/crypto/endpoints/%d", cryptoEndpointID(t, st, "host-c.example.test", 22)),
+		"crypto":            "/cryptography",
+		"crypto-plaintext":  fmt.Sprintf("/cryptography/endpoints/%d", cryptoEndpointID(t, st, "host-f.example.test", 25)),
+		"crypto-filtered":   "/cryptography?category=pubkey&algorithm=rsa",
+		"crypto-endpoint":   fmt.Sprintf("/cryptography/endpoints/%d", cryptoEndpointID(t, st, "host-c.example.test", 22)),
 		"firmware":          "/firmware",
 		"firmware-filtered": "/firmware?vendor=dell&sort=version&dir=desc",
 		"overdue":           "/overdue",
@@ -112,8 +112,8 @@ func writeSnapshots(t *testing.T, dir string, hosts int) []string {
 		"overdue-host":      "/overdue?host=" + url.QueryEscape(fl.SampleHostWithImages),
 	}
 	// the crypto library list and the drill-down of its first row
-	pages["crypto-libs"] = "/crypto/libraries"
-	if m := regexp.MustCompile(`href="(/crypto/library\?[^"]+)"`).FindStringSubmatch(do(e, "GET", "/crypto/libraries", hdr("a@x", "patchsight-admin"), nil).Body.String()); m != nil {
+	pages["crypto-libs"] = "/cryptography/libraries"
+	if m := regexp.MustCompile(`href="(/cryptography/library\?[^"]+)"`).FindStringSubmatch(do(e, "GET", "/cryptography/libraries", hdr("a@x", "patchsight-admin"), nil).Body.String()); m != nil {
 		pages["crypto-lib"] = html.UnescapeString(m[1])
 	}
 	var names []string

@@ -12,11 +12,11 @@ import (
 	"patchsight/internal/store"
 )
 
-// Crypto exposure pages: the overview /crypto (fleet counts, algorithms in use, endpoint list)
-// and the leaf page of one endpoint /crypto/endpoints/{id}. The data is the crypto inventory of
+// Cryptography inventory pages: the overview /cryptography (fleet counts, algorithms in use, endpoint list)
+// and the leaf page of one endpoint /cryptography/endpoints/{id}. The data is the cryptography inventory of
 // internal/store/crypto_read.go. An UNKNOWN verdict means "not covered": it is never shown as clean.
 
-// Prefixes of the query parameters of the two paged tables of /crypto.
+// Prefixes of the query parameters of the two paged tables of /cryptography.
 const (
 	cryptoEpPre  = "e_"
 	cryptoAlgPre = "a_"
@@ -132,7 +132,7 @@ type cryptoView struct {
 }
 
 var cryptoEpSpec = listSpec{
-	Path: "/crypto", DefSort: "verdict", DefPer: 25,
+	Path: "/cryptography", DefSort: "verdict", DefPer: 25,
 	Cols: []listCol{
 		{Key: "host", Label: "Host"},
 		{Key: "port", Label: "Port", Num: true},
@@ -145,7 +145,7 @@ var cryptoEpSpec = listSpec{
 }
 
 var cryptoAlgSpec = listSpec{
-	Path: "/crypto", DefSort: "severity", DefPer: 25,
+	Path: "/cryptography", DefSort: "severity", DefPer: 25,
 	Cols: []listCol{
 		{Key: "severity", Label: "Verdict"},
 		{Key: "category", Label: "Category"},
@@ -221,7 +221,7 @@ func (fv cryptoFilterView) values() url.Values {
 
 // cryptoListURL is the endpoint list filtered by the given values.
 func cryptoListURL(v url.Values) template.URL {
-	u := "/crypto"
+	u := "/cryptography"
 	if len(v) > 0 {
 		u += "?" + v.Encode()
 	}
@@ -291,8 +291,23 @@ func (s *Server) handleCrypto(w http.ResponseWriter, r *http.Request, sess Sessi
 		v.Algs = append(v.Algs, cryptoAlgRow{Category: a.Category, Algorithm: a.Algorithm, Param: a.Param, Verdict: cryptoVerdictText(a.Severity),
 			Class: cryptoVerdictChip(a.Severity), Hint: cryptoVerdictHint(a.Severity), Tags: a.Tags, Endpoints: a.Endpoints, Hosts: a.Hosts, URL: cryptoListURL(fl)})
 	}
+	var hostNames []string
 	for _, h := range hosts.Rows {
-		v.NotCovered = append(v.NotCovered, cryptoHostRow{Host: h.Owner, Kind: h.OwnerKind, HostURL: s.cryptoOwnerURL(h.OwnerKind, h.Owner), Reason: cryptoHostReason(h), LastProbe: h.LastProbe})
+		if h.OwnerKind == store.CryptoOwnerHost && h.Status != store.CryptoHostExcluded {
+			hostNames = append(hostNames, h.Owner)
+		}
+	}
+	offline, err := s.store.HostsOffline(ctx, sc, hostNames)
+	if err != nil {
+		fail("crypto offline hosts", err)
+		return
+	}
+	for _, h := range hosts.Rows {
+		reason := cryptoHostReason(h)
+		if offline[h.Owner] && h.OwnerKind == store.CryptoOwnerHost {
+			reason = "Offline: the host has not reported for over 24 hours, so it cannot be probed. " + reason
+		}
+		v.NotCovered = append(v.NotCovered, cryptoHostRow{Host: h.Owner, Kind: h.OwnerKind, HostURL: s.cryptoOwnerURL(h.OwnerKind, h.Owner), Reason: reason, LastProbe: h.LastProbe})
 	}
 	v.NotCoveredTotal, v.NotCoveredMore = hosts.Total, hosts.Total > len(hosts.Rows)
 
@@ -316,7 +331,7 @@ func (s *Server) handleCrypto(w http.ResponseWriter, r *http.Request, sess Sessi
 	v.EpList = prefixed(ep.view(epF, epPage.Total), cryptoEpPre, "endpoints")
 	v.AlgList = prefixed(ap.view(algF, algPage.Total), cryptoAlgPre, "algorithms")
 
-	d := s.base(sess, "Crypto exposure")
+	d := s.base(sess, "Cryptography inventory")
 	d.Crypto = v
 	s.render(w, http.StatusOK, "crypto", d)
 }
@@ -332,20 +347,22 @@ func cryptoSourceText(src string) string {
 	return src
 }
 
-// cryptoHostReason says why an owner has no usable crypto data: the fixed text for the probe state.
+// cryptoHostReason says why an owner has no usable cryptography data: the fixed text for the probe state.
 func cryptoHostReason(h store.CryptoHost) string {
 	switch h.Status {
 	case store.CryptoHostNoAgent:
 		if h.Note != "" {
-			return "No current crypto data from the host: " + h.Note
+			return "No current cryptography data from the host: " + h.Note
 		}
-		return "No current crypto data from the host."
+		return "No current cryptography data from the host."
 	case store.CryptoHostNoPort:
-		return "No reachable crypto port answered."
+		return "No reachable cryptography port answered."
 	case store.CryptoHostNoAddr:
 		return "No address to probe."
 	case store.CryptoHostPublic:
 		return "Public address, not opted in to probing."
+	case store.CryptoHostExcluded:
+		return "Excluded by config ([cryptography] exclude): not probed on purpose."
 	case store.CryptoStatusOK, "":
 		if h.Endpoints == 0 {
 			return "No endpoint recorded."
@@ -402,7 +419,7 @@ func cryptoObsRows(os []store.CryptoObservation) []cryptoObsRow {
 func (s *Server) handleCryptoEndpoint(w http.ResponseWriter, r *http.Request, sess Session) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		s.fail(w, sess, http.StatusNotFound, "Crypto endpoint not found.")
+		s.fail(w, sess, http.StatusNotFound, "Cryptography endpoint not found.")
 		return
 	}
 	ctx := r.Context()
@@ -418,7 +435,7 @@ func (s *Server) handleCryptoEndpoint(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 	if !ok {
-		s.fail(w, sess, http.StatusNotFound, "Crypto endpoint not found.")
+		s.fail(w, sess, http.StatusNotFound, "Cryptography endpoint not found.")
 		return
 	}
 	v := &cryptoEPView{ID: e.ID, Host: e.Owner, Kind: e.OwnerKind, HostURL: s.cryptoOwnerURL(e.OwnerKind, e.Owner), IP: e.IP, SNI: e.SNI, Port: strconv.Itoa(e.Port),
@@ -439,7 +456,7 @@ func (s *Server) handleCryptoEndpoint(w http.ResponseWriter, r *http.Request, se
 		}
 	}
 	v.Active, v.Gone = cryptoObsRows(act), cryptoObsRows(gone)
-	d := s.base(sess, "Crypto endpoint "+v.Host+":"+v.Port)
+	d := s.base(sess, "Cryptography endpoint "+v.Host+":"+v.Port)
 	d.CryptoEP = v
 	s.render(w, http.StatusOK, "crypto_endpoint", d)
 }
@@ -448,13 +465,16 @@ func (s *Server) handleCryptoEndpoint(w http.ResponseWriter, r *http.Request, se
 
 type hostCryptoView struct {
 	Verdict, Class, Hint string
-	Reason               string // why the host has no crypto data (UNKNOWN), "" = it has endpoints
+	Reason               string // why the host has no cryptography data (UNKNOWN), "" = it has endpoints
 	LastProbe            string
 	Eps                  []cryptoEPRow
 }
 
-// hostCrypto builds the Crypto card of a host page; nil = the crypto inventory has no data at all (the scanner is not in use).
+// hostCrypto builds the Crypto card of a host page; nil = the cryptography inventory has no data at all (the scanner is not in use).
 func (s *Server) hostCrypto(ctx context.Context, sc store.Scope, host string) *hostCryptoView {
+	if !s.crypto {
+		return nil
+	}
 	h, eps, ok, err := s.store.CryptoHostDetail(ctx, sc, store.CryptoOwnerHost, host)
 	if err != nil {
 		s.log.Error("host crypto", "err", err) // the page stays usable without the card
@@ -466,7 +486,7 @@ func (s *Server) hostCrypto(ctx context.Context, sc store.Scope, host string) *h
 		if err != nil || some.Total == 0 {
 			return nil
 		}
-		return &hostCryptoView{Verdict: "UNKNOWN", Class: cryptoVerdictChip("UNKNOWN"), Hint: cryptoVerdictHint("UNKNOWN"), Reason: "The crypto scanner has not probed this host yet."}
+		return &hostCryptoView{Verdict: "UNKNOWN", Class: cryptoVerdictChip("UNKNOWN"), Hint: cryptoVerdictHint("UNKNOWN"), Reason: "The cryptography scanner has not probed this host yet."}
 	}
 	v := &hostCryptoView{Verdict: cryptoVerdictText(h.Verdict), Class: cryptoVerdictChip(h.Verdict), Hint: cryptoVerdictHint(h.Verdict), LastProbe: h.LastProbe}
 	if h.Endpoints == 0 {
@@ -492,8 +512,11 @@ type cryptoStartView struct {
 	LastProbe         string
 }
 
-// startCrypto builds the tile of the start page; nil = no crypto data.
+// startCrypto builds the tile of the start page; nil = no cryptography data.
 func (s *Server) startCrypto(ctx context.Context, sc store.Scope) *cryptoStartView {
+	if !s.crypto {
+		return nil
+	}
 	f, err := s.store.CryptoFleetCounts(ctx, sc)
 	if err != nil {
 		s.log.Error("start page crypto", "err", err)
@@ -503,4 +526,14 @@ func (s *Server) startCrypto(ctx context.Context, sc store.Scope) *cryptoStartVi
 		return nil
 	}
 	return &cryptoStartView{High: f.Endpoints["HIGH"], QV: f.QVNoPQ, Unknown: f.UnknownTotal, LastProbe: f.LastProbe}
+}
+
+// redirectCryptography answers the old /crypto* paths with a permanent redirect to the same
+// path under /cryptography. The query string stays.
+func redirectCryptography(w http.ResponseWriter, r *http.Request, _ Session) {
+	u := "/cryptography" + strings.TrimPrefix(r.URL.Path, "/crypto")
+	if r.URL.RawQuery != "" {
+		u += "?" + r.URL.RawQuery
+	}
+	http.Redirect(w, r, u, http.StatusMovedPermanently) // #nosec G710 -- u always starts with the fixed path /cryptography, so it stays on this site
 }

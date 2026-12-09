@@ -216,8 +216,12 @@ ON CONFLICT(host) DO UPDATE SET status='gap', reason=excluded.reason, updated_at
 // FirmwareScanTimes returns, per host with usable data (ok or virtual), the time of the scan that is
 // stored. The collector skips a scan that is already stored.
 func (s *Store) FirmwareScanTimes(ctx context.Context) (map[string]string, error) {
-	rows, err := queryAll(ctx, s.q(), `SELECT host, generated FROM firmware_hosts WHERE status IN ('ok','virtual')`,
-		func(r *sql.Rows, v *[2]string) error { return r.Scan(&v[0], &v[1]) })
+	return s.hostTimes(ctx, `SELECT host, generated FROM firmware_hosts WHERE status IN ('ok','virtual')`)
+}
+
+// hostTimes runs a query that returns (host, time) and gives the rows as a map.
+func (s *Store) hostTimes(ctx context.Context, query string) (map[string]string, error) {
+	rows, err := queryAll(ctx, s.q(), query, func(r *sql.Rows, v *[2]string) error { return r.Scan(&v[0], &v[1]) })
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +238,13 @@ func FirmwareTimeString(t time.Time) string { return firmwareTime(t) }
 // PruneFirmwareHosts deletes the host rows and components of hosts that are not in keep any more
 // (not in the inventory). The history stays.
 func (s *Store) PruneFirmwareHosts(ctx context.Context, keep map[string]bool) error {
-	hosts, err := queryAll(ctx, s.q(), `SELECT host FROM firmware_hosts`, func(r *sql.Rows, v *string) error { return r.Scan(v) })
+	return s.pruneHosts(ctx, "firmware_hosts", keep, "firmware_items")
+}
+
+// pruneHosts deletes, for every host of hostTable that is not in keep, its rows in the tables and in hostTable.
+// The names are constants of the callers.
+func (s *Store) pruneHosts(ctx context.Context, hostTable string, keep map[string]bool, tables ...string) error {
+	hosts, err := queryAll(ctx, s.q(), `SELECT host FROM `+hostTable, func(r *sql.Rows, v *string) error { return r.Scan(v) }) // #nosec G202 -- constant table name
 	if err != nil {
 		return err
 	}
@@ -242,11 +252,10 @@ func (s *Store) PruneFirmwareHosts(ctx context.Context, keep map[string]bool) er
 		if keep[h] {
 			continue
 		}
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM firmware_items WHERE host=?1`, h); err != nil {
-			return err
-		}
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM firmware_hosts WHERE host=?1`, h); err != nil {
-			return err
+		for _, t := range append(tables, hostTable) {
+			if _, err := s.db.ExecContext(ctx, `DELETE FROM `+t+` WHERE host=?1`, h); err != nil { // #nosec G202 -- constant table names
+				return err
+			}
 		}
 	}
 	return nil

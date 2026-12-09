@@ -39,7 +39,7 @@ They are left out of the CVE counts and of "Hosts by worst open severity" on thi
 <td class="num">{{.Packages}}</td><td class="num">{{.Containers}}</td>
 <td class="flow">{{if .OS.Pretty}}{{.OS.Pretty}}{{else}}unknown{{end}}</td>
 <td class="num" data-sort="{{.CVESortKey}}">{{template "vulncount" .}}</td>
-<td class="flow" data-sort="{{.DataRank}}"><a href="/hosts/{{.Name}}/software#not-covered" title="{{.DataReason}}">{{if eq .DataState "fresh"}}fresh{{else}}<span class="warn">{{.DataState}}</span>{{end}}</a><small class="reason">{{.DataReason}}</small></td>
+<td class="flow" data-sort="{{.DataRank}}"><a href="/hosts/{{.Name}}/software#not-covered" title="{{.DataReason}}">{{if eq .DataState "fresh"}}fresh{{else}}<span class="warn">{{.DataState}}</span>{{end}}</a><small class="reason">{{.DataReason}}</small>{{if .AgentOutdated}}<small class="reason"><a class="warn" href="/hosts/{{.Name}}/software#agent-scripts" title="The host does not run the agent scripts of this server (old, changed or no bundle item)">agent scripts outdated</a></small>{{end}}</td>
 {{if $.UpdateOn}}{{$hn := .Name}}{{with index $.UpdateV .Name}}<td data-sort="{{.SortKey}}" title="{{.Reason}}">{{if eq .State "not-covered"}}<a href="/hosts/{{$hn}}#auto-update" class="warn"><strong>{{.Label}}</strong></a>{{else}}{{.Label}}{{end}}</td>{{end}}{{end}}
 <td class="flow" data-sort="{{.ReportedAt}}">{{if .ReportedAt}}{{ts .ReportedAt}}{{else}}<span class="mut">unknown</span>{{end}}{{if .RebootRequired}}{{if deref .RebootRequired}} <span class="warn">reboot required</span>{{end}}{{end}}</td>
 </tr>
@@ -50,8 +50,8 @@ They are left out of the CVE counts and of "Hosts by worst open severity" on thi
 <summary>Zabbix hosts without PatchSight items ({{len .Uninventoried}})</summary>
 <p>These Zabbix hosts have none of the PatchSight agent items. Either the PatchSight template is not linked (a coverage gap: the machine is not inventoried or scanned) or the host is not a machine (web checks, an SNMP device). They are not counted in the host list, the charts or the coverage numbers above.</p>
 <div class="card tw"><table>
-<tr><th>Zabbix host</th><th>IP</th><th>Zabbix id</th></tr>
-{{range .Uninventoried}}<tr><td>{{.Name}}{{if .ZabbixName}} <small>({{.ZabbixName}})</small>{{end}}</td><td>{{template "ipsnote" .}}</td><td>{{.ZabbixID}}</td></tr>
+<tr><th>Zabbix host</th><th>IP</th><th>Zabbix id</th>{{if $.AssetsOn}}<th>Assets file</th>{{end}}</tr>
+{{range .Uninventoried}}<tr><td>{{.Name}}{{if .ZabbixName}} <small>({{.ZabbixName}})</small>{{end}}</td><td>{{template "ipsnote" .}}</td><td>{{.ZabbixID}}</td>{{if $.AssetsOn}}<td>{{with index $.UninvAsset .ZabbixID}}<a href="/assets/{{.}}">asset <code>{{.}}</code></a> (checked against advisories){{else}}<span class="warn"><strong>not covered</strong></span>: not in the assets file. Add it there, or link the PatchSight template.{{end}}</td>{{end}}</tr>
 {{end}}</table></div>
 </details>{{end}}
 </div>

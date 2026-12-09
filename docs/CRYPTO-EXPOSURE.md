@@ -1,6 +1,6 @@
-# Crypto inventory
+# Cryptography inventory
 
-PatchSight can find out which crypto algorithms your servers offer. It flags the weak ones and the
+PatchSight can find out which cryptography algorithms your servers offer. It flags the weak ones and the
 ones that a quantum computer will break. This feature is off by default.
 
 ## Why
@@ -28,7 +28,7 @@ ports of its own host:
 - **Certificate files.** It reads the certificates that are named in the web server configs (nginx, Apache) and in
   `/etc/letsencrypt/live`.
 - **OpenSSL settings.** It reads `openssl.cnf` (`MinProtocol`, `CipherString` with `@SECLEVEL`, and more) and the name of
-  the crypto policy (`/etc/crypto-policies/config`) when there is one.
+  the cryptography policy (`/etc/crypto-policies/config`) when there is one.
 
 The test is small and has limits: 40 ports at most, 800 handshakes at most, 200 for one port, and a time limit for
 each call. A port that does not speak TLS is not an endpoint. It is only listed in the host note.
@@ -68,7 +68,7 @@ Targets:
 
 - every inventoried host, on each of its IP addresses;
 - every external asset that has an `address` (see `assets.example.toml`);
-- every entry of `[crypto] targets`, for example your Proxmox nodes.
+- every entry of `[cryptography] targets`, for example your Proxmox nodes.
 
 For a host with a DNS name, PatchSight asks a second time with that name as SNI, because a virtual host can answer
 with another certificate.
@@ -138,7 +138,7 @@ host (or asset, or target) gets the worst severity of its endpoints.
 
 UNKNOWN is the verdict for a host when:
 
-- the host sends no crypto item, or the item is unusable ("no agent data"; see below);
+- the host sends no cryptography item, or the item is unusable ("no agent data"; see below);
 - no port answered ("no reachable port", network probe only);
 - no address is known ("no address");
 - the address is public and you did not opt in ("public, not opted in");
@@ -185,10 +185,10 @@ Zabbix have no trigger on MEDIUM.
 
 ### Your own rules
 
-Add `[[crypto.rule]]` blocks to the config. Your rules are checked before the shipped rules. The first match wins.
+Add `[[cryptography.rule]]` blocks to the config. Your rules are checked before the shipped rules. The first match wins.
 
 ```toml
-[[crypto.rule]]
+[[cryptography.rule]]
 id        = "p256-high"
 category  = "pubkey"
 algorithm = "ecdsa"
@@ -217,7 +217,7 @@ When the rules change, PatchSight re-rates all stored observations at the next s
 
 ## Config
 
-All keys are in `config.example.toml`, section `[crypto]`.
+All keys are in `config.example.toml`, section `[cryptography]`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -262,11 +262,12 @@ Load: with `deep = true`, one TLS endpoint costs about 30 short handshakes. Lowe
 
 ## Where you see it
 
-- The web UI has a crypto view (hosts, endpoints, algorithms, history).
-- The status API has a `crypto` object, and Zabbix has items and one trigger: `HIGH > 0`
+- The web UI has a cryptography view (hosts, endpoints, algorithms, history).
+- The status API has a `crypto` object (the name of the JSON key does not change), and Zabbix has items and one trigger: `HIGH > 0`
   (see [ZABBIX-KEYS.md](ZABBIX-KEYS.md)).
-- `patchsight doctor` has a `crypto` check: off is OK, on but never run is a warning, and then it shows the age of
-  the last run and the counts.
+- `patchsight doctor` has a `cryptography` check: off is OK, on but never run is a warning, and then it shows the age of
+  the last run and the counts. A host that runs but has no usable result is a warning. A host that is offline
+  (no report for over 24 hours) or excluded by `exclude` is listed as such and gives no warning.
 
 ## Limits
 
@@ -294,11 +295,11 @@ PatchSight is honest about what it does not see:
 
 ## Web pages
 
-The crypto scanner records which algorithms the TLS and SSH endpoints of the hosts offer, and a policy rates each one. These pages show the result. All pages need the viewer role. A user of a tenant sees only the endpoints of the hosts of that tenant.
+The cryptography scanner records which algorithms the TLS and SSH endpoints of the hosts offer, and a policy rates each one. These pages show the result. They exist only when `[cryptography] enabled = true`. When it is off, the pages answer 404 and the Cryptography menu entry, the start page tile and the host page card are not shown. All pages need the viewer role. A user of a tenant sees only the endpoints of the hosts of that tenant.
 
 The verdict words are the ones in the section "Verdicts" above. The word is always on the chip; the colour and the border only add to it. An observation that no rule rates shows as UNRATED. A host that was probed but gave no readable endpoint, and a host that was not probed yet, are both UNKNOWN: not covered, never clean.
 
-### Overview: `/crypto`
+### Overview: `/cryptography`
 
 The page has four parts.
 
@@ -309,14 +310,14 @@ The page has four parts.
 
 Both tables sort on the server over all rows and have a selector for the number of rows on a page. The table parameters have the prefixes `e_` (endpoints) and `a_` (algorithms), so that each table keeps its own sort and page.
 
-The sub-navigation has two entries: Endpoints (`/crypto`) and Libraries (`/crypto/libraries`).
+The sub-navigation has two entries: Endpoints (`/cryptography`) and Libraries (`/cryptography/libraries`).
 
-### Endpoint page: `/crypto/endpoints/{id}`
+### Endpoint page: `/cryptography/endpoints/{id}`
 
 The page shows the facts of one endpoint (address, port, protocol, name, status, first and last scan) and all its observations with verdict, reason, rule and tags. A list of more than 12 observations is folded. Observations that the endpoint no longer offers are in a separate folded table. An endpoint that the last scan could not read says so: the observations are from earlier scans.
 
 ### Host page and start page
 
-The overview of a host has a **Crypto** card. It lists the endpoints of the host with the worst verdict and the key, and links to the endpoint pages. When the scanner has data for other hosts but not for this host, the card says that the host is not covered. When the scanner has no data at all, the card is not shown.
+The overview of a host has a **Cryptography** card. It lists the endpoints of the host with the worst verdict and the key, and links to the endpoint pages. When the scanner has data for other hosts but not for this host, the card says that the host is not covered. When the scanner has no data at all, the card is not shown.
 
-The start page has a **Crypto exposure** tile with the number of HIGH endpoints and the number of quantum-vulnerable endpoints without a post-quantum key exchange. It links to `/crypto`. It is not shown when the scanner has no data.
+The start page has a **Cryptography inventory** tile with the number of HIGH endpoints and the number of quantum-vulnerable endpoints without a post-quantum key exchange. It links to `/cryptography`. It is not shown when the scanner has no data.

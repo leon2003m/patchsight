@@ -23,7 +23,7 @@ import (
 )
 
 // CryptoHostExcluded is the host status of an owner whose every address is excluded by config.
-const CryptoHostExcluded = "excluded"
+const CryptoHostExcluded = store.CryptoHostExcluded
 
 // HostAddr is one inventoried host and its known addresses.
 type HostAddr struct {

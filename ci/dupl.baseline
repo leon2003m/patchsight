@@ -12,13 +12,13 @@
 8a531927c0e3 internal/store/assessment.go internal/store/combined_cont.go
 8f22d6248056 internal/store/exploit.go internal/store/exploit.go
 9bc9518c063d internal/store/advisories.go internal/store/assessment.go internal/store/history_read_cve.go internal/store/vulnlist_page.go
+a194345072f9 internal/fixplan/rpmver.go internal/pacver/pacver.go
 a3351ccc54c7 internal/store/rollup.go internal/store/rollup.go
-a7a1e8553228 internal/store/assessment.go internal/store/combined_cont.go internal/store/hostpages.go internal/store/images.go internal/store/proposals.go
-c5de9bab4402 internal/store/images.go internal/store/images.go
 d701eb432a7d internal/store/assessment.go internal/store/combined_cont.go internal/store/hostpages.go internal/store/images.go
 df3d7f7eef98 cmd/patchsight/main.go cmd/patchsight/main.go
 e020526ad906 internal/store/history_life.go internal/store/history_read_asof.go
 e4a8d9897989 internal/store/crypto_read.go internal/store/crypto_read.go
+ea87fcb0224c internal/store/images.go internal/store/images.go
 ede1185bd211 internal/web/hostpages.go internal/web/hostpages.go
 ee4531f04dad internal/web/history_host.go internal/web/history_host.go
 f23de4572576 internal/store/advisories.go internal/store/vulnlist_page.go

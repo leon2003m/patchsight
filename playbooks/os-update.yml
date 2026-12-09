@@ -1,12 +1,14 @@
 ---
-# patchsight: fixes=os_update; description=Install all pending OS updates on one host (Debian, RHEL family, SUSE, Alpine); optional security_only
+# patchsight: fixes=os_update; description=Install all pending OS updates on one host (Debian, RHEL family, SUSE, Alpine, Arch Linux); optional security_only
 # Install all pending operating system updates on exactly ONE host (fix kind: os_update).
 # Extra vars:
 #   target_hosts   - must be a single inventory hostname.
 #   security_only  - optional, default false. true installs security updates only. It is
 #                    supported on the RedHat family and on SUSE Leap and SLES. Everywhere else
 #                    the play fails: it never falls back to a full upgrade.
-# Supported: Debian family, RedHat family (8 and newer, Fedora, Amazon Linux 2023), SUSE family, Alpine.
+# Supported: Debian family, RedHat family (8 and newer, Fedora, Amazon Linux 2023), SUSE family, Alpine, Arch Linux.
+# Arch Linux is a rolling release: the play always upgrades the WHOLE system (pacman -Syu), because Arch does
+# not support partial upgrades.
 # PatchSight only passes selection values, never commands/paths/URLs; this playbook re-validates
 # everything before it touches a host.
 

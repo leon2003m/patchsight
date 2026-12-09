@@ -187,6 +187,17 @@ func (s *setup) hostGroupIDs(ctx context.Context) ([]string, error) {
 
 // template imports a template file unless a template of that name exists.
 // It returns the template id ("" if it is only planned).
+// ConvertTemplate turns a shipped template export (format 8.0) into the export format of the given
+// Zabbix server version ("7.0" or "8.0"). Only the format line differs: the items, triggers and
+// preprocessing steps of the shipped templates use fields that both formats know. The test
+// TestShippedTemplates70 checks this and keeps lab/zabbix/7.0 in step.
+func ConvertTemplate(text, version string) string {
+	if version == "8.0" {
+		return text
+	}
+	return strings.Replace(text, "version: '8.0'", "version: '"+version+"'", 1)
+}
+
 func (s *setup) template(ctx context.Context, name, path string) (string, error) {
 	get := func() (string, error) {
 		t, err := s.a.one(ctx, "template.get", obj{"output": []string{"templateid"}, "filter": obj{"host": []string{name}}})
@@ -205,9 +216,7 @@ func (s *setup) template(ctx context.Context, name, path string) (string, error)
 		return "", fmt.Errorf("read template file: %w", err)
 	}
 	text := string(src)
-	if s.version != "8.0" {
-		text = strings.Replace(text, "version: '8.0'", "version: '"+s.version+"'", 1)
-	}
+	text = ConvertTemplate(text, s.version)
 	upd := id != ""
 	rule := func(del bool) obj {
 		r := obj{"createMissing": true, "updateExisting": upd}

@@ -318,7 +318,7 @@ func (r *Refresher) perCVEOnce(ctx context.Context, src cveSource) {
 }
 
 func (r *Refresher) redhatOnce(ctx context.Context) {
-	r.perCVEOnce(ctx, cveSource{name: store.VendorRedHat, base: r.RedHatURL, osIDs: []string{"rhel", "rocky", "almalinux", "centos"},
+	r.perCVEOnce(ctx, cveSource{name: store.VendorRedHat, base: r.RedHatURL, osIDs: store.RedHatFamily,
 		rate: r.perMinute(), max: MaxRedHatBytes, parse: ParseRedHat})
 }
 
@@ -341,7 +341,7 @@ func (r *Refresher) queryCVE(ctx context.Context, src cveSource, cve string) (st
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		return false, r.Store.SaveVendorCVE(ctx, src.name, cve, nil) // nothing on this CVE
+		return false, r.Store.SaveVendorCVENotFound(ctx, src.name, cve) // nothing on this CVE
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 		return true, fmt.Errorf("download: HTTP %d", resp.StatusCode)
 	case resp.StatusCode != http.StatusOK:

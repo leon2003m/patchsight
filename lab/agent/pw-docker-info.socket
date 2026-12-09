@@ -1,0 +1,14 @@
+[Unit]
+Description=PatchSight: socket of the read-only Docker info service (only the zabbix user can connect)
+
+[Socket]
+# A unix socket only. No TCP port: nothing outside this host can connect.
+ListenStream=/run/patchsight/docker.sock
+SocketUser=zabbix
+SocketGroup=zabbix
+SocketMode=0600
+DirectoryMode=0755
+Accept=no
+
+[Install]
+WantedBy=sockets.target

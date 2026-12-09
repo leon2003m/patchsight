@@ -16,10 +16,12 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver
 
+	"patchsight/internal/agentbundle"
 	"patchsight/internal/cryptopolicy"
 	"patchsight/internal/inventory"
 )
@@ -120,12 +122,25 @@ func Open(path string) (*Store, error) { return openWith(path, false) }
 // groups (funnel_units_live.go), so every answer stays correct.
 func OpenLazy(path string) (*Store, error) { return openWith(path, true) }
 
+// TestProdSQLiteEnv set to any value makes a test binary open SQLite with the production
+// journal and sync settings, for tests that need the WAL files or real timings.
+const TestProdSQLiteEnv = "PW_TEST_PROD_SQLITE"
+
+// fastTestIO reports whether to open throw-away test databases without fsyncs and WAL
+// (saves ~100 GB/day of SSD wear in make check). Only a test binary can report true.
+func fastTestIO() bool { return testing.Testing() && os.Getenv(TestProdSQLiteEnv) == "" }
+
 func openWith(path string, lazy bool) (*Store, error) {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "foreign_keys(1)")
-	q.Add("_pragma", "journal_mode(WAL)")
-	// synchronous stays at the default FULL (durability over speed, owner decision).
+	if fastTestIO() {
+		q.Add("_pragma", "journal_mode(MEMORY)")
+		q.Add("_pragma", "synchronous(OFF)")
+	} else {
+		q.Add("_pragma", "journal_mode(WAL)")
+		// synchronous stays at the default FULL (durability over speed, owner decision).
+	}
 	q.Add("_pragma", "cache_size(-"+strconv.Itoa(writerCacheKiB(dbFileSize(path)))+")")
 	q.Add("_pragma", "mmap_size("+strconv.Itoa(mmapBytes(dbFileSize(path)))+")")
 	q.Add("_pragma", "wal_autocheckpoint("+walCheckpointPages()+")")
@@ -437,6 +452,9 @@ type HostSnapshot struct {
 	// inventory.MachineTypes = a virtual machine), "none" (reported: physical
 	// hardware) or "" = unknown. It only feeds the machine type filter and lists.
 	VirtMachine string
+	// AgentBundle is the fingerprint of the agent scripts the host reported, "" = none (old bundle or no
+	// fresh value). A host that delivers fresh data is "agent scripts outdated" unless it equals agentbundle.Expected.
+	AgentBundle string
 	Rejected    int
 	// Truncated lists the item keys whose value was probably cut off by the
 	// Zabbix text limit. Their part of the inventory is unknown, not empty.
@@ -472,6 +490,9 @@ const (
 	StateUnknown  = "unknown"
 	StateOK       = "ok"
 	StateNoDistro = "no-distro" // origin only: no Debian/Ubuntu archive configured
+	// StateOSUnsupported is a host summary state only: the OS of the host has no package list or advisory
+	// support in PatchSight. The host is not covered, which is never clean.
+	StateOSUnsupported = "os-unsupported"
 )
 
 // ReplaceSnapshot atomically replaces the stored inventory with the given
@@ -533,9 +554,9 @@ func (s *Store) ReplaceSnapshot(ctx context.Context, hosts []HostSnapshot) error
 			pkgsAt = h.PackagesAt.UTC().Format(time.RFC3339Nano)
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO hosts(name, zabbix_id, zabbix_name, reboot_required, rejected_lines, updated_at, os_id, os_version, os_pretty, packages_at, origin_state, files_state, procs_state, docker_state, truncated_items, stale_items, tenant_id, source_id, virt_container, virt_machine) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			`INSERT INTO hosts(name, zabbix_id, zabbix_name, reboot_required, rejected_lines, updated_at, os_id, os_version, os_pretty, packages_at, origin_state, files_state, procs_state, docker_state, truncated_items, stale_items, tenant_id, source_id, virt_container, virt_machine, agent_bundle) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			h.Name, h.ZabbixID, h.ZabbixName, reboot, h.Rejected, now, h.OS.ID, h.OS.Version, h.OS.Pretty, pkgsAt,
-			originState(h.Origin), pathState(h.Files), pathState(h.Procs), dockerState(h.ContainersKnown), strings.Join(h.Truncated, ","), strings.Join(h.Stale, ","), tenant, source, h.VirtContainer, h.VirtMachine); err != nil {
+			originState(h.Origin), pathState(h.Files), pathState(h.Procs), dockerState(h.ContainersKnown), strings.Join(h.Truncated, ","), strings.Join(h.Stale, ","), tenant, source, h.VirtContainer, h.VirtMachine, h.AgentBundle); err != nil {
 			return err
 		}
 		if h.Origin != nil {
@@ -587,12 +608,18 @@ func (s *Store) ReplaceSnapshot(ctx context.Context, hosts []HostSnapshot) error
 			}
 		}
 		for _, c := range h.Containers {
+			if err := s.saveLocalImagePkgs(ctx, tx, c); err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO containers(host,name,image_ref,image_digest,compose_project,state,scan_ref,skip_reason,compose_working_dir,compose_config_files,stale_since) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-				h.Name, c.Name, c.ImageRef, c.ImageDigest, c.ComposeProject, c.State, c.ScanRef, c.SkipReason, c.ComposeWorkingDir, c.ComposeConfigFiles, c.StaleSince); err != nil {
+				`INSERT INTO containers(host,name,image_ref,image_digest,compose_project,state,scan_ref,skip_reason,compose_working_dir,compose_config_files,stale_since,registry_digest,registry_ref) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				h.Name, c.Name, c.ImageRef, c.ImageDigest, c.ComposeProject, c.State, c.ScanRef, c.SkipReason, c.ComposeWorkingDir, c.ComposeConfigFiles, c.StaleSince, c.RegistryDigest, c.RegistryRef); err != nil {
 				return err
 			}
 		}
+	}
+	if err := s.refreshInferredFixes(ctx, tx, nil); err != nil { // apt candidates may have changed (inferfix.go)
+		return err
 	}
 	if err := refreshHostPkgStats(ctx, tx, ""); err != nil {
 		return err
@@ -654,10 +681,11 @@ type Coverage struct {
 	OriginState, FilesState, ProcsState, DockerState string
 	OutOfDistro, UnmanagedFiles, UnmanagedProcs      int
 	ContainersNotScanned                             int
-	// LangState is the state of the Python/npm/composer inventory;
-	// Apps counts detected PHP applications (composer root packages). They
-	// always count as not covered: no confirmed advisory source, so findings
-	// may be incomplete and none does not mean clean.
+	// LangState is the state of the language package inventory;
+	// Apps counts detected PHP applications (composer root packages) and the
+	// "not scanned" markers of lockfiles that could not be read (cargo, golang,
+	// maven). They always count as not covered: no confirmed advisory source or
+	// no readable list, so findings may be incomplete and none does not mean clean.
 	LangState string
 	Apps      int
 	// TruncatedItems are the item keys whose Zabbix value was probably cut
@@ -743,6 +771,24 @@ func reportedAt(packagesAt, clocks string) string {
 	return best.UTC().Format(time.RFC3339Nano)
 }
 
+// agentOutdated is the agent drift rule: the bundle is not current AND the host delivers data now.
+// A host delivers data when its newest Zabbix clock (the package list or any checked item, the same
+// clocks as ReportedAt) is within MaxItemAge (and not dated beyond FutureTolerance). A host that is
+// switched off or unreachable has no fresh item: it is shown as stale elsewhere, never as drift.
+// A host with a fresh package list and no (or an old, unsupported, invalid) bundle value is outdated:
+// an old agent without pw-bundle.sh.
+func agentOutdated(bundle, packagesAt, clocks string, now time.Time) bool {
+	if agentbundle.Current(bundle) {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339Nano, reportedAt(packagesAt, clocks))
+	if err != nil {
+		return false
+	}
+	d := now.Sub(t)
+	return d <= MaxItemAge && d >= -FutureTolerance
+}
+
 // itemClocksSQL selects the stored item clocks of host row h for ageStale.
 const itemClocksSQL = `(SELECT COALESCE(group_concat(item||'='||at),'') FROM host_item_clocks WHERE host=h.name)`
 
@@ -795,10 +841,12 @@ type HostSummary struct {
 	// VirtContainer and VirtMachine are the agent's container and machine type reports
 	// (see HostSnapshot); Type() classifies them for the machine type filter.
 	VirtContainer, VirtMachine string
-	Packages                   int
-	Upgradable                 int
-	Containers                 int
-	Rejected                   int
+	// AgentOutdated: the host does not run this server's agent bundle (another fingerprint, or none) and it delivers fresh data.
+	AgentOutdated bool
+	Packages      int
+	Upgradable    int
+	Containers    int
+	Rejected      int
 	// UpdatedAt is when PatchSight last synced the host row (history snapshot time),
 	// NOT when the host reported: ReportedAt is the newest Zabbix clock, "" = unknown.
 	UpdatedAt, ReportedAt string
@@ -861,10 +909,10 @@ func (s *Store) ListHostsScoped(ctx context.Context, sc Scope) ([]HostSummary, e
 // per-host counts of findings, the critical split and the inventory).
 func (s *Store) listHosts(ctx context.Context, sc Scope, rolls map[string]*hostRollup) ([]HostSummary, error) {
 	rows, err := s.q().QueryContext(ctx, `
-SELECT h.name, h.zabbix_name, h.reboot_required, h.rejected_lines, h.updated_at, h.virt_container, h.virt_machine, h.os_id, h.os_version, h.os_pretty,
+SELECT h.name, h.zabbix_name, h.reboot_required, h.rejected_lines, h.updated_at, h.virt_container, h.virt_machine, h.agent_bundle, h.os_id, h.os_version, h.os_pretty,
   h.origin_state, h.files_state, h.procs_state, h.docker_state, h.lang_state, h.truncated_items, h.stale_items, h.packages_at, `+itemClocksSQL+`, `+scanLimitsSQL+`,
   (SELECT COUNT(*) FROM containers c WHERE c.host=h.name AND `+containerNotScanned+`),
-  (SELECT COUNT(*) FROM lang_packages WHERE host=h.name AND `+appRow+`),
+  (SELECT COUNT(*) FROM lang_packages WHERE host=h.name AND `+notCoveredRow+`),
   EXISTS(SELECT 1 FROM scan_state WHERE host=h.name AND input_hash<>'')
 FROM hosts h WHERE `+sc.cond("h.name", "?1")+` ORDER BY h.name`, sc.with(sc.json())...) // #nosec G202 -- constant fragments, every value is bound
 	if err != nil {
@@ -875,8 +923,8 @@ FROM hosts h WHERE `+sc.cond("h.name", "?1")+` ORDER BY h.name`, sc.with(sc.json
 	for rows.Next() {
 		var h HostSummary
 		var reboot sql.NullBool
-		var trunc, stale, pkgsAt, clocks, limits string
-		if err := rows.Scan(&h.Name, &h.ZabbixName, &reboot, &h.Rejected, &h.UpdatedAt, &h.VirtContainer, &h.VirtMachine, &h.OS.ID, &h.OS.Version, &h.OS.Pretty,
+		var trunc, stale, pkgsAt, clocks, limits, bundle string
+		if err := rows.Scan(&h.Name, &h.ZabbixName, &reboot, &h.Rejected, &h.UpdatedAt, &h.VirtContainer, &h.VirtMachine, &bundle, &h.OS.ID, &h.OS.Version, &h.OS.Pretty,
 			&h.OriginState, &h.FilesState, &h.ProcsState, &h.DockerState, &h.LangState, &trunc, &stale, &pkgsAt, &clocks, &limits, &h.ContainersNotScanned, &h.Apps,
 			&h.Scanned); err != nil {
 			return nil, err
@@ -884,6 +932,7 @@ FROM hosts h WHERE `+sc.cond("h.name", "?1")+` ORDER BY h.name`, sc.with(sc.json
 		if reboot.Valid {
 			h.RebootRequired = &reboot.Bool
 		}
+		h.AgentOutdated = agentOutdated(bundle, pkgsAt, clocks, s.now())
 		h.TruncatedItems = splitItems(trunc)
 		h.StaleItems = ageStale(splitItems(stale), pkgsAt, h.UpdatedAt, clocks, s.now())
 		h.ReportedAt = reportedAt(pkgsAt, clocks)
@@ -1039,9 +1088,7 @@ func (s *Store) GetHostScoped(ctx context.Context, sc Scope, name string) (d Hos
 	if d.ContainerViews, err = s.containerViews(ctx, name); err != nil {
 		return d, false, err
 	}
-	if d.OutOfDistroList, err = queryAll(ctx, s.q(),
-		`SELECT name,version,origin FROM out_of_distro WHERE host=? ORDER BY origin,name`,
-		func(r *sql.Rows, p *inventory.OutOfDistro) error { return r.Scan(&p.Name, &p.Version, &p.Origin) }, name); err != nil {
+	if d.OutOfDistroList, err = s.outOfDistroOf(ctx, name); err != nil {
 		return d, false, err
 	}
 	for kind, dst := range map[string]*[]string{"file": &d.UnmanagedFileList, "process": &d.UnmanagedProcList} {

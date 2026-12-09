@@ -46,7 +46,7 @@ Reviews are due every {{.Asset.ReviewDays}} days.{{if .ReviewDue}} <strong class
 </form></td>{{end}}
 </tr>
 {{end}}</table></div>
-{{else}}<p>No CVE is listed for this asset in the feed data as of {{if .AsOf}}{{.AsOf}}{{else}}now (nothing was fetched yet){{end}}. That is not a statement that it is free of vulnerabilities.</p>{{end}}
+{{else}}<p>No CVE is listed for this asset in the feed data as of {{if .AsOf}}{{.AsOf}}{{else}}now (nothing was fetched yet){{end}}. That is not a statement that it is free of vulnerabilities. A wrong vendor or product in the CPE also gives no match: check the CPE.</p>{{end}}
 {{end}}
 
 <h2>Review history ({{len .AssetHistory}})</h2>

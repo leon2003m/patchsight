@@ -3,7 +3,11 @@ Description=PatchSight: inventory Python and npm packages (metadata only)
 
 [Service]
 Type=oneshot
+# Optional: PW_PLUGINS=1 turns on the plugin inventory of web applications (docs/ZABBIX-KEYS.md).
+EnvironmentFile=-/etc/patchsight/lang-scan.env
 ExecStart=/usr/local/lib/patchsight/pw-lang-scan.sh /var/lib/patchsight/lang.txt
+# Optional switches, for example PW_LANG_BINARIES=1 (read Go and Rust programs, see ZABBIX-KEYS)
+EnvironmentFile=-/etc/patchsight/lang-scan.env
 StateDirectory=patchsight
 StateDirectoryMode=0755
 RuntimeMaxSec=1800

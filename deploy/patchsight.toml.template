@@ -46,6 +46,35 @@ cache_dir = "/data/trivy-cache"
 scan_interval = "6h"
 timeout = "2m"
 
+#PROFILE-RECOMMENDED-BEGIN (deploy/init.sh keeps these sections for the profile recommended and removes them for minimal)
+# Patch history: the per-host package change log and the finding lifecycle (docs/HISTORY-DESIGN.md).
+# On in the shipped deploy. Without this section the code default is off.
+[history]
+enabled = true
+
+# Exploit feeds: CISA KEV and FIRST EPSS rank the findings (docs/RUNBOOK.md, "Optional data feeds").
+# On in the shipped deploy. Without this section the code default is off. Remove both urls to turn them off.
+[exploit]
+kev_url = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+epss_url = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
+refresh = "24h"
+
+# Vendor verdicts: the distribution trackers say "not affected" or "fixed" per CVE (docs/RUNBOOK.md,
+# "Optional data feeds"). On in the shipped deploy. Without this section the code default is off.
+# Remove a url to turn that vendor off.
+[vendor]
+debian_url = "https://security-tracker.debian.org/tracker/data/json"
+ubuntu_url = "https://ubuntu.com/security/cves/"
+redhat_url = "https://access.redhat.com/hydra/rest/securitydata/cve/"
+
+# Arch Linux hosts: Trivy has no data for them, so PatchSight downloads the Arch Linux Security Tracker
+# (docs/ARCHITECTURE.md). Needs outbound https to security.archlinux.org. Without it an Arch Linux host is
+# "not covered". With no Arch Linux host in Zabbix nothing is downloaded that matters and nothing is scanned.
+[arch]
+url = "https://security.archlinux.org/issues/all.json"
+refresh = "24h"
+#PROFILE-RECOMMENDED-END
+
 # V1: analysis only. No approve route or UI, nothing is started, no Semaphore secret is read.
 # The url is only shown as a link on proposal pages (optional; delete the url line to hide the link).
 [semaphore]

@@ -14,7 +14,7 @@ import (
 // that reaches the copyable command must match them.
 var (
 	rePkg = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+._:-]*$`)
-	reVer = regexp.MustCompile(`^[A-Za-z0-9.+:~_-]+$`)
+	reVer = regexp.MustCompile(`^[A-Za-z0-9.+:~_^-]+$`)
 )
 
 // Upgrade is one binary package to upgrade.
@@ -92,33 +92,40 @@ func (p Plan) Packages() []string {
 func BuildWith(targets []store.ProposalTarget, pkgs []inventory.Package, o Opts) Plan {
 	type acc struct {
 		Upgrade
-		vulns   idSet
-		flagged bool // some target of the package was flagged by ChooseTarget
+		vulns    idSet
+		flagged  bool // some target of the package was flagged by ChooseTarget
+		inferred int  // worst store.FixInferred* level of the targets (0 = every fix is the scanner's)
 	}
 	byPkg := map[string]*acc{}
 	var order []string
+	arch := false // the targets are from the Arch Linux Security Tracker: pacman rules and command
+	archTarget := map[string]store.ProposalTarget{}
 	for _, t := range targets {
 		if t.Pkg == "" || t.FixedVersion == "" {
 			continue
 		}
-		target, note := ChooseTarget(t.Installed, t.FixedVersion)
+		target, note := ChooseTargetForTarget(o.Apt, t)
 		if target == "" {
 			continue
 		}
+		arch = arch || IsArch(t)
 		a := byPkg[t.Pkg]
 		if a == nil {
 			a = &acc{Upgrade: Upgrade{Pkg: t.Pkg, Installed: t.Installed}}
 			byPkg[t.Pkg] = a
 			order = append(order, t.Pkg)
 		}
-		if CompareDeb(target, a.Target) > 0 || a.Target == "" {
+		cmp := compareFor(o.Apt, t)
+		if cmp(target, a.Target) > 0 || a.Target == "" {
 			a.Target = target
 			a.Note = note
-		} else if note != "" && CompareDeb(target, a.Target) == 0 {
+		} else if note != "" && cmp(target, a.Target) == 0 {
 			a.Note = note
 		}
+		archTarget[t.Pkg] = t
 		a.vulns.add(t.VulnID)
 		a.flagged = a.flagged || note != ""
+		a.inferred = max(a.inferred, t.FixInferred)
 		if sevRank(t.Severity) > sevRank(a.Severity) || a.Severity == "" {
 			a.Severity = strings.ToUpper(t.Severity)
 		}
@@ -135,12 +142,20 @@ func BuildWith(targets []store.ProposalTarget, pkgs []inventory.Package, o Opts)
 	for _, name := range order {
 		a := byPkg[name]
 		a.CVEs = a.vulns.len()
-		as := Assess(a.Pkg, a.Installed, a.Target, o.Apt)
+		as := AssessFor(archTarget[name], a.Pkg, a.Installed, a.Target, o.Apt)
 		a.Action, a.Clear = as.Action, as.Clear
 		if a.flagged {
 			// ChooseTarget flagged a target (no newer fixed version listed, branch unclear):
 			// never Clear, whatever apt offers. The ranking (proprank.KeysOf) does the same.
 			a.Clear = false
+		}
+		if a.inferred > 0 {
+			// the scanner has no fixed version: the target is what apt offers (store.applyInferredFixes)
+			txt := "inferred fix, " + store.FixInferredText(a.inferred) + ": the target is the version apt offers, not a version from the scanner"
+			if a.Note != "" {
+				a.Note += "; "
+			}
+			a.Note += txt
 		}
 		if as.Note != "" {
 			if a.Note != "" {
@@ -199,9 +214,15 @@ func BuildWith(targets []store.ProposalTarget, pkgs []inventory.Package, o Opts)
 		}
 	}
 	if len(safe) > 0 {
-		plan.Command = "apt-get update && apt-get install --only-upgrade " + strings.Join(safe, " ")
+		plan.Command = installCommand(o.Apt, safe)
+		if arch {
+			plan.Command = archCommand
+		}
 	}
 	plan.Hints = Hints(hintPkgs)
+	if arch && len(safe) > 0 {
+		plan.Hints = append([]Hint{{Text: archRollingText, Pkgs: safe, Disruption: DisruptNone, Command: archCommand}}, plan.Hints...)
+	}
 	if len(remove) > 0 {
 		plan.Hints = append(plan.Hints, Hint{Text: removeText, Pkgs: remove, Disruption: DisruptNone,
 			Command: "apt-get remove --simulate " + strings.Join(remove, " ")})
@@ -233,14 +254,17 @@ func sevRank(s string) int {
 	return 0
 }
 
-// ChooseTarget picks, from Trivy's FixedVersion (one version per branch,
+// chooseTarget picks, from Trivy's FixedVersion (one version per branch,
 // separated by ", "), the version to upgrade an installed package to.
 // Candidates not newer than installed are ignored. Preference: the lowest
 // candidate on the installed version's branch (same epoch and upstream
 // version); else the only newer candidate; else, if unsure, the lowest newer
 // one, with a note. If no candidate is newer, the lowest candidate is returned
 // with a note (the finding is stale or the data odd; the admin should look).
-func ChooseTarget(installed, fixed string) (version, note string) {
+//
+// cmp is the version comparison of the package manager of the host (CompareDeb, CompareRpm, or
+// pacver.Compare for Arch Linux targets, see compareFor).
+func chooseTarget(cmp func(a, b string) int, installed, fixed string) (version, note string) {
 	var cands []string
 	for _, c := range strings.Split(fixed, ",") {
 		if c = strings.TrimSpace(c); c != "" {
@@ -250,10 +274,10 @@ func ChooseTarget(installed, fixed string) (version, note string) {
 	if len(cands) == 0 {
 		return "", ""
 	}
-	sort.SliceStable(cands, func(i, j int) bool { return CompareDeb(cands[i], cands[j]) < 0 })
+	sort.SliceStable(cands, func(i, j int) bool { return cmp(cands[i], cands[j]) < 0 })
 	var newer []string
 	for _, c := range cands {
-		if CompareDeb(c, installed) > 0 {
+		if cmp(c, installed) > 0 {
 			newer = append(newer, c)
 		}
 	}
@@ -289,8 +313,11 @@ var hintRules = []struct {
 	first      bool
 }{
 	{reKernelABI, kernelABIText, DisruptReboot, true},
-	{regexp.MustCompile(`^(linux-image-|proxmox-kernel-|pve-kernel-)`), "Reboot required (new kernel).", DisruptReboot, false},
-	{regexp.MustCompile(`^(libc6$|openssl$|libssl|systemd|libsystemd|dbus)`), "Restart the services that use it, or reboot (running processes keep the old library).", DisruptRestart, false},
+	// Arch Linux kernel packages (a package named exactly "linux" does not exist on Debian or Ubuntu).
+	{regexp.MustCompile(`^linux(-lts|-zen|-hardened|-rt|-rt-lts)?$`), "Reboot required (new kernel).", DisruptReboot, false},
+	// the kernel of an RPM host: kernel, kernel-core, kernel-modules..., kernel-default (SUSE), kernel-rt, kernel-uek
+	{regexp.MustCompile(`^(linux-image-|proxmox-kernel-|pve-kernel-|kernel(-core|-default|-rt|-uek|-modules|-modules-core|-modules-extra)?$)`), "Reboot required (new kernel).", DisruptReboot, false},
+	{regexp.MustCompile(`^(libc6$|openssl$|libssl|systemd|libsystemd|dbus|glibc$|glibc-common$|openssl-libs$|libopenssl)`), "Restart the services that use it, or reboot (running processes keep the old library).", DisruptRestart, false},
 }
 
 // Hints returns the follow-ups for the upgraded package names, one per rule

@@ -342,3 +342,50 @@ func TestImageOtherFamilyWithoutOSFindingIsLimited(t *testing.T) {
 		t.Error("host does not count the limited image")
 	}
 }
+
+// A recorded-style image report with OS and language results: the language findings carry their
+// ecosystem and location, never the deb ecosystem, and a jar result .
+func TestImageLangResults(t *testing.T) {
+	r := parseFixture(t, "trivy-image-lang.json", true)
+	if r.OSFamily != "debian" || r.Sections != 5 || r.Rejected != 0 {
+		t.Fatalf("report: family=%q sections=%d rejected=%d", r.OSFamily, r.Sections, r.Rejected)
+	}
+	want := map[string]struct{ eco, fixed, path string }{
+		"CVE-2024-0001":  {store.EcoDeb, "3.0.13-1", ""},
+		"CVE-2023-3001":  {store.EcoPyPI, "2.31.0", "Python"},
+		"CVE-2022-3002":  {store.EcoNPM, "1.2.6", "Node.js"},
+		"CVE-2021-44228": {"maven", "2.15.0, 2.12.2", "app/lib/log4j-core-2.14.1.jar"},
+		"CVE-2023-3003":  {"golang", "", "app/server"},
+	}
+	if len(r.Findings) != len(want) {
+		t.Fatalf("findings: %d, want %d", len(r.Findings), len(want))
+	}
+	for _, f := range r.Findings {
+		w, ok := want[f.VulnID]
+		if !ok || f.Ecosystem != w.eco || f.FixedVersion != w.fixed || f.Path != w.path {
+			t.Errorf("%s: eco=%q fixed=%q path=%q, want %+v", f.VulnID, f.Ecosystem, f.FixedVersion, f.Path, w)
+		}
+	}
+}
+
+// Language results make an image without an OS covered (no no-os-no-packages). Findings in jar
+// archives need the Java DB: when it is missing Trivy fails the whole scan, so the image is
+// "not scanned" (never clean). TestImageScanJavaDBMissing covers that.
+func TestImageLimitsLangOnly(t *testing.T) {
+	s := &ImageScanner{Engine: &fakeImages{}}
+	r := parseFixture(t, "trivy-image-lang.json", true)
+	r.OSFamily = ""
+	lim, err := s.imageLimits(context.Background(), r)
+	if err != nil || len(lim) != 0 {
+		t.Errorf("language-only image: limits=%v err=%v", lim, err)
+	}
+}
+
+func TestImageScanJavaDBMissing(t *testing.T) {
+	tr := &Trivy{CacheDir: "/c", Timeout: 10 * time.Second}
+	tr.Binary = fakeTrivy(t, `echo "FATAL Unable to initialize the Java DB: '--skip-java-db-update' is specified but no Java DB is found" >&2; exit 1`)
+	rep, err := tr.ScanImage(context.Background(), "reg.example/app@sha256:"+strings.Repeat("a", 64), ImageAuth{})
+	if err == nil || !strings.Contains(err.Error(), "Java DB") || len(rep.Findings) != 0 {
+		t.Errorf("a missing Java DB must fail the scan, not give an empty report: %v %+v", err, rep)
+	}
+}

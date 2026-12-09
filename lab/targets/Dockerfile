@@ -91,6 +91,7 @@ RUN chmod 0755 /usr/local/sbin/pw-lab-* /usr/local/sbin/pw-stacks-up \
  && if [ "${WITH_DOCKER}" = 1 ]; then \
       mkdir -p /etc/docker /etc/patchsight \
       && echo '{"insecure-registries":["registry:5000"],"dns":["10.77.42.1"]}' > /etc/docker/daemon.json \
+      # INSECURE LEGACY proxy path, kept so the lab tests cover it; the secure path is pw-docker-info
       && echo 'tcp://127.0.0.1:2375' > /etc/patchsight/docker-host \
       && systemctl enable docker pw-stacks-up.service; \
     else rm -rf /opt/docker; fi

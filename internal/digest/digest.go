@@ -1,10 +1,12 @@
-// Package digest builds and sends the weekly digest mail: a short plain text summary of the
-// week with links into the web UI. It is off by default ([notify.digest]) and sends through the
-// one email notifier of [notify.email], so it keeps its verified TLS.
+// Package digest builds and sends the weekly digest: a plain text summary of the
+// week with links into the web UI. It is off by default ([notify.digest]). The mail goes through
+// the one email notifier of [notify.email], so it keeps its verified TLS. A short version can
+// go to the Matrix room of [notify.matrix].
 //
-// The job sends at most one digest per UTC week. The last sent week is saved in the database,
-// so a restart does not send a week twice. After a long downtime it sends one digest, never one
-// per missed week.
+// The job sends at most one digest per UTC week to each channel. The last sent week of each
+// channel is saved in the database, so a restart does not send a week twice. After a long
+// downtime it sends one digest, never one per missed week. A failing channel does not block
+// the other channel, and a channel that was sent is not sent again.
 package digest
 
 import (
@@ -44,6 +46,25 @@ type Sender interface {
 }
 
 var _ Sender = (*notify.Email)(nil)
+
+// ChatSender delivers the short digest to the chat target. notify.Fanout implements it (it
+// checks the link and cleans the text).
+type ChatSender interface {
+	Send(ctx context.Context, m notify.Message) error
+}
+
+var _ ChatSender = notify.Fanout{}
+
+// ChannelState is the saved week of the chat channel. *store.Store implements it. The Source
+// must implement it when the job has a Chat sender.
+type ChannelState interface {
+	DigestChannelWeek(ctx context.Context, channel string) (int64, error)
+	// SetDigestChannelWeek saves the week. actNow >= 0 saves the act-now total too.
+	SetDigestChannelWeek(ctx context.Context, channel string, week int64, actNow int) error
+}
+
+// chatChannel is the key of the Matrix channel in the saved state.
+const chatChannel = "matrix"
 
 // staleScan is how old the last good scan of a host may be before the digest lists the host.
 const staleScan = 3 * 24 * time.Hour
@@ -250,6 +271,38 @@ func (d Data) Render(base string) (subject, body string) {
 	return d.Subject(), b.String()
 }
 
+// RenderChat returns the title, the text and the link of the short digest for chat. The
+// text has only counts and a few top CVEs; the mail has the full lists.
+func (d Data) RenderChat(base string) (title, text, link string) {
+	var b strings.Builder
+	p := func(f string, a ...any) { fmt.Fprintf(&b, f+"\n", a...) }
+	title = "PatchSight weekly digest " + d.From.UTC().Format("2006-01-02") + " to " + d.To.AddDate(0, 0, -1).UTC().Format("2006-01-02")
+	p("Act now: %d CVEs%s, on %d hosts.", d.ActNow, d.change(), d.TopHosts)
+	for i, g := range d.Top {
+		if i == chatTop {
+			break
+		}
+		tag := strings.ToLower(g.WorstSeverity)
+		if g.KEV {
+			tag += " KEV"
+		}
+		p("- %s (%s, %d hosts)", g.VulnID, tag, g.Hosts)
+	}
+	p("New critical or KEV CVEs: %d.", d.NewCritical)
+	if d.FixedKnown {
+		p("Fixed: %d findings.", d.Fixed)
+	}
+	p("Hosts not scanned: %d.", d.Unscanned)
+	if d.SLAOn {
+		p("Overdue: %d host findings, %d image findings.", d.Overdue.Total, d.ImageOverdue.Total)
+	}
+	p("Proposals: %d wait for approval, %d open.", d.AwaitingApproval, d.OpenProposals)
+	return title, strings.TrimRight(b.String(), "\n"), notify.JoinLink(base, "/vulns")
+}
+
+// chatTop is how many CVEs the chat digest lists.
+const chatTop = 5
+
 // slaTierNames name the SLA tiers in the mail.
 var slaTierNames = [store.SLATiers]string{"act-now", "high", "rest"}
 
@@ -309,10 +362,11 @@ func (d Data) change() string {
 	return " (no change since the last digest)"
 }
 
-// Job sends the digest once per UTC week.
+// Job sends the digest once per UTC week to each channel.
 type Job struct {
 	Src       Source
-	Send      Sender
+	Send      Sender     // the mail channel; nil = no mail
+	Chat      ChatSender // the Matrix channel; nil = no chat digest. Src must implement ChannelState then.
 	PublicURL string
 	Weekday   time.Weekday
 	Hour      int // UTC
@@ -323,8 +377,10 @@ type Job struct {
 	Log *slog.Logger
 	Now func() time.Time // injectable clock
 
-	tries     int // failed sends in week
-	triesWeek int64
+	mailTries, chatTries int // failed sends in week
+	triesWeek            int64
+	prev                 int // the total of the last digest, kept for the week so that a retry shows the same change
+	prevWeek             int64
 }
 
 // maxTries is how often a failing send is repeated in one week.
@@ -341,60 +397,108 @@ func (j *Job) due(now time.Time) bool {
 	return dayInWeek*24+now.Hour() >= target
 }
 
-// Tick sends the digest when it is due and the week has none yet. It reports whether it sent.
+// Tick sends the digest to every channel that is due and has none yet in this week. It
+// reports whether it sent to at least one channel.
 func (j *Job) Tick(ctx context.Context) bool {
 	now := j.Now().UTC()
 	wk := Week(now)
 	if !j.due(now) {
 		return false
 	}
-	last, prev, err := j.Src.DigestState(ctx)
+	mailLast, prev, err := j.Src.DigestState(ctx)
 	if err != nil {
 		j.Log.Error("digest: cannot read the state", "err", err)
 		return false
 	}
-	if last >= wk {
-		return false
+	var chatLast int64
+	if j.Chat != nil {
+		cs, ok := j.Src.(ChannelState)
+		if !ok {
+			j.Log.Error("digest: the source cannot keep the chat state")
+			return false
+		}
+		if chatLast, err = cs.DigestChannelWeek(ctx, chatChannel); err != nil {
+			j.Log.Error("digest: cannot read the state", "err", err)
+			return false
+		}
 	}
 	if j.triesWeek != wk {
-		j.tries, j.triesWeek = 0, wk
+		j.mailTries, j.chatTries, j.triesWeek = 0, 0, wk
 	}
-	if j.tries >= maxTries {
+	if j.prevWeek != wk {
+		j.prev, j.prevWeek = prev, wk
+	}
+	prev = j.prev
+	mailDue := j.Send != nil && mailLast < wk && j.mailTries < maxTries
+	chatDue := j.Chat != nil && chatLast < wk && j.chatTries < maxTries
+	if !mailDue && !chatDue {
 		return false
+	}
+	failAll := func() {
+		if mailDue {
+			j.mailTries++
+		}
+		if chatDue {
+			j.chatTries++
+		}
 	}
 	d, err := Build(ctx, j.Src, now, prev, j.Top)
 	if err != nil {
-		j.tries++
+		failAll()
 		j.Log.Error("digest: cannot build", "err", err)
 		return false
 	}
 	if j.SLA != nil {
 		osrc, ok := j.Src.(OverdueSource)
 		if !ok {
-			j.tries = maxTries
+			j.mailTries, j.chatTries = maxTries, maxTries
 			j.Log.Error("digest: the source cannot read overdue findings")
 			return false
 		}
 		if err := d.AddOverdue(ctx, osrc, *j.SLA, j.Top); err != nil {
-			j.tries++
+			failAll()
 			j.Log.Error("digest: cannot build", "err", err)
 			return false
 		}
 	}
-	subject, body := d.Render(j.PublicURL)
-	if err := j.Send.SendText(ctx, subject, body); err != nil {
-		j.tries++
-		j.Log.Error("digest: send failed", "err", err, "attempt", j.tries)
-		return false
+	sent := false
+	if mailDue {
+		subject, body := d.Render(j.PublicURL)
+		if err := j.Send.SendText(ctx, subject, body); err != nil {
+			j.mailTries++
+			j.Log.Error("digest: send failed", "channel", "email", "err", err, "attempt", j.mailTries)
+		} else {
+			sent = true
+			if err := j.Src.SetDigestState(ctx, wk, d.ActNow); err != nil {
+				// The mail is out. Do not send it again in this process.
+				j.mailTries = maxTries
+				j.Log.Error("digest: sent, but the state could not be saved", "channel", "email", "err", err)
+			} else {
+				j.Log.Info("weekly digest sent", "channel", "email", "week", wk, "act_now", d.ActNow)
+			}
+		}
 	}
-	if err := j.Src.SetDigestState(ctx, wk, d.ActNow); err != nil {
-		// The mail is out. Do not send it again in this process.
-		j.tries = maxTries
-		j.Log.Error("digest: sent, but the state could not be saved", "err", err)
-		return true
+	if chatDue {
+		title, text, link := d.RenderChat(j.PublicURL)
+		if err := j.Chat.Send(ctx, notify.Message{Title: title, Text: text, Link: link, Severity: notify.SevInfo}); err != nil {
+			j.chatTries++
+			j.Log.Error("digest: send failed", "channel", "matrix", "err", err, "attempt", j.chatTries)
+		} else {
+			sent = true
+			// The mail channel saves the act-now total. Without it the chat channel does.
+			act := -1
+			if j.Send == nil {
+				act = d.ActNow
+			}
+			if err := j.Src.(ChannelState).SetDigestChannelWeek(ctx, chatChannel, wk, act); err != nil {
+				j.chatTries = maxTries
+				j.Log.Error("digest: sent, but the state could not be saved", "channel", "matrix", "err", err)
+			} else {
+				j.Log.Info("weekly digest sent", "channel", "matrix", "week", wk, "act_now", d.ActNow)
+			}
+		}
 	}
-	j.Log.Info("weekly digest sent", "week", wk, "act_now", d.ActNow)
-	return true
+	return sent
 }
 
 // Run ticks every interval until ctx ends. The first tick is after one minute.

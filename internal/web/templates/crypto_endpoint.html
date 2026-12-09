@@ -10,7 +10,7 @@
 {{define "content"}}
 {{with .CryptoEP}}
 {{template "cryptonav" "endpoints"}}
-<p><a href="/crypto#endpoints">&lsaquo; All crypto endpoints</a></p>
+<p><a href="/cryptography#endpoints">&lsaquo; All cryptography endpoints</a></p>
 <section class="card" aria-label="Endpoint">
 <div class="ch"><h2>{{.Host}}:{{.Port}} {{.Protocol}}</h2><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span>{{if and .QV (not .PQ)}}<span class="chip chip-info">quantum-vulnerable</span>{{end}}{{if .PQ}}<span class="chip chip-info">post-quantum hybrid</span>{{end}}<span class="sp"></span>{{if .HostURL}}<a href="{{.HostURL}}">Open the {{.Kind}}</a>{{end}}</div>
 <ul class="keyfacts cryptofacts" aria-label="Key facts">

@@ -1,5 +1,9 @@
-# Read-only Docker API for the Zabbix agent (SECURITY.md):
-# only container + image GETs are allowed; POST/exec/etc. are denied.
+# INSECURE LEGACY: a generic Docker socket proxy for the lab target. It allows GET /containers/<id>/json
+# (container environment variables = secrets), the container archive and image inspect to everything that
+# reaches 127.0.0.1:2375. The secure way is the PatchSight Docker info service (cmd/pw-docker-info,
+# lab/agent/pw-docker-info.socket and .service): the agent scripts use /run/patchsight/docker.sock first
+# and print a warning when they fall back to /etc/patchsight/docker-host. The lab keeps this proxy
+# only so the lab tests also cover the legacy path. Remove it once the lab image installs the service.
 services:
   socket-proxy:
     image: tecnativa/docker-socket-proxy:v0.5.0

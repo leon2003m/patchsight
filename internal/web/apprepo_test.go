@@ -97,7 +97,7 @@ func TestRepoSuggestionIsShownWithEvidenceAndButtonsOnlyForGlobalAdmin(t *testin
 	b := do(e.env, "GET", "/hosts/alpha-web/software?origin=php", rGAdmin, nil).Body.String()
 	for _, want := range []string{"Suggested repository (not confirmed, does not count yet)", `href="https://github.com/glpi-project/glpi"`,
 		"GitHub search by the package name", "Claims the name, not verified", "says <code>glpi/glpi</code>", "A tag for version 1 exists",
-		"Confirm repo", ">Reject<", "A suggested repository counts only after an admin confirmed it", "Update notices are not security findings", "not covered</span>"} {
+		"Confirm repo", ">Reject<", "A suggested repository counts only after an admin confirmed it", "Update notices are not security findings", "Not scanned</span>"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("global admin page lacks %q", want)
 		}

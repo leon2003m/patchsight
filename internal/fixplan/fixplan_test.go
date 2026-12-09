@@ -62,7 +62,7 @@ func TestChooseTarget(t *testing.T) {
 		{"empty", "1", "", "", false},
 	}
 	for _, c := range cases {
-		got, note := ChooseTarget(c.inst, c.fixed)
+		got, note := ChooseTargetFor(nil, c.inst, c.fixed)
 		if got != c.want || (note != "") != c.note {
 			t.Errorf("%s: got %q note=%q, want %q note=%v", c.name, got, note, c.want, c.note)
 		}

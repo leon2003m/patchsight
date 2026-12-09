@@ -259,7 +259,7 @@ func (s *Store) QueueReviewDue(ctx context.Context) (int, error) {
 	}
 	as, err := queryAllTx(ctx, tx, `
 SELECT a.id, a.tenant_id, a.review_days, COALESCE((SELECT MAX(r.at) FROM asset_reviews r WHERE r.asset_id=a.id AND r.vuln_id=''), '')
-FROM assets a ORDER BY a.id`,
+FROM assets a WHERE a.kind<>'unmanaged' ORDER BY a.id`,
 		func(r *sql.Rows, d *due) error { return r.Scan(&d.id, &d.tenant, &d.days, &d.last) })
 	if err != nil {
 		return 0, err

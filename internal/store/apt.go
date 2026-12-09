@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"slices"
+
+	"patchsight/internal/inventory"
 )
 
 // keyUpgradable is the Zabbix item key of apt upgradable (collector.KeyUpgradable).
@@ -21,6 +23,31 @@ const keyUpgradable = "patchsight.apt.upgradable"
 type HostApt struct {
 	Usable     bool
 	Candidates map[string]string // package name -> highest candidate version
+	// Manager is the package manager of the host: ManagerDnf or ManagerZypper for an RPM host
+	// (the "upgradable" data then comes from patchsight.rpm.updates), ManagerApk for Alpine Linux, "" = apt. The fix plan
+	// writes the command and compares versions by it.
+	Manager string
+}
+
+// Package managers of HostApt.Manager (apt is the empty value).
+const (
+	ManagerDnf    = "dnf"
+	ManagerZypper = "zypper"
+	ManagerApk    = "apk"
+)
+
+// managerOf returns the HostApt.Manager of a host with the OS id (hosts.os_id).
+func managerOf(osID string) string {
+	o := inventory.OS{ID: osID}
+	switch {
+	case o.PackageFormat() == inventory.FormatAPK:
+		return ManagerApk
+	case o.Zypper():
+		return ManagerZypper
+	case o.PackageFormat() == inventory.FormatRPM:
+		return ManagerDnf
+	}
+	return ""
 }
 
 // HostApts returns the apt data of the given hosts (every name in hosts has an
@@ -36,17 +63,18 @@ func (s *Store) HostApts(ctx context.Context, hosts []string) (map[string]*HostA
 	}
 	b, _ := json.Marshal(hosts) // []string always marshals
 	names := string(b)
-	rows, err := s.db.QueryContext(ctx, `SELECT name, truncated_items, stale_items, packages_at, updated_at, `+itemClocksSQL+` FROM hosts h
+	rows, err := s.db.QueryContext(ctx, `SELECT name, truncated_items, stale_items, packages_at, updated_at, `+itemClocksSQL+`, os_id FROM hosts h
  WHERE name IN (SELECT value FROM json_each(?1))`, names)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		var name, trunc, stale, pkgsAt, updated, clocks string
-		if err := rows.Scan(&name, &trunc, &stale, &pkgsAt, &updated, &clocks); err != nil {
+		var name, trunc, stale, pkgsAt, updated, clocks, osID string
+		if err := rows.Scan(&name, &trunc, &stale, &pkgsAt, &updated, &clocks, &osID); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
+		out[name].Manager = managerOf(osID)
 		st := ageStale(splitItems(stale), pkgsAt, updated, clocks, s.now())
 		out[name].Usable = !slices.Contains(splitItems(trunc), keyUpgradable) &&
 			!slices.Contains(st, keyUpgradable) && !slices.Contains(st, keyPackages)

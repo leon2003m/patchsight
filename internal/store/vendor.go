@@ -13,6 +13,12 @@ const (
 	VendorUbuntu = "ubuntu"
 )
 
+// RedHatFamily lists the OS ids (hosts.os_id) whose packages are rebuilds of Red Hat's: the Red Hat verdicts
+// apply to them. "redhat", "centos", "rocky", "alma" and "oracle" are what the inventory stores
+// (inventory.OSRedHat ...); "rhel" and "almalinux" are the names of os-release and are kept for a host that
+// reports them that way. Keep vendorOf in step.
+var RedHatFamily = []string{"redhat", "centos", "rocky", "alma", "oracle", "rhel", "almalinux"}
+
 // Normalized vendor verdicts. Display only: a verdict never hides, parks or
 // re-counts a finding.
 const (
@@ -161,7 +167,7 @@ func vendorOf(osID, osVersion string) (source, release string) {
 		if c := UbuntuCodename(osVersion); c != "" {
 			return VendorUbuntu, c
 		}
-	case "rhel", "rocky", "almalinux", "centos":
+	case "redhat", "centos", "rocky", "alma", "oracle", "rhel", "almalinux": // RedHatFamily
 		major, _, _ := strings.Cut(osVersion, ".")
 		if major != "" && len(major) <= 2 && strings.Trim(major, "0123456789") == "" {
 			return VendorRedHat, major
@@ -245,16 +251,26 @@ func (s *Store) SaveVendorCVE(ctx context.Context, source, cve string, rows []Ve
 	if err := insertVerdicts(ctx, tx, rows); err != nil {
 		return err
 	}
-	if err := s.rebuildSortData(ctx, tx); err != nil { // the vendor ranks of the groups and CVEs
+	if err := s.refreshCVERanks(ctx, tx, cve); err != nil { // the vendor ranks of this CVE's groups and sort rows
 		return err
 	}
 	now := s.ts()
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO vendor_cve_cache(source,cve,last_try,last_ok,error) VALUES (?,?,?,?,'')
-		 ON CONFLICT(source,cve) DO UPDATE SET last_try=excluded.last_try,last_ok=excluded.last_ok,error=''`, source, cve, now, now); err != nil {
+		`INSERT INTO vendor_cve_cache(source,cve,last_try,last_ok,error,not_found) VALUES (?,?,?,?,'',0)
+		 ON CONFLICT(source,cve) DO UPDATE SET last_try=excluded.last_try,last_ok=excluded.last_ok,error='',not_found=0`, source, cve, now, now); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// SaveVendorCVENotFound records an HTTP 404 for one CVE: the source knows nothing on it. Unlike an answer
+// with zero verdict rows, the doctor counts this to find a wrong base URL.
+func (s *Store) SaveVendorCVENotFound(ctx context.Context, source, cve string) error {
+	if err := s.SaveVendorCVE(ctx, source, cve, nil); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE vendor_cve_cache SET not_found=1 WHERE source=? AND cve=?`, source, cve)
+	return err
 }
 
 // SaveVendorCVEFailure records a failed query of one CVE; its data stays.

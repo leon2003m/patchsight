@@ -129,7 +129,12 @@
   :root[data-skin="panel"] .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   :root[data-skin="panel"] .kpis.hero { grid-template-columns: minmax(0, 1fr); }
   :root[data-skin="panel"] h1 { font-size: 21px; }
-  :root[data-skin="panel"] table.st th { background: none; }
+  :root[data-skin="panel"] table.st th { background: none; padding: 8px 10px; }
+  /* stacked cards: the panel cell padding must not override the card layout of style.css */
+  :root[data-skin="panel"] table.st td { padding: 2px 0 2px 7.5rem; }
+  :root[data-skin="panel"] table.st td.wide { padding: 4px 0; }
+  :root[data-skin="panel"] table.st tr + tr > td { padding: 0; }
+  :root[data-skin="panel"] table.st td[class^="sev-"], :root[data-skin="panel"] table.st tr + tr > td[class^="sev-"] { padding-left: 14px; }
 }
 
 /* ===== Host page: the plan card sits inside .ovwrap, give it the page gap ===== */

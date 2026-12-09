@@ -131,7 +131,7 @@ zabbix_export:
           delay: '0'
           history: 7d
           trends: 90d
-          description: '1 = the last inventory refresh from Zabbix failed (PatchSight keeps the previous inventory)'
+          description: '1 = the last inventory refresh from Zabbix failed (PatchSight keeps the previous inventory). Raw value: one failure is normal noise, so the trigger does not use this item. It uses inventory_stale.'
           preprocessing:
             - type: JSONPATH
               parameters:
@@ -204,7 +204,7 @@ zabbix_export:
           delay: '0'
           history: 7d
           trends: 90d
-          description: '1 = PatchSight calls its inventory stale: the last refresh failed, the last success is older than the server limit (3 poll intervals, at least 30m), or no refresh ever succeeded since the process started. The limit is computed by PatchSight.'
+          description: '1 = PatchSight calls its inventory stale: two refreshes failed in a row, or the last refresh returned zero hosts, or the last success is older than the server limit (3 poll intervals, at least 30m), or no refresh ever succeeded since the process started. The limit is computed by PatchSight.'
           preprocessing:
             - type: JSONPATH
               parameters:
@@ -403,6 +403,26 @@ zabbix_export:
               value: patchsight
             - tag: scope
               value: fleet
+        - uuid: 1f54bc149c4c421f9aae01d71926c4ac
+          name: 'PatchSight fleet: hosts with outdated agent scripts'
+          type: DEPENDENT
+          key: 'patchsight.fleet[agent_outdated_hosts]'
+          delay: '0'
+          history: 7d
+          trends: 90d
+          description: 'Hosts that do not run the agent scripts of this PatchSight server: another fingerprint (old bundle, a script edited by hand), or no patchsight.agent.bundle item (a bundle from before the item). Run install.sh or the agent playbook again.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.fleet.agent_outdated_hosts'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: patchsight.status.raw
+          tags:
+            - tag: component
+              value: patchsight
+            - tag: scope
+              value: fleet
         - uuid: ed47a536d7fc4a7b931be65052e76eb5
           name: 'PatchSight assets: affected'
           type: DEPENDENT
@@ -504,13 +524,13 @@ zabbix_export:
             - tag: scope
               value: assets
         - uuid: 1787e88325c944f78161be65e3b9ed9a
-          name: 'PatchSight crypto: hosts with a HIGH finding'
+          name: 'PatchSight cryptography: hosts with a HIGH finding'
           type: DEPENDENT
           key: 'patchsight.crypto[high_hosts]'
           delay: '0'
           history: 7d
           trends: 90d
-          description: 'Hosts, assets and targets whose crypto inventory has a HIGH finding: RSA below 2048 bits, static RSA key exchange, DSA, RC4, 3DES, MD5 or SHA-1 signatures, TLS 1.0/1.1, SSH protocol 1, a service without TLS (plaintext), or a rule of your own policy set to HIGH. Counted once per host, not per scan. The item has no value when the crypto inventory is off (the JSON has no crypto object): preprocessing discards it, it is not unsupported.'
+          description: 'Hosts, assets and targets whose cryptography inventory has a HIGH finding: RSA below 2048 bits, static RSA key exchange, DSA, RC4, 3DES, MD5 or SHA-1 signatures, TLS 1.0/1.1, SSH protocol 1, a service without TLS (plaintext), or a rule of your own policy set to HIGH. Counted once per host, not per scan. The item has no value when the cryptography inventory is off (the JSON has no cryptography object): preprocessing discards it, it is not unsupported.'
           preprocessing:
             - type: JSONPATH
               parameters:
@@ -524,13 +544,13 @@ zabbix_export:
             - tag: scope
               value: crypto
         - uuid: e9e78d78fa714b44a78cb1a3a0cf4b0e
-          name: 'PatchSight crypto: hosts with a MEDIUM finding'
+          name: 'PatchSight cryptography: hosts with a MEDIUM finding'
           type: DEPENDENT
           key: 'patchsight.crypto[medium_hosts]'
           delay: '0'
           history: 7d
           trends: 90d
-          description: 'Hosts whose worst crypto finding is MEDIUM: RSA 2048 or more, or any classical (quantum-vulnerable) key, signature or key exchange. This is most of the fleet by design: no trigger, trend only. No value when the crypto inventory is off.'
+          description: 'Hosts whose worst cryptography finding is MEDIUM: RSA 2048 or more, or any classical (quantum-vulnerable) key, signature or key exchange. This is most of the fleet by design: no trigger, trend only. No value when the cryptography inventory is off.'
           preprocessing:
             - type: JSONPATH
               parameters:
@@ -544,13 +564,13 @@ zabbix_export:
             - tag: scope
               value: crypto
         - uuid: 619ab221013148ea8670557fdc116c4a
-          name: 'PatchSight crypto: hosts with a LOW finding'
+          name: 'PatchSight cryptography: hosts with a LOW finding'
           type: DEPENDENT
           key: 'patchsight.crypto[low_hosts]'
           delay: '0'
           history: 7d
           trends: 90d
-          description: 'Hosts whose worst crypto finding is LOW (CBC suites, HMAC-SHA-1). No value when the crypto inventory is off.'
+          description: 'Hosts whose worst cryptography finding is LOW (CBC suites, HMAC-SHA-1). No value when the cryptography inventory is off.'
           preprocessing:
             - type: JSONPATH
               parameters:
@@ -564,13 +584,13 @@ zabbix_export:
             - tag: scope
               value: crypto
         - uuid: cd1398548a0948988a2192e7db21cada
-          name: 'PatchSight crypto: hosts not covered'
+          name: 'PatchSight cryptography: hosts not covered'
           type: DEPENDENT
           key: 'patchsight.crypto[unknown_hosts]'
           delay: '0'
           history: 7d
           trends: 90d
-          description: 'Hosts the crypto inventory could not cover: no port answered, no address, public and not opted in, excluded, or not probed yet. They are NOT clean. No value when the crypto inventory is off.'
+          description: 'Hosts the cryptography inventory could not cover: no port answered, no address, public and not opted in, excluded, or not probed yet. They are NOT clean. No value when the cryptography inventory is off.'
           preprocessing:
             - type: JSONPATH
               parameters:
@@ -584,13 +604,13 @@ zabbix_export:
             - tag: scope
               value: crypto
         - uuid: c9fd910aa6e74ee2a8ce446754630c48
-          name: 'PatchSight crypto: quantum-vulnerable endpoints without a post-quantum key exchange'
+          name: 'PatchSight cryptography: quantum-vulnerable endpoints without a post-quantum key exchange'
           type: DEPENDENT
           key: 'patchsight.crypto[quantum_no_pq_endpoints]'
           delay: '0'
           history: 7d
           trends: 90d
-          description: 'Endpoints that offer a quantum-vulnerable key, signature or key exchange and no post-quantum hybrid key exchange (for example X25519MLKEM768). Trend only, no trigger. No value when the crypto inventory is off.'
+          description: 'Endpoints that offer a quantum-vulnerable key, signature or key exchange and no post-quantum hybrid key exchange (for example X25519MLKEM768). Trend only, no trigger. No value when the cryptography inventory is off.'
           preprocessing:
             - type: JSONPATH
               parameters:
@@ -604,14 +624,14 @@ zabbix_export:
             - tag: scope
               value: crypto
         - uuid: 15dfd2daecf84460bfbed2fb80675773
-          name: 'PatchSight crypto: age of the last run'
+          name: 'PatchSight cryptography: age of the last run'
           type: DEPENDENT
           key: 'patchsight.crypto[age_seconds]'
           delay: '0'
           history: 7d
           trends: 90d
           units: s
-          description: 'Seconds since the last finished crypto inventory run. No value when the crypto inventory is off or has never finished a run.'
+          description: 'Seconds since the last finished cryptography inventory run. No value when the cryptography inventory is off or has never finished a run.'
           preprocessing:
             - type: JSONPATH
               parameters:
@@ -625,13 +645,13 @@ zabbix_export:
             - tag: scope
               value: crypto
         - uuid: 7817cf3abbc04ec2810f452683d083ef
-          name: 'PatchSight crypto: last run failed'
+          name: 'PatchSight cryptography: last run failed'
           type: DEPENDENT
           key: 'patchsight.crypto[run_failed]'
           delay: '0'
           history: 7d
           trends: 90d
-          description: '1 = the last crypto inventory run could not store all results. No value when the crypto inventory is off.'
+          description: '1 = the last cryptography inventory run could not store all results. No value when the cryptography inventory is off.'
           preprocessing:
             - type: JSONPATH
               parameters:
@@ -653,13 +673,13 @@ zabbix_export:
             - tag: scope
               value: crypto
         - uuid: d87073fa002247258e9bc6e7be6cd3d5
-          name: 'PatchSight crypto: endpoints with an RSA key'
+          name: 'PatchSight cryptography: endpoints with an RSA key'
           type: DEPENDENT
           key: 'patchsight.crypto[rsa_endpoints]'
           delay: '0'
           history: 7d
           trends: 90d
-          description: 'Endpoints that still offer an RSA key (any size). Trend only, no trigger. No value when the crypto inventory is off.'
+          description: 'Endpoints that still offer an RSA key (any size). Trend only, no trigger. No value when the cryptography inventory is off.'
           preprocessing:
             - type: JSONPATH
               parameters:
@@ -1039,7 +1059,7 @@ zabbix_export:
               history: 30d
               value_type: TEXT
               trends: '0'
-              description: 'ok | unknown | no-distro'
+              description: 'ok | unknown | no-distro | os-unsupported'
               preprocessing:
                 - type: JSONPATH
                   parameters:
@@ -1134,7 +1154,7 @@ zabbix_export:
       macros:
         - macro: '{$PW.CRYPTO.MAXAGE}'
           value: '259200'
-          description: 'Max age of the last finished crypto inventory run in seconds (default 72h = 3 runs at the default interval of 24h).'
+          description: 'Max age of the last finished cryptography inventory run in seconds (default 72h = 3 runs at the default interval of 24h).'
         - macro: '{$PW.HOSTS.DROPWINDOW}'
           value: 1d
           description: 'Window for the host count drop trigger: it fires while the count is below its maximum within this window.'
@@ -1170,10 +1190,10 @@ zabbix_export:
         - tag: scope
           value: health
     - uuid: a754080f302648999a3854c851e09cfe
-      expression: 'last(/PatchSight status/patchsight.health[inventory_failed])=1 or last(/PatchSight status/patchsight.health[inventory_stale])=1'
+      expression: 'last(/PatchSight status/patchsight.health[inventory_stale])=1'
       name: 'PatchSight: inventory refresh failing or too old'
       priority: HIGH
-      description: 'PatchSight cannot refresh the host inventory from Zabbix (see item inventory_reason: zabbix_error, zero_hosts, store_error), the last success is too old, or none ever succeeded since the start (the server decides, see health.inventory.stale). Zero hosts is never accepted: the old inventory is kept and this stays on until hosts are back. Scans run on old data.'
+      description: 'PatchSight cannot refresh the host inventory from Zabbix (see item inventory_reason: zabbix_error, zero_hosts, store_error): two refreshes failed in a row, the last success is too old, or none ever succeeded since the start (the server decides, see health.inventory.stale). Zero hosts is never accepted: the old inventory is kept and this stays on until hosts are back. Scans run on old data.'
       tags:
         - tag: component
           value: patchsight
@@ -1223,9 +1243,9 @@ zabbix_export:
           value: health
     - uuid: e6e0bfcf1d8d42179b74c09dac72ec83
       expression: 'last(/PatchSight status/patchsight.crypto[high_hosts])>0'
-      name: 'PatchSight: crypto HIGH finding'
+      name: 'PatchSight: cryptography HIGH finding'
       priority: HIGH
-      description: 'At least one host, asset or target has a HIGH crypto finding (for example RSA below 2048 bits, static RSA key exchange, SHA-1 signatures, TLS 1.0/1.1, a service without TLS (plaintext), or a rule of your own policy set to HIGH). It fires on the count, not per scan, and resolves when the count is 0. Open the crypto page of patchsight. There is no trigger on MEDIUM: it is most of the fleet by design.'
+      description: 'At least one host, asset or target has a HIGH cryptography finding (for example RSA below 2048 bits, static RSA key exchange, SHA-1 signatures, TLS 1.0/1.1, a service without TLS (plaintext), or a rule of your own policy set to HIGH). It fires on the count, not per scan, and resolves when the count is 0. Open the cryptography page of patchsight. There is no trigger on MEDIUM: it is most of the fleet by design.'
       tags:
         - tag: component
           value: patchsight
@@ -1233,9 +1253,9 @@ zabbix_export:
           value: crypto
     - uuid: 47d219ae7bed4f1db5b8db7ae3ef0b0f
       expression: 'last(/PatchSight status/patchsight.crypto[age_seconds])>{$PW.CRYPTO.MAXAGE}'
-      name: 'PatchSight: crypto inventory is stale'
+      name: 'PatchSight: cryptography inventory is stale'
       priority: AVERAGE
-      description: 'The last finished crypto inventory run is older than {$PW.CRYPTO.MAXAGE} seconds: the crypto numbers are old. Check the PatchSight log and run patchsight doctor.'
+      description: 'The last finished cryptography inventory run is older than {$PW.CRYPTO.MAXAGE} seconds: the cryptography numbers are old. Check the PatchSight log and run patchsight doctor.'
       tags:
         - tag: component
           value: patchsight
@@ -1243,9 +1263,9 @@ zabbix_export:
           value: crypto
     - uuid: 29a9bad2a4ba4df3a1e4e4a6de45c71f
       expression: 'last(/PatchSight status/patchsight.crypto[run_failed])=1'
-      name: 'PatchSight: crypto inventory run failed'
+      name: 'PatchSight: cryptography inventory run failed'
       priority: AVERAGE
-      description: 'The last crypto inventory run could not store all results. Check the PatchSight log and run patchsight doctor. Resolves after the next good run.'
+      description: 'The last cryptography inventory run could not store all results. Check the PatchSight log and run patchsight doctor. Resolves after the next good run.'
       tags:
         - tag: component
           value: patchsight
@@ -1301,6 +1321,20 @@ zabbix_export:
           value: patchsight
         - tag: scope
           value: assets
+    - uuid: 3954a155d1ae4b459606c70fbf7e1662
+      expression: 'min(/PatchSight status/patchsight.fleet[agent_outdated_hosts],1d)>0'
+      name: 'PatchSight: {ITEM.LASTVALUE} host(s) run outdated agent scripts'
+      priority: WARNING
+      description: |
+        These hosts run an old or changed copy of the PatchSight agent scripts, or an old bundle without the bundle item.
+        Old scripts can send old item formats and miss fixes.
+        Next step: run install.sh or the agent playbook again. The host page names the host.
+        Raised when the count stays above 0 for one day, so a rollout in progress does not raise it.
+      tags:
+        - tag: component
+          value: patchsight
+        - tag: scope
+          value: fleet
     - uuid: 7c985868a3a94b6a9a4f97e1141f9a03
       expression: 'min(/PatchSight status/patchsight.fleet[images_act_now],1h)>0'
       name: 'PatchSight: {ITEM.LASTVALUE} container images have findings to patch now'

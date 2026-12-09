@@ -2,6 +2,8 @@ package vuln
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -102,15 +104,26 @@ type Harbor struct {
 	Now    func() time.Time
 }
 
-func (h *Harbor) client() *http.Client {
+// client returns the HTTP client for registry host. A registry with a ca_file
+// trusts that CA in addition to the system roots, for this host only.
+func (h *Harbor) client(host string) *http.Client {
 	if h.Client != nil {
 		return h.Client
+	}
+	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second}
+	if pem := h.Auth.caFor(host); len(pem) > 0 {
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		pool.AppendCertsFromPEM(pem)
+		tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	}
 	return &http.Client{
 		Timeout: harborTimeout,
 		// Plain client: the system trust store (Go honours SSL_CERT_FILE and
 		// SSL_CERT_DIR), no proxy from the environment.
-		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second},
+		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if req.URL.Host != via[0].URL.Host || req.URL.Scheme != via[0].URL.Scheme {
 				return errors.New("redirect to another host or scheme refused")
@@ -172,7 +185,7 @@ func (h *Harbor) get(ctx context.Context, u *url.URL, limit int64, consume func(
 	if user, pass, ok := h.Auth.credentialsFor(u.Host); ok {
 		req.SetBasicAuth(user, pass)
 	}
-	resp, err := h.client().Do(req)
+	resp, err := h.client(req.URL.Host).Do(req)
 	if err != nil {
 		return fmt.Errorf("harbor request failed: %s", cleanErr(err))
 	}
@@ -259,7 +272,7 @@ func (h *Harbor) rescan(ctx context.Context, hr harborRef, digest string) string
 	if user, pass, ok := h.Auth.credentialsFor(u.Host); ok {
 		req.SetBasicAuth(user, pass)
 	}
-	resp, err := h.client().Do(req)
+	resp, err := h.client(req.URL.Host).Do(req)
 	if err != nil {
 		return "rescan not requested: " + cleanErr(err)
 	}
@@ -525,7 +538,7 @@ func (h *Harbor) manifest(ctx context.Context, u *url.URL, consume func(io.Reade
 				req.SetBasicAuth(user, pass)
 			}
 		}
-		return h.client().Do(req)
+		return h.client(req.URL.Host).Do(req)
 	}
 	resp, err := do("")
 	if err != nil {

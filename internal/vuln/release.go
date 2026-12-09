@@ -21,6 +21,7 @@ const canaryVersion = "0~0"
 var (
 	reCanaryDebian = regexp.MustCompile(`^[0-9]{1,2}$`)
 	reCanaryUbuntu = regexp.MustCompile(`^[0-9]{2}\.[0-9]{2}$`)
+	reCanaryAlpine = regexp.MustCompile(`^[0-9]{1,2}\.[0-9]{1,2}$`)
 )
 
 // ReleaseKnown reports whether the Trivy DB has advisory data for an OS
@@ -30,10 +31,11 @@ var (
 // release, DB version); the check costs about 35 ms per canary scan and runs
 // once per release and DB update, and only for a host without any OS finding.
 //
-// family is "debian" or "ubuntu"; version is what Trivy reports, so a Debian
+// family is "debian", "ubuntu" or one of the RPM families (inventory.OSRocky ...; Trivy's
+// own family names are the same, so image reports work too); version is what Trivy reports, so a Debian
 // point release such as "12.5" (image reports) is reduced to its major
 // version, as Trivy does. Other families cannot be asked (PatchSight only
-// builds Debian and Ubuntu canaries) and count as unknown: no confirmed
+// builds canaries for the families above) and count as unknown: no confirmed
 // source means not covered.
 func (t *Trivy) ReleaseKnown(ctx context.Context, family, version string) (bool, error) {
 	switch family {
@@ -46,8 +48,18 @@ func (t *Trivy) ReleaseKnown(ctx context.Context, family, version string) (bool,
 		if !reCanaryUbuntu.MatchString(version) {
 			return false, nil
 		}
+	case inventory.OSAlpine:
+		if !reCanaryAlpine.MatchString(version) {
+			return false, nil
+		}
 	default:
-		return false, nil
+		if _, ok := rpmTargets[family]; !ok {
+			return false, nil
+		}
+		version = rpmReleaseKey(family, version)
+		if version == "" {
+			return false, nil
+		}
 	}
 	db := t.DBStatus().Version()
 	key := family + " " + version
@@ -60,9 +72,16 @@ func (t *Trivy) ReleaseKnown(ctx context.Context, family, version string) (bool,
 		return known, nil
 	}
 	known := false
-	for _, src := range canarySources {
+	sources, cver, arch := canarySources, canaryVersion, "amd64"
+	if _, ok := rpmTargets[family]; ok {
+		sources, cver, arch = rpmCanarySources, "0-0", "x86_64"
+	}
+	if family == inventory.OSAlpine {
+		sources, cver, arch = apkCanarySources, "0-r0", "x86_64"
+	}
+	for _, src := range sources {
 		sbom, err := BuildSBOM(inventory.OS{ID: family, Version: version}, []inventory.Package{
-			{Name: src, Version: canaryVersion, Arch: "amd64", SourceName: src, SourceVersion: canaryVersion},
+			{Name: src, Version: cver, Arch: arch, SourceName: src, SourceVersion: cver},
 		}, nil)
 		if err != nil {
 			return false, err
@@ -78,4 +97,26 @@ func (t *Trivy) ReleaseKnown(ctx context.Context, family, version string) (bool,
 	}
 	t.canary[key] = known
 	return known, nil
+}
+
+var (
+	reCanaryMajor = regexp.MustCompile(`^[0-9]{1,3}$`)
+	reCanarySUSE  = regexp.MustCompile(`^[0-9]{1,2}(\.[0-9]{1,2})?$`)
+)
+
+// rpmReleaseKey normalises the release of an RPM family the way the inventory
+// does: the major version for the Red Hat family and Fedora, "15.5" or "15" for
+// SUSE. "" = not a usable release.
+func rpmReleaseKey(family, version string) string {
+	if family == inventory.OSSLES || family == inventory.OSOpenSUSELeap {
+		if reCanarySUSE.MatchString(version) {
+			return version
+		}
+		return ""
+	}
+	version, _, _ = strings.Cut(version, ".")
+	if reCanaryMajor.MatchString(version) {
+		return version
+	}
+	return ""
 }

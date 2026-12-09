@@ -13,7 +13,7 @@ func TestNotCoveredSection(t *testing.T) {
 	e := setup(t, false)
 	// Nothing delivered for web1: shown as unknown, never as "none found".
 	body := do(e, "GET", "/hosts/web1/software", viewer, nil).Body.String()
-	if !strings.Contains(body, "What is not covered by the CVE scan") || strings.Contains(body, "None found") {
+	if !strings.Contains(body, "What is not scanned by the CVE scan") || strings.Contains(body, "None found") {
 		t.Errorf("unknown host page:\n%s", body)
 	}
 	if !strings.Contains(body, "Not delivered by the host") {
@@ -45,7 +45,7 @@ func TestNotCoveredSection(t *testing.T) {
 		t.Error("unmanaged path not escaped")
 	}
 	body = do(e, "GET", "/hosts/web2/software", viewer, nil).Body.String()
-	if !strings.Contains(body, "no Debian/Ubuntu package source") {
+	if !strings.Contains(body, "no distribution package source") {
 		t.Errorf("no-distro state not shown:\n%s", body)
 	}
 	list = do(e, "GET", "/hosts", viewer, nil).Body.String()

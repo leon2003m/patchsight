@@ -6,17 +6,17 @@ import (
 	"patchsight/internal/cryptolibs"
 )
 
-// CryptoLibs is [crypto_libs]: which packages the crypto library inventory
-// (/crypto/libraries) lists. The built-in list is on by default: the page only
+// CryptoLibs is [cryptography_libs]: which packages the cryptography library inventory
+// (/cryptography/libraries) lists. The built-in list is on by default: the page only
 // reads the inventory that PatchSight already has. Disable drops built-in
-// families by name; [[crypto_libs.family]] blocks add a family or, with the
+// families by name; [[cryptography_libs.family]] blocks add a family or, with the
 // name of a built-in one, replace it.
 type CryptoLibs struct {
 	Disable []string       `toml:"disable"`
 	Family  []CryptoFamily `toml:"family"`
 }
 
-// CryptoFamily is one [[crypto_libs.family]] block. Each list holds package
+// CryptoFamily is one [[cryptography_libs.family]] block. Each list holds package
 // names or prefixes with one * at the end, matched without regard to case. os is the
 // dpkg list of a host and the OS packages of an image; the other lists are language
 // ecosystems (golang, java, cargo and nuget are matched in container images only).
@@ -32,7 +32,7 @@ type CryptoFamily struct {
 	NuGet    []string `toml:"nuget"`
 }
 
-// Set returns the compiled crypto library list: the defaults with the changes of c.
+// Set returns the compiled cryptography library list: the defaults with the changes of c.
 func (c CryptoLibs) Set() (*cryptolibs.Set, error) {
 	extra := make([]cryptolibs.Family, 0, len(c.Family))
 	for _, f := range c.Family {
@@ -46,7 +46,7 @@ func (c CryptoLibs) Set() (*cryptolibs.Set, error) {
 
 func (c CryptoLibs) validate() error {
 	if _, err := c.Set(); err != nil {
-		return fmt.Errorf("config: crypto_libs: %w", err)
+		return fmt.Errorf("config: cryptography_libs: %w", err)
 	}
 	return nil
 }

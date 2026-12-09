@@ -19,3 +19,4 @@
 # lab/auth runtime secrets
 lab/auth/.secrets/
 __pycache__/
+.claude/

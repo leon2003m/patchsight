@@ -72,6 +72,9 @@ type ProposalTarget struct {
 	Impact          string `json:"impact,omitempty"`
 	RemoteUnauth    bool   `json:"remote_unauth,omitempty"`
 	KEV             bool   `json:"kev,omitempty"`
+	// FixInferred: FixedVersion is the version apt offers, not a scanner fix (FixInferredSecurity
+	// or FixInferredUpdate, see inferfix.go). Display only, not part of the target hash.
+	FixInferred int `json:"fix_inferred,omitempty"`
 }
 
 // Proposal is a fix proposal for one host.
@@ -194,7 +197,7 @@ func targetHash(ts []ProposalTarget) string {
 // them, so they never become proposals and never count as fixed or remaining.
 func hostFindings(ctx context.Context, tx *sql.Tx, host string) (all map[[2]string]bool, fixable []ProposalTarget, err error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT vuln_id,pkg,installed,fixed_version,severity,title,url,attack_vector,priv_required,user_interaction,impact,remote_unauth FROM findings WHERE host=? AND ecosystem='deb'
+		`SELECT vuln_id,pkg,installed,fixed_version,severity,title,url,attack_vector,priv_required,user_interaction,impact,remote_unauth,fix_inferred FROM findings WHERE host=? AND ecosystem='deb'
  AND NOT (COALESCE((SELECT virt_container FROM hosts WHERE name=findings.host),'') IN `+systemContainerSQL+` AND `+noEffectPkgSQLConst+`)
  ORDER BY vuln_id,pkg,installed`, host)
 	if err != nil {
@@ -206,7 +209,7 @@ func hostFindings(ctx context.Context, tx *sql.Tx, host string) (all map[[2]stri
 	for rows.Next() {
 		var t ProposalTarget
 		if err := rows.Scan(&t.VulnID, &t.Pkg, &t.Installed, &t.FixedVersion, &t.Severity, &t.Title, &t.URL,
-			&t.AttackVector, &t.PrivRequired, &t.UserInteraction, &t.Impact, &t.RemoteUnauth); err != nil {
+			&t.AttackVector, &t.PrivRequired, &t.UserInteraction, &t.Impact, &t.RemoteUnauth, &t.FixInferred); err != nil {
 			return nil, nil, err
 		}
 		k := [2]string{t.VulnID, t.Pkg}

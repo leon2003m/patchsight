@@ -1,6 +1,6 @@
 // Package cryptolibs knows which package names are cryptographic libraries. It
 // holds the default list (OS packages, language packages, Java, Go, Rust and
-// .NET libraries), merges the operator's changes from the [crypto_libs] config
+// .NET libraries), merges the operator's changes from the [cryptography_libs] config
 // section, and tells the store which names to read and how to label them. It
 // reads nothing and sends nothing: the inventory is already in the database.
 package cryptolibs
@@ -12,9 +12,10 @@ import (
 	"strings"
 )
 
-// Ecosystem keys. The inventory of a host has "os" (dpkg), "pypi", "npm" and
-// "composer"; the other keys are matched in container image reports only,
-// because the trivy report does not name the ecosystem of a package.
+// Ecosystem keys. The inventory of a host has "os" (dpkg), "pypi", "npm",
+// "composer", "cargo", "golang" and "java" (the host ecosystem "maven"); "nuget" is matched
+// in container image reports only, because the trivy report does not name the
+// ecosystem of a package.
 const (
 	EcoOS       = "os"
 	EcoPyPI     = "pypi"
@@ -81,7 +82,7 @@ func Defaults() []Family {
 	s := func(v ...string) []string { return v }
 	f := func(name string, p e) Family { return Family{Name: name, Patterns: p} }
 	return []Family{
-		f("OpenSSL", e{EcoOS: s("openssl", "libssl*", "openssl-libs", "libcrypto*"), EcoCargo: s("openssl-sys", "openssl-src")}),
+		f("OpenSSL", e{EcoOS: s("openssl", "libssl*", "openssl-libs", "libcrypto*"), EcoCargo: s("openssl", "openssl-sys", "openssl-src")}),
 		f("GnuTLS", e{EcoOS: s("gnutls", "libgnutls*", "gnutls-utils")}),
 		f("libgcrypt", e{EcoOS: s("libgcrypt*")}),
 		f("NSS", e{EcoOS: s("libnss3*", "nss", "nss-util", "nss-softokn*")}),
@@ -98,6 +99,7 @@ func Defaults() []Family {
 		f("Python cryptography", e{EcoPyPI: s("cryptography", "pycryptodome", "pycryptodomex", "pyOpenSSL", "pycrypto", "M2Crypto")}),
 		f("Bouncy Castle", e{EcoComposer: s("bouncycastle/*"), EcoJava: s("bcprov*", "bcpkix*", "bcutil*", "bctls*", "org.bouncycastle:*"), EcoNuGet: s("BouncyCastle*", "Portable.BouncyCastle")}),
 		f("Go crypto", e{EcoGo: s("golang.org/x/crypto", "golang.org/x/crypto/*", "github.com/cloudflare/circl")}),
+		f("Java crypto", e{EcoJava: s("org.conscrypt:*", "com.google.crypto.tink:*")}),
 		f("Node crypto", e{EcoNPM: s("node-forge", "jsrsasign", "crypto-js", "elliptic", "tweetnacl")}),
 		f("Rust crypto", e{EcoCargo: s("ring", "rustls", "rustls-*", "aws-lc-rs", "aws-lc-sys", "native-tls")}),
 		f("PHP crypto", e{EcoComposer: s("phpseclib/*", "paragonie/*", "defuse/php-encryption", "firebase/php-jwt")}),

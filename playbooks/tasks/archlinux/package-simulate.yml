@@ -1,0 +1,21 @@
+---
+# "pacman -R --print --print-format %n" prints one bare package name per line for every package that would
+# go and changes nothing. When the removal would break a dependency pacman refuses with exit 1 and says
+# ":: removing <package> breaks dependency '<dep>' required by <other>". <package> and <other> count as
+# removed too, so the protected check refuses with a clear message. Any other failure leaves the plan
+# empty, and the play refuses an empty plan.
+- name: Simulate the removal with pacman
+  ansible.builtin.command:
+    argv: "{{ ['pacman', '--remove', '--print', '--print-format', '%n', '--'] + pw_present }}"
+  register: pw_sim
+  changed_when: false
+  failed_when: pw_sim.rc not in [0, 1]
+
+- name: Read the plan
+  vars:
+    pw_sim_text: "{{ pw_sim.stdout ~ '\n' ~ pw_sim.stderr }}"
+  ansible.builtin.set_fact:
+    pw_plan: >-
+      {{ (pw_sim.stdout | regex_findall('(?m)^([A-Za-z0-9@._+][A-Za-z0-9@._+-]*)$')
+          + pw_sim_text | regex_findall("(?m)removing (\S+) breaks dependency '[^']+' required by (\S+)") | flatten)
+         | unique | list }}

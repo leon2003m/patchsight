@@ -223,6 +223,45 @@ VALUES('host',?1,'192.0.2.1',?2,'tls','','ok','2026-12-04T10:00:00Z','2026-12-04
 	t.Logf("fleet counts %v", time.Since(st))
 }
 
+func TestDoctorFactsOfflineAndExcluded(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	now := time.Now()
+	if err := s.ReplaceSnapshot(ctx, []HostSnapshot{
+		{Name: "off", ZabbixID: "1", PackagesAt: now.Add(-5 * 24 * time.Hour)}, // parked: the last list is 5 days old
+		{Name: "up", ZabbixID: "2", PackagesAt: now.Add(-time.Hour)},           // runs, but no port answers
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []CryptoProbeIn{
+		{OwnerKind: CryptoOwnerHost, Owner: "off", At: cryptoT0, Probed: 3},
+		{OwnerKind: CryptoOwnerHost, Owner: "up", At: cryptoT0, Probed: 3},
+		{OwnerKind: CryptoOwnerHost, Owner: "skip", At: cryptoT0, Status: CryptoHostExcluded},
+		{OwnerKind: CryptoOwnerTarget, Owner: "off", At: cryptoT0, Probed: 1}, // a target is never offline
+	} {
+		if err := s.RecordCryptoProbe(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := s.DoctorFacts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.CryptoOffline != 1 || len(f.CryptoOfflineNames) != 1 || f.CryptoOfflineNames[0] != "off" {
+		t.Errorf("offline %d %v", f.CryptoOffline, f.CryptoOfflineNames)
+	}
+	if f.CryptoExcluded != 1 || len(f.CryptoExcludedNames) != 1 || f.CryptoExcludedNames[0] != "skip" {
+		t.Errorf("excluded %d %v", f.CryptoExcluded, f.CryptoExcludedNames)
+	}
+	if f.CryptoUnknown != 2 || len(f.CryptoNotCovered) != 2 {
+		t.Errorf("not covered %d %v: the running host and the target stay", f.CryptoUnknown, f.CryptoNotCovered)
+	}
+	off, err := s.HostsOffline(ctx, AllScope, []string{"off", "up", "ghost"})
+	if err != nil || !off["off"] || off["up"] || len(off) != 2 {
+		t.Errorf("HostsOffline %v %v", off, err)
+	}
+}
+
 func TestDoctorFactsNotCovered(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()

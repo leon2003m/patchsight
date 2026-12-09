@@ -96,6 +96,15 @@ func TestHealthInventory(t *testing.T) {
 		t.Error("last_ok_at must survive a failure")
 	}
 	_ = body
+	// One failed refresh is not stale; two in a row are.
+	d, _ = getHealth(t, src, Health{Refresh: refreshOf(store.RefreshState{LastOK: now.Add(-5 * time.Minute), LastAttempt: now, Failed: true, Reason: store.ReasonZabbix, ConsecutiveFailures: 1}), MaxAge: max})
+	if inv = d.Health.Inventory; !inv.Failed || inv.Stale {
+		t.Errorf("one failure: %+v", inv)
+	}
+	d, _ = getHealth(t, src, Health{Refresh: refreshOf(store.RefreshState{LastOK: now.Add(-5 * time.Minute), LastAttempt: now, Failed: true, Reason: store.ReasonZabbix, ConsecutiveFailures: 2}), MaxAge: max})
+	if inv = d.Health.Inventory; !inv.Failed || !inv.Stale {
+		t.Errorf("two failures: %+v", inv)
+	}
 	d, _ = getHealth(t, src, Health{Refresh: refreshOf(store.RefreshState{LastOK: now.Add(-2 * time.Hour)}), MaxAge: max})
 	if inv = d.Health.Inventory; inv.Failed || !inv.Stale {
 		t.Errorf("old: %+v", inv)

@@ -209,10 +209,22 @@ func (r *Runner) Recompute(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	stale, err := r.Store.StaleUnmanagedAssets(ctx)
+	if err != nil {
+		return err
+	}
 	nvdByKey := map[string][]store.NVDRow{}
 	csafDocs := map[string][]store.CSAFDoc{}
 	now := r.now()
 	for _, a := range assets {
+		if stale[a.ID] {
+			// The path is gone from the hosts: the software is no longer there,
+			// so its findings close. The confirmation itself stays.
+			if err := r.Store.ReplaceAssetFindings(ctx, a.ID, nil); err != nil {
+				return err
+			}
+			continue
+		}
 		if a.VersionSource == "zabbix" {
 			// The matcher sees only a current, readable item value; anything
 			// else is "version unknown" with the reason attached.

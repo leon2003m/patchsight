@@ -103,6 +103,10 @@ Notes for the table:
 
 ## `[zabbix]`: inventory source
 
+`deploy/init.sh` changes the address you give it to `https://host/api_jsonrpc.php` and makes a test call
+(`apiinfo.version`) before it writes the file (docs/INSTALL.md, section 3). In the compose stack the app container
+trusts your own CA: the file `PW_CA_ROOT_FILE` is added to the system roots through `SSL_CERT_DIR`.
+
 Why: PatchSight must know your hosts and their packages. It reads them from Zabbix.
 
 [Zabbix](GLOSSARY.md#zabbix) is a separate monitoring program. A [host](GLOSSARY.md#host) is one computer or server that Zabbix watches.
@@ -178,6 +182,47 @@ This applies to Trivy and to the Harbor fallback. [Harbor](GLOSSARY.md#harbor) i
 The fallback is used when Trivy cannot pull an image. PatchSight then takes the vulnerability report of the registry itself.
 PatchSight scans all other registries without an account.
 
+### `[[images.credentials]]`: one account per registry
+
+Use this list when you have more than one private registry. Each entry belongs to one registry.
+PatchSight sends the account only to that registry. It never sends it to another host.
+This includes redirects and the token server of a Bearer login. PatchSight refuses a token server on another host.
+For an image that PatchSight scans through `[images.proxies]`, the account of the proxy registry applies.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `registry` | string | none | Required. Host or `host:port`. It must be listed in `registries`. Each registry may appear once. The match ignores case. |
+| `username` | string | none | Required. A pull-only account. It must not be empty or contain control characters. |
+| `password_file` | string | none | Required. File with the password. PatchSight reads it at startup. A missing or unreadable file stops the start. |
+| `ca_file` | string | empty | Optional. A PEM file with an extra certificate authority (CA) for this registry. See the note below. |
+
+Example:
+
+    [images]
+    registries = ["harbor.example:443", "ghcr.io", "registry.internal:5000"]
+
+    [[images.credentials]]
+    registry = "harbor.example:443"
+    username = "robot$patchsight"
+    password_file = "secrets/harbor_password"
+
+    [[images.credentials]]
+    registry = "registry.internal:5000"
+    username = "pull"
+    password_file = "secrets/internal_password"
+    ca_file = "secrets/internal-ca.pem"
+
+In this example `ghcr.io` has no entry. PatchSight scans it anonymously.
+
+The keys `username` and `password_file` in `[images]` stay valid. They are a shorthand for one entry.
+It is a config error to give the same registry in both forms.
+
+Note for `ca_file`: use it for a registry with an internal CA that the system trust store does not hold.
+Trivy reads the trust store from the variable `SSL_CERT_FILE`.
+For a scan of that registry, PatchSight writes a temporary file. It holds the system CA bundle and the extra CA.
+PatchSight gives only that scan the path of the file and deletes the file afterwards.
+The system trust store does not change. The Harbor report client adds the same CA to its TLS settings for that registry only.
+
 ## `[vex]`: maintainer VEX
 
 Why: the maker of a package can state that a hole does not affect the package. This section reads such statements.
@@ -216,6 +261,7 @@ A feed is a list that PatchSight downloads again and again. Two feeds exist:
 
 The downloads are optional outbound HTTPS requests. Ranking means that PatchSight puts the most urgent proposals first.
 An empty URL switches that feed off.
+The code default is off. The shipped deploy config (`deploy/patchsight.toml.template`) sets both URLs. To turn a feed off, delete its URL.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -224,6 +270,26 @@ An empty URL switches that feed off.
 | `refresh` | duration | `24h` | `1h` to `168h`. A feed is stale (too old to trust) after three times this time. |
 | `allow_http` | bool | `false` | Lab only. |
 
+## `[arch]`: Arch Linux Security Tracker
+
+Why: [Trivy](GLOSSARY.md#trivy) has no vulnerability data for Arch Linux. For Arch Linux hosts PatchSight downloads the
+advisory groups of the [Arch Linux Security Tracker](https://security.archlinux.org) and matches them with the package
+versions of each host (with the version rules of pacman). The findings go to the same pages, ranking and SLA as all other
+findings. See [ZABBIX-KEYS.md](ZABBIX-KEYS.md), section "Arch Linux hosts".
+
+The download is an optional outbound HTTPS request (about 1 MB). It is size capped and checked. A download that fails
+a check keeps the last good data. An empty URL switches the feed off. Without the feed an Arch Linux host is **not
+covered**: its scan fails with a clear text, and it never looks clean. A host that is not an Arch Linux host is not
+affected by this section.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `url` | string | empty (off) | The tracker JSON: `https://security.archlinux.org/issues/all.json`. Must be https and have no user name or password. |
+| `refresh` | duration | `24h` | `1h` to `168h`. After three times this time without a good download, the Arch Linux hosts get the scan limit `feed-stale`. |
+| `allow_http` | bool | `false` | Lab only. |
+
+The shipped template `deploy/patchsight.toml.template` has the feed on.
+
 ## `[vendor]`: vendor verdicts
 
 Why: the maker of your operating system often knows more about a hole than the public lists.
@@ -231,6 +297,7 @@ Why: the maker of your operating system often knows more about a hole than the p
 A vendor here is the maker of your operating system: Debian, Red Hat or Ubuntu.
 PatchSight shows their opinion as "Vendor says" next to findings. It is for display only. It changes no ranking.
 An empty URL switches that source off. See [VENDOR-VERDICTS.md](VENDOR-VERDICTS.md).
+The code default is off. The shipped deploy config (`deploy/patchsight.toml.template`) sets `debian_url`, `ubuntu_url` and `redhat_url`. To turn a source off, delete its URL.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -423,19 +490,27 @@ The mail is plain text in UTF-8. The subject is `[SEVERITY] title`. The body has
 
 ### `[notify.digest]`
 
-The weekly digest is one short summary mail. It is off by default.
-It needs `[notify] enabled = true` and a `[notify.email]` section. It goes to the `to` addresses of `[notify.email]` and uses the same encrypted connection. There is no second mail path.
-The links in the mail use `public_url`.
+The weekly digest is one summary. It is off by default.
+It needs `[notify] enabled = true`. It has two channels:
+
+- **Mail.** The digest goes to the `to` addresses of `[notify.email]`. It uses the same encrypted connection. There is no second mail path. This channel is on while `[notify.email]` is set.
+- **Matrix.** With `matrix = true` the digest also goes to the room of `[notify.matrix]`. It uses the same homeserver, room and token as the other messages. The Matrix digest is short. It has the counts, the top 5 act-now CVEs and one link to the web UI. The mail has the full lists.
+
+You can use Matrix without `[notify.email]`. You can also set `email = false` to keep the digest out of the mailbox while `[notify.email]` stays on for alerts. PatchSight refuses to start when the digest has no channel, or when `matrix = true` and `[notify.matrix]` is not complete.
+The links use `public_url`.
 
 PatchSight sends at most one digest per week. Weeks run from Monday to Sunday in UTC. The time is in UTC, not in a local zone.
 The last sent week is saved in the database. A restart does not send the same week again.
 After a long downtime PatchSight sends one digest, not one for every missed week.
 When you switch the digest on after its time in the week, the first digest goes out at once.
-If the mail server fails, PatchSight tries again every 10 minutes, at most 4 times in a week.
+Each channel has its own saved week. If one channel fails, the other channel is still sent. A channel that was sent is not sent again.
+If a channel fails, PatchSight tries that channel again every 10 minutes, at most 4 times in a week. The error is in the log (WARN or ERROR level, without secrets).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `enabled` | bool | `false` | Turns the digest on. |
+| `matrix` | bool | `false` | Also sends a short digest to the `[notify.matrix]` room. |
+| `email` | bool | `true` | Set `false` to not send the mail while `[notify.email]` is set. |
 | `weekday` | string | `monday` | The day to send: `monday` to `sunday`. |
 | `hour` | int | `8` | The hour to send, 0 to 23, in UTC. |
 | `top` | int | `10` | The length of the top lists, 1 to 50. |
@@ -614,7 +689,7 @@ Why: you can answer "When was CVE X fixed on host Y, and by which update?"
 
 PatchSight records each package change and the life of each finding.
 Design: [HISTORY-DESIGN.md](HISTORY-DESIGN.md).
-The code default is off. A production install turns it on.
+The code default is off. The shipped deploy config sets `enabled = true`. To turn it off, delete the section or set `enabled = false`.
 Durations are Go duration strings, such as `168h`.
 
 | Key | Type | Default | Meaning |
@@ -693,29 +768,46 @@ The numbers on all pages come from the same query as the list, so a count and it
   - Before the indexes of 0135, the worst case for the sort by CVE, host or package took 270 ms (hosts) and 830 ms (images).
   - The sort by tier or time reads the index parts of all tiers and sorts all overdue findings, so it grows with their number.
 
-## `[crypto]`: crypto inventory
+## `[cryptography]`: cryptography inventory
 
-Why: the pages `/crypto` show which crypto algorithms your hosts offer (SSH, TLS, certificates, OpenSSL settings), and
+Why: the pages `/cryptography` show which cryptography algorithms your hosts offer (SSH, TLS, certificates, OpenSSL settings), and
 which of them are weak or quantum-vulnerable. See [CRYPTO-EXPOSURE.md](CRYPTO-EXPOSURE.md).
 
+Old name: this section was called `[crypto]` (and `[[crypto.rule]]`). The old name still works, and PatchSight logs one
+deprecation line at start. Use only one of the two names: if both are set, PatchSight does not start. The URLs
+`/crypto...` redirect to `/cryptography...`.
+
 The data comes from the Zabbix item `patchsight.crypto.host`. Each host tests its own TLS ports and its own SSH settings and
-sends the result (see [ZABBIX-KEYS.md](ZABBIX-KEYS.md), "Crypto inventory"). PatchSight does not connect to your hosts for
+sends the result (see [ZABBIX-KEYS.md](ZABBIX-KEYS.md), "Cryptography inventory"). PatchSight does not connect to your hosts for
 this. A host without a current scan is UNKNOWN (not covered). This is never clean.
 The section is off by default.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `enabled` | bool | `false` | Turns the crypto inventory on. PatchSight then reads the item and rates the data with the policy. |
+| `enabled` | bool | `false` | Turns the cryptography inventory on. PatchSight then reads the item and rates the data with the policy. |
 | `agent_max_age` | duration | `"72h"` | How old the scan of a host may be. An older scan makes the host not covered. 24h to 720h. |
 | `network_probe` | bool | not set | The optional network probe, where PatchSight connects to the hosts itself (handshake only). Not set: the probe runs as in older versions and PatchSight logs a warning at start (`patchsight doctor` shows it too). Set `false` after the Zabbix agent rollout. `true` keeps it on without the warning. This probe will be removed in a later version. |
 
 These keys apply only to the network probe (`network_probe` not `false`): `tls_ports`, `starttls_ports`, `ssh_ports`, `targets`,
 `deep`, `concurrency`, `timeout`, `interval`, `jitter`, `probe_public`, `public_include` and `exclude`.
-`targets` with `network_probe = false` is an error. The key `replace_default_rules` and the `[[crypto.rule]]` blocks apply to
+`exclude` takes host names, addresses or CIDRs. An excluded host is not probed. It stays visible: `/cryptography` and `patchsight doctor`
+show it as "excluded", not as a gap. A host that is off (no report for over 24 hours) needs no entry: it shows as "offline" and gives no
+warning. The default is an empty list.
+`targets` with `network_probe = false` is an error. The key `replace_default_rules` and the `[[cryptography.rule]]` blocks apply to
 all data. All keys, with their defaults and limits, are in [config.example.toml](../config.example.toml) and
 [CRYPTO-EXPOSURE.md](CRYPTO-EXPOSURE.md).
 
 The upgrade changes nothing for an existing config: with `enabled = true` and no `network_probe`, the probe keeps running. Set `network_probe = false` when the agent data is complete.
+
+## `[app_plugins]`: plugins of web applications
+
+Why: most vulnerabilities of web applications are in their plugins, themes and modules (WordPress, Drupal, Nextcloud, GLPI, Joomla, Moodle). No package manager knows them. This section keeps the plugin rows that the host job reports in the Zabbix item `patchsight.lang` and shows them on the host page. The job must also run with `PW_PLUGINS=1` (docs/ZABBIX-KEYS.md, "Plugins of web applications").
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Keeps and shows the plugin rows. If it is off, PatchSight drops them. |
+
+No advisory source exists for plugins yet. Each plugin is therefore "Not scanned", never clean.
 
 ## `[firmware]`: firmware inventory
 
@@ -731,9 +823,25 @@ without a current scan is not covered. This is never "up to date". The section i
 | `enabled` | bool | `false` | Turns the firmware inventory on. PatchSight then reads the item. |
 | `agent_max_age` | duration | `"72h"` | How old the scan of a host may be. An older scan makes the host not covered. 24h to 720h. |
 
-## `[crypto_libs]`: crypto library list
+## `[kmod]`: kernel modules and NIC drivers
 
-Why: the page `/crypto/libraries` shows which hosts and images run which crypto library.
+Why: a kernel module that is built outside the kernel tree (DKMS, vendor `.ko` file) and that no package owns is not
+covered by any CVE scan. With this section on, PatchSight shows such a module on the host as "not scanned" and counts it
+as not covered. See [KMOD.md](KMOD.md).
+
+The data comes from the Zabbix item `patchsight.kmod` (see [ZABBIX-KEYS.md](ZABBIX-KEYS.md), "Kernel modules and NIC
+drivers"). PatchSight does not connect to your hosts for this. A host without a current list is not covered. This is never
+"clean". The section is off by default.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Turns the kernel module inventory on. PatchSight then reads the item. |
+| `agent_max_age` | duration | `"48h"` | How old the list of a host may be. An older list makes the host not covered. 6h to 720h. |
+
+## `[cryptography_libs]`: cryptography library list
+
+Why: the page `/cryptography/libraries` shows which hosts and images run which cryptography library.
+Old name: `[crypto_libs]` (and `[[crypto_libs.family]]`). It still works with a deprecation line. If both names are set, PatchSight does not start.
 The list of package names is built in and on by default. Change it here.
 See [CRYPTO-LIBRARIES.md](CRYPTO-LIBRARIES.md).
 
@@ -741,6 +849,12 @@ See [CRYPTO-LIBRARIES.md](CRYPTO-LIBRARIES.md).
 - `[[crypto_libs.family]]`: add a family, or replace the built-in family of the same name.
   `name` is required. `os`, `pypi`, `npm`, `composer`, `golang`, `java`, `cargo` and `nuget` are lists of package names.
   A name can end in one `*` to match a prefix. Case does not matter.
+
+## Agent switch: `PW_LANG_BINARIES` (language scan on the host)
+
+This is not a setting of PatchSight. It is a switch of the host job `pw-lang-scan` (Zabbix agent bundle). Why: Go and Rust programs that were copied to a host have no lockfile, so the normal scan does not see them.
+
+Off by default. To switch it on, write `PW_LANG_BINARIES=1` in `/etc/patchsight/lang-scan.env` on the host. The job then reads the build info of Go programs (including the Go version, matched as module `stdlib`) and the `.dep-v0` section of Rust programs built with cargo-auditable. A Go or Rust program without a readable list shows as "not scanned". Details: [ZABBIX-KEYS.md](ZABBIX-KEYS.md), section "Compiled Go and Rust programs".
 
 ## External assets (`assets_file`)
 

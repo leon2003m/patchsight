@@ -54,7 +54,7 @@ The hostname is the container name, which is the Zabbix host name.) Their apt so
 `pw-debian13` additionally runs Docker (Debian `docker.io` + compose v2) with two
 stacks under `/opt/docker`: `demo` (image `registry:5000/demo:${DEMO_VERSION}`,
 `.env` has `DEMO_VERSION=1.0`) and `socket-proxy` (tecnativa/docker-socket-proxy
-`v0.5.0`, containers+images GET only, on `127.0.0.1:2375` inside the target). The
+`v0.5.0`, on `127.0.0.1:2375` inside the target; INSECURE LEGACY, see `pw-docker-containers.sh` below). The
 agent's docker script reads `/etc/patchsight/docker-host` and uses that proxy, so
 the `zabbix` user is not in the docker group.
 
@@ -182,10 +182,16 @@ All are `bash`, `set -euo pipefail`, read-only, run as the unprivileged `zabbix`
   `/usr/local/lib/patchsight/`, add the `UserParameter=patchsight.virt.machine` line of `patchsight.conf`, restart the
   agent, and add the Zabbix item `patchsight.virt.machine` (text, active, 1h; in `zabbix/patchsight-template.yaml`) to
   the hosts. Until then VM and physical hosts show as "unknown" in the machine type filter.
-* `pw-docker-containers.sh`: container list/inspect + image inspect, read-only. The
-  `zabbix` user must **not** be in the `docker` group. Instead
-  `/etc/patchsight/docker-host` points at a read-only socket proxy (lab:
-  `tcp://127.0.0.1:2375`, tecnativa/docker-socket-proxy with `CONTAINERS=1 IMAGES=1 POST=0`).
+* `pw-docker-containers.sh`: container list, compose labels and RepoDigests, read-only. The
+  `zabbix` user must **not** be in the `docker` group. The secure source is the PatchSight Docker info
+  service (`cmd/pw-docker-info` with `agent/pw-docker-info.socket` and `.service`; socket
+  `/run/patchsight/docker.sock`). It never returns container environment variables. The legacy source
+  `/etc/patchsight/docker-host` (a generic Docker socket proxy, for example tecnativa or linuxserver
+  socket-proxy; lab: `tcp://127.0.0.1:2375`) is **insecure**: it leaks container secrets. The script
+  warns on stderr when it uses it. The lab target still uses the legacy proxy (tests cover that path).
+  To try the service in the lab: `make build-docker-info`, copy `bin/pw-docker-info` to
+  `/usr/local/lib/patchsight/` in `pw-debian13`, copy the two unit files to `/etc/systemd/system/`, and run
+  `systemctl enable --now pw-docker-info.socket`. Self-test: `bash scripts/test-pw-docker-info-service.sh`.
   A daemon that is unreachable makes the item *unsupported* instead of reporting an
   empty list. `image_digest` is the RepoDigest of the running image whose repository
   matches the image reference.

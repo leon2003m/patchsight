@@ -39,10 +39,10 @@ func (s *Store) carryStaleContainers(ctx context.Context, tx *sql.Tx, hosts []Ho
 			}
 			continue
 		}
-		cs, err := queryAllTx(ctx, tx, `SELECT name,image_ref,image_digest,compose_project,state,scan_ref,skip_reason,compose_working_dir,compose_config_files,stale_since
+		cs, err := queryAllTx(ctx, tx, `SELECT name,image_ref,image_digest,compose_project,state,scan_ref,skip_reason,compose_working_dir,compose_config_files,stale_since,registry_digest,registry_ref
  FROM containers WHERE host=? ORDER BY name`,
 			func(r *sql.Rows, c *inventory.Container) error {
-				return r.Scan(&c.Name, &c.ImageRef, &c.ImageDigest, &c.ComposeProject, &c.State, &c.ScanRef, &c.SkipReason, &c.ComposeWorkingDir, &c.ComposeConfigFiles, &c.StaleSince)
+				return r.Scan(&c.Name, &c.ImageRef, &c.ImageDigest, &c.ComposeProject, &c.State, &c.ScanRef, &c.SkipReason, &c.ComposeWorkingDir, &c.ComposeConfigFiles, &c.StaleSince, &c.RegistryDigest, &c.RegistryRef)
 			}, h.Name)
 		if err != nil {
 			return nil, err

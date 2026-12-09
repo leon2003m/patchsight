@@ -1,0 +1,22 @@
+{{define "content"}}
+{{with .Conf}}
+<p><a href="/hosts/{{.Host | pathesc}}/software?origin=unmanaged">Back to the software of {{.Host}}</a></p>
+<div class="card"><div class="ch"><h2>{{if .Editing}}Confirmed product{{else}}Confirm what this is{{end}}</h2></div>
+<div class="cb">
+<p>PatchSight cannot tell what the {{if eq .Kind "file"}}file{{else if eq .Kind "kmod"}}kernel module{{else}}program{{end}} <code>{{.Path}}</code> is. Name the product and version, and PatchSight matches them against the NVD by CPE. Until an admin confirms it, the entry stays <strong>not covered</strong>, never clean. The product and version are what you say they are: PatchSight does not check them on the host.</p>
+{{range .Hints}}<div class="note warn"><strong>Same name.</strong> {{.}}</div>
+{{end}}{{if .Editing}}<p><strong>Last confirmed {{ts .C.ConfirmedAt}} by {{.C.ConfirmedBy}}.</strong> <a href="{{confpath .C.ID}}">Details</a></p>{{end}}
+<form method="post" action="/hosts/{{.Host | pathesc}}/confirm" class="filter vfilter">
+<input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="path" value="{{.Path}}">
+<label class="w2">Product name <input name="product" value="{{.Product}}" maxlength="120" required placeholder="OpenSSH"></label>
+<label>CPE vendor <input name="vendor" value="{{.Vendor}}" maxlength="64" required placeholder="openbsd" pattern="[a-z0-9][a-z0-9_.~+%\-]*"></label>
+<label>CPE product <input name="cpe_product" value="{{.CPEProduct}}" maxlength="64" required placeholder="openssh" pattern="[a-z0-9][a-z0-9_.~+%\-]*"></label>
+<label>Version <input name="version" value="{{.Version}}" maxlength="64" required placeholder="9.6p1"></label>
+<fieldset><legend>Applies to</legend>
+<label><input type="radio" name="scope" value="host"{{if not .AllHosts}} checked{{end}}> this host only ({{.Host}})</label>
+<label><input type="radio" name="scope" value="all"{{if .AllHosts}} checked{{end}}> this path on every host of the same tenant</label></fieldset>
+<p><small>Vendor and product are the names in the NVD CPE dictionary (<code>cpe:2.3:a:<em>vendor</em>:<em>product</em></code>), lower case, no colon and no space. The version is free text.</small></p>
+<div class="factions"><button type="submit">{{if .Editing}}Save{{else}}Confirm{{end}}</button></div>
+</form></div></div>
+{{end}}
+{{end}}

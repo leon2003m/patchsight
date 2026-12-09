@@ -16,6 +16,10 @@ elif command -v zypper >/dev/null 2>&1; then
   zypper --non-interactive --quiet install "$py" sudo tree "$@"
 elif command -v apk >/dev/null 2>&1; then
   apk add --quiet "$py" sudo tree "$@"
+elif command -v pacman >/dev/null 2>&1; then
+  # Arch is rolling: the image tag is old, so synchronise and upgrade first (a partial upgrade is not supported).
+  pacman -Syu --noconfirm --quiet
+  pacman -S --noconfirm --quiet --needed "$py" sudo tree "$@"
 else
   echo "prep: no known package manager" >&2
   exit 1

@@ -16,7 +16,7 @@ func TestLangSection(t *testing.T) {
 	ctx := context.Background()
 	// Nothing delivered: unknown, never "none found".
 	body := do(e, "GET", "/hosts/web1/software", viewer, nil).Body.String()
-	if !strings.Contains(body, "Python, npm and composer packages") || !strings.Contains(body, "Not delivered by the host") {
+	if !strings.Contains(body, "Python, npm, composer, Cargo, Go and Maven packages") || !strings.Contains(body, "Not delivered by the host") {
 		t.Errorf("unknown lang state not shown:\n%s", body)
 	}
 	if strings.Contains(body, "None found") {

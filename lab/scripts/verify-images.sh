@@ -16,7 +16,12 @@
 #   demo-demo-1      registry:5000/demo:1.0       busybox, Trivy finds no OS and no packages -> NOT covered (no-os-no-packages),
 #                    never "scanned, 0 CVEs"
 #   pw-foreign-demo  foreign.example/vuln/app:1   same image, foreign registry                 -> not scanned
-#   pw-local-demo    pw-local/app:1               docker commit, no RepoDigest                 -> not scanned
+#   pw-local-demo    pw-local/app:1               docker commit of the alpine image, no RepoDigest -> scanned from the package list of the host
+#                    (item patchsight.docker.image.pkgs, Alpine apk); without that item: not scanned (no registry digest)
+#   pw-localdeb-demo pw-local/deb:1               built on the host from debian:11, no RepoDigest  -> scanned from the package list of the
+#                    host (patchsight.docker.image.pkgs): findings shown, NOT covered (limit local-os-packages-only), source "from package
+#                    list (locally built)". Needs the new template item in the lab Zabbix (zabbix-import-templates.sh) and internet for the
+#                    base image; without the base image this part is skipped and says so.
 # Not covered here: registry credentials and https registries, see verify-registry-auth.sh.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
@@ -32,8 +37,8 @@ dock() { docker exec "$T" "$@"; }
 W=$(mktemp -d)
 cleanup() {
   docker rm -f "$C" >/dev/null 2>&1
-  for n in pw-vuln-demo pw-foreign-demo pw-local-demo; do dock docker rm -f "$n" >/dev/null 2>&1; done
-  dock docker rmi pw-local/app:1 foreign.example/vuln/app:1 >/dev/null 2>&1
+  for n in pw-vuln-demo pw-foreign-demo pw-local-demo pw-localdeb-demo; do dock docker rm -f "$n" >/dev/null 2>&1; done
+  dock docker rmi pw-local/app:1 pw-local/deb:1 foreign.example/vuln/app:1 >/dev/null 2>&1
   rm -rf "$W"
 }
 trap cleanup EXIT
@@ -48,6 +53,13 @@ docker run --rm -v pwlab_trivy-cache:/c:ro --entrypoint test "$TRIVY_IMAGE" -s /
 docker exec -i "$T" sh -c 'cat >/usr/local/lib/patchsight/pw-docker-containers.sh' <agent/pw-docker-containers.sh \
   || { bad "cannot install the current agent script on $T"; exit 1; }
 
+# The item of the locally built images: the script, the UserParameter and the agent restart (the template item
+# comes with zabbix-import-templates.sh).
+docker exec -i "$T" sh -c 'cat >/usr/local/lib/patchsight/pw-docker-image-pkgs.sh && chmod 755 /usr/local/lib/patchsight/pw-docker-image-pkgs.sh' <agent/pw-docker-image-pkgs.sh \
+  || { bad "cannot install pw-docker-image-pkgs.sh on $T"; exit 1; }
+dock sh -c 'grep -qs "patchsight.docker.image.pkgs" /etc/zabbix/zabbix_agent2.d/*.conf || { echo "UserParameter=patchsight.docker.image.pkgs,/usr/local/lib/patchsight/pw-compress.sh pw-docker-image-pkgs.sh" >> /etc/zabbix/zabbix_agent2.d/patchsight-image-pkgs.conf; systemctl restart zabbix-agent2; }' \
+  && ok "agent item patchsight.docker.image.pkgs installed on pw-debian13" || bad "cannot configure the image package item"
+
 # Three containers: allowlisted by digest, foreign registry, locally built.
 dock docker run -d --name pw-vuln-demo registry:5000/vulndemo:1.0 >/dev/null 2>&1 \
   && ok "started pw-vuln-demo from registry:5000/vulndemo:1.0 on pw-debian13" || bad "cannot start pw-vuln-demo (run scripts/push-demo-images.sh)"
@@ -55,6 +67,11 @@ dock docker tag registry:5000/vulndemo:1.0 foreign.example/vuln/app:1
 dock docker run -d --name pw-foreign-demo foreign.example/vuln/app:1 >/dev/null 2>&1 || bad "cannot start pw-foreign-demo"
 dock docker commit pw-vuln-demo pw-local/app:1 >/dev/null 2>&1
 dock docker run -d --name pw-local-demo pw-local/app:1 >/dev/null 2>&1 || bad "cannot start pw-local-demo"
+LOCALDEB=0
+if printf 'FROM debian:11\nRUN echo built-on-the-host > /marker\n' | docker exec -i "$T" docker build -q -t pw-local/deb:1 - >/dev/null 2>&1 \
+   && dock docker run -d --name pw-localdeb-demo pw-local/deb:1 sleep 3600 >/dev/null 2>&1; then
+  LOCALDEB=1; ok "started pw-localdeb-demo (built on pw-debian13 from debian:11)"
+else echo "SKIP  pw-localdeb-demo: cannot build pw-local/deb:1 (no debian:11 base image / no internet): the package list scan is not checked"; fi
 
 install -m 600 .secrets/zabbix.token "$W/zabbix.token"
 cat >"$W/config.toml" <<EOF
@@ -106,13 +123,28 @@ grep -qE '<td class="num">[1-9][0-9]*</td>' <<<"$r" && ok "severity counts of pw
 sec=$(sed -n '/<h2 id="containers">/,/<h2>Installed packages/p' <<<"$PAGE" | awk '/CVE\(s\) in pw-vuln-demo/{p=1} p')
 grep -qE 'CVE-[0-9]{4}-[0-9]+' <<<"$sec" && ok "CVE ids listed for pw-vuln-demo" || bad "no CVE ids for pw-vuln-demo"
 
+# Both images are alpine (same as vulndemo). With the package list item they are scanned from that list, and NOT covered
+# (only OS packages, limit local-os-packages-only): the foreign registry is not allowed, the local build has no digest. Without
+# the item they are not scanned, with no counts. Never "scanned" and never clean.
 for spec in "pw-foreign-demo:allowlist" "pw-local-demo:no registry digest"; do
   name=${spec%%:*}; why=${spec#*:}; r=$(row "$name")
-  if grep -qF 'not scanned' <<<"$r" && grep -qF "$why" <<<"$r" && ! grep -qF '<td class="num">' <<<"$r"; then
+  if grep -qF 'not scanned' <<<"$r" && grep -qE "$why" <<<"$r" && ! grep -qF '<td class="num">' <<<"$r"; then
     ok "$name: shown as not scanned ($why), no counts"
+  elif grep -qF 'not covered</span>:' <<<"$r" && grep -qF '<code>local-os-packages-only</code>' <<<"$r" && ! grep -qF '<td>scanned</td>' <<<"$r"; then
+    ok "$name: scanned from the package list of the host and NOT covered (local-os-packages-only)"
   else bad "$name row: $r"; fi
 done
-! grep -qE 'CVE\(s\) in pw-(foreign|local)-demo' <<<"$PAGE" && ok "no CVE list for the not-scanned containers" || bad "CVE list for a not-scanned container"
+
+# A locally built Debian image: no registry digest, scanned from the OS package list the host reported. Its findings are shown,
+# and it is NOT covered (only OS packages are matched), so it is never "scanned" without the limit.
+if [ "$LOCALDEB" = 1 ]; then
+  for _ in $(seq 40); do PAGE=$(page); done_row "$(row pw-localdeb-demo)" && break; sleep 10; done
+  r=$(row pw-localdeb-demo)
+  if grep -qF 'not covered</span>:' <<<"$r" && grep -qF '<code>local-os-packages-only</code>' <<<"$r" && grep -qF 'from package list (locally built)' <<<"$r" && ! grep -qF '<td>scanned</td>' <<<"$r"; then
+    ok "pw-localdeb-demo (built on the host) was scanned from its package list and is NOT covered: limit local-os-packages-only"
+  else bad "pw-localdeb-demo: expected not covered with local-os-packages-only: $r"; fi
+  grep -qE '[0-9]+ CVE\(s\) in pw-localdeb-demo' <<<"$PAGE" && ok "pw-localdeb-demo lists CVEs from the package list" || bad "no CVEs for pw-localdeb-demo (debian:11 packages are old: findings are expected)"
+fi
 
 # The stack's own demo container (busybox) is from the same registry. Trivy lists no OS and no result section
 # for it: nothing was judged, so it is NOT covered (never "scanned, 0 CVEs").
@@ -127,7 +159,6 @@ vulns() { docker exec "$C" wget -qO- --header 'X-Forwarded-User: lab' --header '
 V=$(vulns "&location=container")
 grep -qF '<td>container pw-vuln-demo<br>' <<<"$V" && ok "/vulns?location=container lists rows located in container pw-vuln-demo" || bad "/vulns: no container pw-vuln-demo rows"
 ! grep -qF '<td>host package</td>' <<<"$V" && ok "/vulns?location=container shows no host package rows" || bad "/vulns?location=container shows host rows"
-! grep -qE '<td>container pw-(foreign|local)-demo<br>' <<<"$V" && ok "/vulns has no rows for the not-scanned containers" || bad "/vulns lists a not-scanned container"
 grep -qE '<strong>[1-9][0-9]* container\(s\)</strong> on the selected hosts are <strong>not scanned' <<<"$V" \
   && ok "/vulns says how many containers are not scanned" || bad "/vulns: no not-scanned count"
 

@@ -514,7 +514,7 @@ Every `not_found` result has a `caveat`. The caveat says these things:
 - The answer means "not in our findings", never "safe".
 - The scanner database may not know a very new CVE.
 - It names (bounded) the hosts whose `coverage_state` is not `ok`. These are hosts with unknown or limited scans, stale data, a failed newest scan or no scan.
-- It names the applications that are not covered (no CVE source).
+- It names the applications that are not scanned (no CVE source).
 
 The same lists are in the top-level `coverage` object.
 
@@ -581,7 +581,7 @@ Inside a bucket, these keys decide, in this order. The marker "stage 2" shows wh
 5. **EPSS** (stage 2): the highest score among the targets, rounded to 2 decimals (higher first). No data counts as 0.
 6. The worst severity (CRITICAL, HIGH, MEDIUM, LOW, unknown).
 7. Fix certainty. A proposal with a certain fix ranks before a proposal where the fix is a guess or "check manually". A fix is certain when all of this is true:
-   - Every target has one clear fixed version that is newer than the installed one (`fixplan.ChooseTarget` gives no note).
+   - Every target has one clear fixed version that is newer than the installed one (`fixplan.ChooseTargetFor` gives no note).
    - Apt on the host offers this version.
    - The fix is no kernel ABI package and no obsolete-release package.
    - The apt data of the host is current. See "Fix plan" below.

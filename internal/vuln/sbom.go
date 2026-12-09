@@ -88,7 +88,7 @@ func BuildSBOMs(os inventory.OS, pkgs []inventory.Package, lang []inventory.Lang
 	}
 	var light, heavy []inventory.Package
 	for _, p := range pkgs {
-		if heavySource(p) {
+		if heavySource(p) || (os.PackageFormat() == inventory.FormatRPM && rpmHeavySource(p)) {
 			heavy = append(heavy, p)
 		} else {
 			light = append(light, p)
@@ -123,6 +123,12 @@ func BuildSBOMs(os inventory.OS, pkgs []inventory.Package, lang []inventory.Lang
 }
 
 func buildSBOM(os inventory.OS, pkgs []inventory.Package, lang []inventory.LangPackage) ([]byte, error) {
+	if os.PackageFormat() == inventory.FormatRPM {
+		return buildRPMSBOM(os, pkgs, lang)
+	}
+	if os.ID == inventory.OSAlpine {
+		return buildAPKSBOM(os, pkgs)
+	}
 	b := bom{BOMFormat: "CycloneDX", SpecVersion: "1.6", Version: 1,
 		Components: []component{{BOMRef: "os", Type: "operating-system", Name: os.ID, Version: os.Version}}}
 	distro := os.ID + "-" + os.Version
@@ -142,6 +148,12 @@ func buildSBOM(os inventory.OS, pkgs []inventory.Package, lang []inventory.LangP
 		}
 		b.Components = append(b.Components, c)
 	}
+	appendLang(&b, lang)
+	return json.Marshal(b)
+}
+
+// appendLang adds the language packages as pkg:pypi / pkg:npm / pkg:composer / pkg:cargo / pkg:golang / pkg:maven components.
+func appendLang(b *bom, lang []inventory.LangPackage) {
 	for i, l := range lang {
 		purl := langPURL(l)
 		if purl == "" {
@@ -150,12 +162,12 @@ func buildSBOM(os inventory.OS, pkgs []inventory.Package, lang []inventory.LangP
 		b.Components = append(b.Components, component{BOMRef: fmt.Sprintf("lang-%d", i), Type: "library",
 			Name: l.Name, Version: l.Version, PURL: purl})
 	}
-	return json.Marshal(b)
 }
 
 // langPURL builds the purl of a language package per the purl spec: pypi names
 // are lowercased with runs of -_. folded to '-'; the '@' of an npm scope is
-// percent-encoded (pkg:npm/%40scope/name@1.0); composer is pkg:composer/vendor/name@1.0.
+// percent-encoded (pkg:npm/%40scope/name@1.0); composer is pkg:composer/vendor/name@1.0; cargo pkg:cargo/name@1.0; golang
+// pkg:golang/github.com/org/mod@v1.0.0; maven pkg:maven/group/artifact@1.0.
 // "" for an unknown ecosystem or a package without a usable version.
 func langPURL(l inventory.LangPackage) string {
 	if !l.Matchable() {
@@ -170,6 +182,17 @@ func langPURL(l inventory.LangPackage) string {
 		return "pkg:composer/" + escape(vendor) + "/" + escape(name) + "@" + escape(l.Version)
 	case inventory.EcoPyPI:
 		return "pkg:pypi/" + escape(pypiName(l.Name)) + "@" + escape(l.Version)
+	case inventory.EcoCargo:
+		return "pkg:cargo/" + escape(l.Name) + "@" + escape(l.Version)
+	case inventory.EcoGolang:
+		// pkg:golang/<namespace>/<name>: the module path splits at its last "/"
+		return "pkg:golang/" + escapePath(l.Name) + "@" + escape(l.Version)
+	case inventory.EcoMaven:
+		group, artifact, ok := strings.Cut(l.Name, ":")
+		if !ok {
+			return ""
+		}
+		return "pkg:maven/" + escape(group) + "/" + escape(artifact) + "@" + escape(l.Version)
 	case inventory.EcoNPM:
 		scope, name, ok := strings.Cut(l.Name, "/")
 		if !ok {
@@ -207,6 +230,15 @@ func splitEpoch(v string) (epoch, rest string) {
 		return e, r
 	}
 	return "", v
+}
+
+// escapePath escapes every segment of a "/"-separated path and keeps the "/".
+func escapePath(p string) string {
+	segs := strings.Split(p, "/")
+	for i, s := range segs {
+		segs[i] = escape(s)
+	}
+	return strings.Join(segs, "/")
 }
 
 // escape percent-encodes everything but the purl-safe characters. Package

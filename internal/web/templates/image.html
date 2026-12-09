@@ -3,7 +3,7 @@
 <p><a href="/containers">&lsaquo; All images</a></p>
 <div class="card"><div class="ch"><h2>Image</h2><span class="cnt">{{.UsesTotal}} container(s) on {{.Hosts}} host(s)</span></div>
 <dl class="kv">
-<div><dt>Digest</dt><dd><code>{{.Digest}}</code></dd></div>
+<div><dt>Digest</dt><dd><code>{{.Digest}}</code>{{if .Local}} <small>from package list (locally built), not a registry digest</small>{{end}}</dd></div>
 <div><dt>Reference{{if gt (len .Refs) 1}}s{{end}}</dt><dd>{{range .Refs}}<div class="wr">{{.}}</div>{{end}}</dd></div>
 <div><dt>Scan</dt><dd>{{if eq .Scan "scanned"}}scanned{{else if eq .Scan "limited"}}<span class="warn">scanned, not fully covered</span>{{else if eq .Scan "missing"}}<span class="warn"><strong>not in registry</strong></span>{{else}}<span class="warn">not scanned ({{.Scan}})</span>{{end}}{{with .Reason}} <small>{{.}}</small>{{end}}</dd></div>
 <div><dt>Last scan</dt><dd>{{if .ScannedAt}}{{ts .ScannedAt}}{{with .DBVersion}} <small>vulnerability database of {{ts .}}</small>{{end}}{{else}}<span class="unk">never</span>{{end}}</dd></div>
@@ -40,5 +40,14 @@
 {{else}}<p class="cb warn">This image has no scan result, so its findings are <strong>unknown</strong>. That is not the same as clean.</p>{{end}}
 </div>
 {{template "pager" $.List}}
+
+{{if or (eq .Scan "scanned") (eq .Scan "limited")}}<div class="card"><div class="ch"><h2>Language package findings</h2><span class="cnt">{{.LangTotal}} open</span></div>
+<p class="cb"><small>Findings in packages inside the image that the OS package manager does not own (Python, Node, PHP, Java, Go, Rust ...). They count in the totals above and in /vulns, like the OS findings. A new image fixes them, never an apt update.</small>{{if .LangTotal}} <span class="vc"><span class="vt">{{.LangTotal}}</span> {{template "sevchips" .LangSeverities}}</span>{{end}}</p>
+{{if .LangFindings}}<div class="tw"><table class="compact">
+<tr><th>Severity</th><th>CVE</th><th>Ecosystem</th><th>Package</th><th>Fixed in</th><th>Location</th></tr>
+{{range .LangFindings}}<tr><td data-label="Severity">{{.Severity}}</td><td data-label="CVE"><a href="/cves/{{.VulnID}}">{{.VulnID}}</a></td><td data-label="Ecosystem">{{.Ecosystem}}</td><td class="wr" data-label="Package">{{.Pkg}} <small><code>{{.Installed}}</code></small></td><td data-label="Fixed in">{{if .Fixed}}<code>{{.Fixed}}</code>{{else}}<span class="unk">no fix</span>{{end}}</td><td class="wr" data-label="Location"><small>{{.Path}}</small></td></tr>{{end}}
+</table></div>
+{{else}}<p class="cb">No open language package findings in this scan.</p>{{end}}
+</div>{{end}}
 {{end}}
 {{end}}

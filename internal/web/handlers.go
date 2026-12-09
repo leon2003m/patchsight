@@ -27,7 +27,10 @@ import (
 
 // pageData is the data for all templates; each page uses the fields it needs.
 type pageData struct {
-	Title string
+	// Conf and ConfList: the pages of confirmed unmanaged software.
+	Conf     *confView
+	ConfList []store.UnmanagedConfirmation
+	Title    string
 	// TabTitle is put before Title in the browser title (host sub-pages); Crumb
 	// is the host name of the breadcrumb line above the heading ("" = none).
 	TabTitle, Crumb string
@@ -82,6 +85,8 @@ type pageData struct {
 	ApprovalsOn bool
 	AssetsOn    bool
 	HistoryOn   bool
+	CryptoOn    bool
+	FirmwareOn  bool
 	Assets      []assetfeed.AssetView
 	// AssetIDs, AssetTenants and TenantsRequired feed the checks of the add-asset panel
 	// (space-separated in data attributes): ids already used by assets the user sees, the
@@ -113,6 +118,10 @@ type pageData struct {
 	// Uninventoried: Zabbix hosts without PatchSight items (hosts page). Not in Hosts, the charts
 	// or any coverage number.
 	Uninventoried []store.UninvHost
+	// UninvAsset: for a host of Uninventoried (by Zabbix id), the id of the asset that names
+	// it in the assets file. Set only when the assets file is on; a host not in it is listed
+	// as not covered.
+	UninvAsset map[string]string
 	// UpdateOn: the update coverage check is configured. UpdateV holds the
 	// verdict per host name of the hosts list; UpdateMissing counts the
 	// NOT COVERED hosts among the visible ones; FilterUpdate is the active
@@ -282,7 +291,7 @@ type pageData struct {
 	// AI hint (part 2) of the assessment page.
 	AI *aiView
 
-	// /crypto/libraries and /crypto/library (crypto.go).
+	// /cryptography/libraries and /cryptography/library (crypto.go).
 	CryptoLibs *cryptoLibsPage
 	CryptoLib  *cryptoLibPage
 	// /package (package_detail.go).
@@ -308,6 +317,9 @@ type pageData struct {
 	Sources   store.SourceList
 	Source    store.SourceDetail
 	SourceTab string
+	// KnownSources (list, by source name) and KnownSource (detail): known third-party repository labels.
+	KnownSources map[string]*knownTag
+	KnownSource  *knownTag
 
 	// Funnel is the three-level summary at the top of /vulns; FunnelBase is the
 	// per-finding list with the filters of the funnel (host, subnet, type or
@@ -427,6 +439,14 @@ func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request, sess Sessio
 	hosts := page.Hosts
 	d := s.base(sess, "Hosts")
 	d.Uninventoried = page.Uninventoried
+	if s.assets {
+		d.UninvAsset = map[string]string{}
+		for _, h := range page.Uninventoried {
+			if id := cmp.Or(s.assetHosts[h.ZabbixName], s.assetHosts[h.Name]); id != "" {
+				d.UninvAsset[h.ZabbixID] = id
+			}
+		}
+	}
 	s.assetLine(r, &d, s.scopeOf(sess.Identity).Store())
 	d.Networks = seenNetworks(hosts)
 	names := s.readFilters(r, &d, hosts)
@@ -1110,7 +1130,7 @@ func (s *Server) handleProposalApprove(w http.ResponseWriter, r *http.Request, s
 		// Same rule as the disabled button on the page: a plan that installs nothing is not approved.
 		plan := s.proposalPlan(r.Context(), s.scopeOf(sess.Identity).Store(), p)
 		if _, _, none := planFacts(p.Targets, plan); none {
-			return "Nothing to install: apt offers none of the target versions on this host. Nothing was approved or recorded.", false
+			return "Nothing to install: the package manager (apt, or checkupdates on Arch Linux) offers none of the target versions on this host. Nothing was approved or recorded.", false
 		}
 		return "", true
 	})

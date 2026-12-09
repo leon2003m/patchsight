@@ -490,7 +490,7 @@ type HostItem struct {
 	VulnTotal         int      `json:"vuln_total" jsonschema:"open findings of the host's OS packages only (not container images: see image_vuln_*)"`
 	VulnCritical      int      `json:"vuln_critical" jsonschema:"critical findings of the host's OS packages only (not container images)"`
 	VulnHigh          int      `json:"vuln_high" jsonschema:"high findings of the host's OS packages only (not container images)"`
-	VulnNoFix         int      `json:"vuln_no_fix" jsonschema:"findings of the host's OS packages only that have no fix yet. Container image findings are not counted here: see image_vuln_fixable and list_fix_actions"`
+	VulnNoFix         int      `json:"vuln_no_fix" jsonschema:"findings of the host's OS packages only that have no fix yet. A finding whose package has an apt update from a security source counts as fixable, even if the scanner lists no fixed version (inferred fix). Container image findings are not counted here: see image_vuln_fixable and list_fix_actions"`
 	ImageVulnTotal    int      `json:"image_vuln_total" jsonschema:"open findings in the images of the containers that run on the host, one per container and finding, not_affected assessments taken out. Not part of vuln_total"`
 	ImageVulnCritical int      `json:"image_vuln_critical" jsonschema:"critical findings counted in image_vuln_total"`
 	ImageVulnHigh     int      `json:"image_vuln_high" jsonschema:"high findings counted in image_vuln_total"`

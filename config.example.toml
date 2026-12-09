@@ -121,6 +121,20 @@ password_file = ""              # file with its password; required with username
 credential_registry = ""        # the ONE registry that account belongs to (must be in registries;
                                 # default: the first entry). Other registries are scanned anonymously.
 allow_http = false              # lab only: plain-http registry (also skips TLS verification)
+# One account per registry. Use this form when you have more than one private registry.
+# Each registry gets ONLY its own account; every other registry is scanned anonymously.
+# "registry" must be in registries (host or host:port, no duplicates). The username and
+# password_file keys above are a shorthand for one entry; do not use both forms for the
+# same registry. ca_file is optional: a PEM file with an internal CA for that registry only.
+# [[images.credentials]]
+# registry = "harbor.example:443"
+# username = "robot$patchsight"
+# password_file = "secrets/harbor_password"
+# ca_file = "secrets/internal-ca.pem"
+# [[images.credentials]]
+# registry = "ghcr.io"
+# username = "pull-user"
+# password_file = "secrets/ghcr_token"
 # Pull-through proxy-cache projects (e.g. Harbor) for registries that are NOT allowed
 # above. An image of such a registry is scanned through the proxy: same repository path
 # and the SAME DIGEST (no digest = not covered; a tag is never scanned through a proxy).
@@ -191,10 +205,13 @@ password_file = ""              # e.g. "secrets/smtp_password"; needed with user
 from = ""                       # e.g. "patchsight@example.org"
 to = []                         # e.g. ["ops@example.org"]
 
-# Weekly digest: one summary mail per week to the [notify.email] recipients. Off by default.
-# Needs [notify] enabled and [notify.email]. The time is UTC. See docs/CONFIG.md.
+# Weekly digest: one summary per week to the [notify.email] recipients and, with matrix = true,
+# a short digest to the [notify.matrix] room. Off by default.
+# Needs [notify] enabled and [notify.email] and/or matrix = true. The time is UTC. See docs/CONFIG.md.
 [notify.digest]
 enabled = false
+matrix = false                  # also send a short digest to [notify.matrix]
+# email = false                 # do not send the mail although [notify.email] is set
 weekday = "monday"              # monday ... sunday
 hour = 8                        # 0-23, UTC
 top = 10                        # length of the top lists, 1-50
@@ -219,6 +236,12 @@ rest_days = 90                  # all other tiers
 # name = "Company crypto"
 # os = ["libcompany-crypto*"]
 # pypi = ["company-crypto"]
+
+# Known third-party package repositories (docs/REFERENCE.md "Known third-party repositories"). The built-in list
+# (Docker, Grafana, PostgreSQL PGDG, Zabbix) is always active and only adds a label; it never covers a package.
+# "file" is an optional TOML file with [[source]] blocks that adds to, replaces or removes entries.
+# [known_repos]
+# file = "/etc/patchsight/known-repos.toml"
 
 # Matrix chat bot (docs/REFERENCE.md "Chat questions (Matrix)"): answers a message with a CVE id
 # (and, with article_domains, a link to an advisory) in the Matrix rooms of
@@ -446,6 +469,13 @@ refresh = "24h"                 # 1h..168h; a feed counts as stale after 3 x thi
 [crypto]
 enabled = false
 # agent_max_age = "72h"         # 24h..720h; a host scan older than this makes the host not covered
+
+# Kernel modules and NIC drivers from the hosts (docs/KMOD.md), delivered by the Zabbix item patchsight.kmod.
+# A module that is built outside the kernel tree (DKMS, vendor .ko) and that no package owns is shown on the
+# host as "not scanned". PatchSight connects to no host for this. Off by default.
+[kmod]
+enabled = false
+# agent_max_age = "48h"         # 6h..720h; a list older than this makes the host not covered
 # network_probe = true          # Not set = the PatchSight network probe still runs (old behaviour) and a warning is logged.
                                 # Set false after the Zabbix agent rollout (hosts then send their own data). true = on.
                                 # The keys below (tls_ports ... exclude, and targets) only apply to this probe;
@@ -489,6 +519,15 @@ redhat_per_minute = 20          # 1..120 queries per minute
 ubuntu_url = ""                 # e.g. "https://ubuntu.com/security/cves/" (one query per CVE with findings on Ubuntu hosts)
 ubuntu_per_minute = 20          # 1..120 queries per minute
 refresh = "24h"                 # 1h..168h; Debian is downloaded, each Red Hat CVE asked again, this often
+# allow_http = false            # lab only
+
+# Arch Linux Security Tracker (docs/ZABBIX-KEYS.md, "Arch Linux hosts"): Trivy has no data for Arch Linux, so
+# PatchSight downloads the tracker (size capped, validated; a failed download keeps the last good data) and
+# matches it with the packages of Arch Linux hosts. Empty url = off (default): an Arch Linux host is then
+# NOT covered, never clean. The deploy template has the feed on.
+[arch]
+url = ""                        # e.g. "https://security.archlinux.org/issues/all.json"
+refresh = "24h"                 # 1h..168h; the data counts as stale after 3 x this long
 # allow_http = false            # lab only
 
 # Maintainer VEX (docs/MAINTAINER-VEX.md): Trivy applies the VEX statements that the
@@ -538,6 +577,12 @@ enabled = false
 listen = "unix:/run/patchsight/mcp.sock"   # must differ from listen and status_listen
 allow_nonloopback = false
 allowed_origins = []            # browser origins allowed to call it; MCP clients send no Origin
+
+# Plugins, themes and modules of web applications (WordPress, Drupal, Nextcloud, ...), reported by the lang job
+# of the hosts when it runs with PW_PLUGINS=1 (docs/ZABBIX-KEYS.md). No advisory source exists for them yet:
+# each one is listed as not scanned, never as clean. Off by default.
+[app_plugins]
+enabled = false
 
 # Firmware inventory from the hosts (docs/FIRMWARE.md): system BIOS/UEFI, BMC, NICs, disks and fwupd devices,
 # delivered by the Zabbix item patchsight.firmware. PatchSight connects to no host for this. A host without

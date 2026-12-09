@@ -39,6 +39,9 @@ type Scanner struct {
 	Interval time.Duration // rescan at least this often
 	Log      *slog.Logger
 	now      func() time.Time
+	// DebugDir, if set, keeps the last scanner input (CycloneDX) and a status summary of every host there
+	// (<host>.<n>.cdx.json, <host>.summary.json; 0600, package names and versions only). Off by default.
+	DebugDir string
 
 	textPrunedAt time.Time // last PruneCVEText (daily)
 }
@@ -83,6 +86,26 @@ func (s *Scanner) Once(ctx context.Context) {
 	for _, t := range targets {
 		if ctx.Err() != nil {
 			return
+		}
+		if t.OS.IsArch() {
+			continue // Trivy has no Arch Linux data: package archsec scans these hosts
+		}
+		if t.OS.ID == "" && t.OS.Pretty != "" {
+			// The host reports an OS that PatchSight has no package list or advisory data for.
+			s.Log.Warn("vulnerability scan skipped: OS not supported", "host", t.Name, "os", t.OS.Pretty)
+			if ferr := s.Store.SaveScanFailure(ctx, t.Name, "OS not supported ("+t.OS.Pretty+"): PatchSight cannot match CVEs for this OS; the host is not covered, which is not clean"); ferr != nil {
+				s.Log.Error("save scan failure", "host", t.Name, "err", ferr)
+			}
+			continue
+		}
+		if t.OS.ID == "" {
+			// No OS data from the host (agent off or items not delivered): not a scan
+			// error, but the host stays "not covered", so the reason is still saved.
+			s.Log.Warn("vulnerability scan skipped: host reports no OS data", "host", t.Name)
+			if ferr := s.Store.SaveScanFailure(ctx, t.Name, "the host reports no OS data (Zabbix OS item missing or the agent is off); not scanned"); ferr != nil {
+				s.Log.Error("save scan failure", "host", t.Name, "err", ferr)
+			}
+			continue
 		}
 		if err := s.scanHost(ctx, t, db.Version()); err != nil {
 			s.Log.Error("vulnerability scan failed", "host", t.Name, "err", err)
@@ -138,11 +161,13 @@ func (s *Scanner) scanHost(ctx context.Context, t store.ScanTarget, dbVersion st
 		return fmt.Errorf("%w (%q %q)", err, t.OS.ID, t.OS.Version)
 	}
 	start := now()
+	s.keepDebug(t, sboms, nil)
 	rep, err := s.scanBatches(ctx, sboms)
 	if err != nil {
 		return err
 	}
 	fs := rep.Findings
+	s.keepDebug(t, nil, fs)
 	limits, err := s.scanLimits(ctx, t.OS, rep)
 	if err != nil {
 		return err

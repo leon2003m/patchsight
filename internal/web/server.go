@@ -22,6 +22,7 @@ import (
 	"patchsight/internal/cryptolibs"
 	"patchsight/internal/exploit"
 	"patchsight/internal/inventory"
+	"patchsight/internal/knownrepo"
 	"patchsight/internal/playbook"
 	"patchsight/internal/proprank"
 	"patchsight/internal/rollout"
@@ -45,7 +46,7 @@ const maxBodyBytes = 64 << 10
 // refresh state (counters are masked per scope in refreshBanner) and the audit
 // write.
 type webStore interface {
-	cryptoReads // crypto exposure pages (crypto.go)
+	cryptoReads // cryptography exposure pages (crypto.go)
 	AuditKeyed() bool
 	AuditVerifiedOK() bool
 	CheckProblems() []store.CheckProblem
@@ -79,6 +80,15 @@ type webStore interface {
 	AssetReviewHistoryScoped(ctx context.Context, sc store.Scope, assetID string, limit int) ([]store.AssetReview, error)
 	// AssetReviewScoped appends a review (admin scope) and its audit entry.
 	AssetReviewScoped(ctx context.Context, sc store.Scope, actor string, in store.AssetReviewInput) (store.AssetReview, error)
+	// Confirmed unmanaged software: reads, and the admin-scope writes (each with its audit entry).
+	HostUnmanagedConfirmationsScoped(ctx context.Context, sc store.Scope, host string) ([]store.UnmanagedConfirmation, error)
+	ListUnmanagedConfirmationsScoped(ctx context.Context, sc store.Scope) ([]store.UnmanagedConfirmation, error)
+	GetUnmanagedConfirmationScoped(ctx context.Context, sc store.Scope, id int64) (store.UnmanagedConfirmation, bool, error)
+	ConfirmationCollisionsOfScoped(ctx context.Context, sc store.Scope, c store.UnmanagedConfirmation) ([]string, error)
+	FindingsOfAssetScoped(ctx context.Context, sc store.Scope, assetID string) ([]store.AssetFinding, error)
+	ConfirmUnmanagedScoped(ctx context.Context, sc store.Scope, actor string, in store.UnmanagedConfirmationInput) (store.UnmanagedConfirmation, error)
+	EditUnmanagedConfirmationScoped(ctx context.Context, sc store.Scope, actor string, id int64, in store.UnmanagedConfirmationInput) error
+	RemoveUnmanagedConfirmationScoped(ctx context.Context, sc store.Scope, actor string, id int64) error
 	GetHostScoped(ctx context.Context, sc store.Scope, name string) (store.HostDetail, bool, error)
 	// The host sub-pages (hostpages.go): the light header, the tab counts and the paged lists.
 	HostHeaderScoped(ctx context.Context, sc store.Scope, name string) (store.HostDetail, bool, error)
@@ -88,6 +98,7 @@ type webStore interface {
 	HostSoftwarePageScoped(ctx context.Context, sc store.Scope, host string, f store.HostSoftwareFilter, offset, limit int) (store.HostSoftwarePage, error)
 	HostSoftwareCountsScoped(ctx context.Context, sc store.Scope, host string, covered []string) ([]store.OriginCount, error)
 	HostAppsScoped(ctx context.Context, sc store.Scope, host string) ([]store.AppView, error)
+	HostPluginsScoped(ctx context.Context, sc store.Scope, host string) ([]store.PluginView, error)
 	HostContainersScoped(ctx context.Context, sc store.Scope, host string) ([]store.HostContainer, error)
 	HostAssessmentsScoped(ctx context.Context, sc store.Scope, host string) ([]store.HostAssessment, error)
 	ListOpenProposalsHostScoped(ctx context.Context, sc store.Scope, host string) ([]store.Proposal, error)
@@ -138,6 +149,7 @@ type webStore interface {
 	HistoryPackageLives(ctx context.Context, sc store.Scope, pkg string, now int64, sortKey string, desc bool, limit, offset int) ([]store.HistLife, int, error)
 	HistoryHostCoverage(ctx context.Context, sc store.Scope, host string, end int64) (store.HistState, string, error)
 	HostAptScoped(ctx context.Context, sc store.Scope, host string) (*store.HostApt, error)
+	HostOutOfDistroScoped(ctx context.Context, sc store.Scope, host string) ([]inventory.OutOfDistro, error)
 	InactiveKernelsScoped(ctx context.Context, sc store.Scope, host string) (map[[2]string]bool, error)
 	HostContainerScoped(ctx context.Context, sc store.Scope, host string) (string, error)
 	VerdictsOfScoped(ctx context.Context, sc store.Scope, fs []store.Finding) (map[store.VerdictKey]store.VendorVerdict, error)
@@ -211,16 +223,26 @@ type Options struct {
 	// History shows the History nav entry (history.enabled). The history pages
 	// stay reachable either way; without capture they show what was recorded.
 	History bool
+	// Crypto shows the cryptography pages, the nav entry and the cards (cryptography.enabled). Off: /cryptography answers 404.
+	Crypto bool
+	// Firmware shows the firmware page, the nav entry and the host card (firmware.enabled). Off: /firmware answers 404.
+	Firmware bool
 	// SLA are the SLA limits in days (act-now, high, rest) of [sla]; nil = the clock is off and the UI
 	// shows no overdue part.
 	SLA *[store.SLATiers]int
-	// CryptoLibs is the crypto library list of /crypto/libraries (nil = the built-in list).
+	// CryptoLibs is the cryptography library list of /cryptography/libraries (nil = the built-in list).
 	CryptoLibs *cryptolibs.Set
+	// KnownRepos is the list of known third-party package repositories (nil = the built-in list).
+	KnownRepos *knownrepo.Set
 	// AssetsNVD says an NVD feed is configured (nvd.url); without it the NVD
 	// part of every non-SaaS asset shows as missing.
 	AssetsNVD bool
 	// AssetsCSAF are the names of the configured CSAF providers.
 	AssetsCSAF []string
+	// AssetHosts maps the Zabbix host name named by an asset ([asset.zabbix] host) to the
+	// asset id. The host list uses it to tell a Zabbix host without PatchSight items that
+	// the assets file covers from one that it does not.
+	AssetHosts map[string]string
 	// SemaphoreURL is shown as a plain link in analysis-only mode ("" = none).
 	SemaphoreURL string
 	// Playbook answers "which reviewed Semaphore template fits this fix"
@@ -277,10 +299,14 @@ type Server struct {
 	approvals    bool
 	assets       bool
 	history      bool
+	crypto       bool
+	firmware     bool
 	sla          *[store.SLATiers]int
 	cryptoLibs   *cryptolibs.Set
+	knownRepos   *knownrepo.Set
 	assetsNVD    bool
 	assetsCSAF   map[string]bool
+	assetHosts   map[string]string
 	semaphoreURL string
 	playbook     PlaybookAdvisor
 	playbookRepo PlaybookRepoAdvisor
@@ -305,7 +331,7 @@ func New(o Options) (*Server, error) {
 		store: o.Store, tenants: o.Tenants, runner: o.Runner, log: o.Log,
 		adminGroup: o.AdminGroup, viewerGroup: o.ViewerGroup,
 		cookieSecure: o.CookieSecure, logoutURL: cmp.Or(o.LogoutURL, "/oauth2/sign_out"), vulnDB: o.VulnDB, refreshMax: o.RefreshMaxAge, started: time.Now(), csrfKey: newKey(32),
-		assets: o.Assets, history: o.History, sla: o.SLA, cryptoLibs: cmp.Or(o.CryptoLibs, cryptolibs.Default()), assetsNVD: o.AssetsNVD, assetsCSAF: nameSet(o.AssetsCSAF), approvals: o.Approvals, semaphoreURL: o.SemaphoreURL, playbook: o.Playbook, playbookRepo: o.PlaybookRepo, updateCover: o.UpdateCover, assessExpiry: o.AssessExpiry,
+		assets: o.Assets, history: o.History, crypto: o.Crypto, firmware: o.Firmware, sla: o.SLA, cryptoLibs: cmp.Or(o.CryptoLibs, cryptolibs.Default()), knownRepos: cmp.Or(o.KnownRepos, knownrepo.Default()), assetsNVD: o.AssetsNVD, assetsCSAF: nameSet(o.AssetsCSAF), assetHosts: o.AssetHosts, approvals: o.Approvals, semaphoreURL: o.SemaphoreURL, playbook: o.Playbook, playbookRepo: o.PlaybookRepo, updateCover: o.UpdateCover, assessExpiry: o.AssessExpiry,
 		repoDetect: o.RepoDetect, updateCheck: o.UpdateCheck, aiSuggest: o.AISuggest, rank: o.Rank, rankStatus: o.RankStatus, pages: map[string]*template.Template{},
 	}
 	if o.ReadStore != nil {
@@ -318,8 +344,8 @@ func New(o Options) (*Server, error) {
 		}
 		s.publicOrigin = u.Scheme + "://" + u.Host
 	}
-	for _, name := range []string{"start", "hosts", "host", "approvals", "vulns", "cve", "proposals", "proposal", "assess", "assess_bulk", "assets", "asset", "packages", "package", "crypto_libs", "crypto_lib", "crypto", "crypto_endpoint", "firmware", "containers", "image", "overdue", "sources", "source", "host_vulns", "host_software", "host_containers", "host_facts", "history_host", "history_cve", "history_day", "history_changes", "history_trends", "history_overview", "history_package", "error"} {
-		t, err := template.New(name).Funcs(template.FuncMap{"lower": strings.ToLower, "pathesc": url.PathEscape, "deref": func(b *bool) bool { return *b }, "sub": func(a, b int) int { return a - b }, "add": func(a, b int) int { return a + b }, "mul": func(a, b int) int { return a * b }, "ts": tsLabel, "shortdigest": shortDigest, "wbr": wbr, "refsOf": refsOf, "ctrrow": ctrrow, "mod": func(a, b int) int { return a % b }, "min": func(a, b int) int { return min(a, b) },
+	for _, name := range []string{"start", "hosts", "host", "approvals", "vulns", "cve", "proposals", "proposal", "assess", "assess_bulk", "assets", "asset", "confirmations", "confirmation", "confirm_unmanaged", "packages", "package", "crypto_libs", "crypto_lib", "crypto", "crypto_endpoint", "firmware", "containers", "image", "overdue", "sources", "source", "host_vulns", "host_software", "host_containers", "host_facts", "history_host", "history_cve", "history_day", "history_changes", "history_trends", "history_overview", "history_package", "error"} {
+		t, err := template.New(name).Funcs(template.FuncMap{"lower": strings.ToLower, "pathesc": url.PathEscape, "deref": func(b *bool) bool { return *b }, "sub": func(a, b int) int { return a - b }, "add": func(a, b int) int { return a + b }, "mul": func(a, b int) int { return a * b }, "ts": tsLabel, "pstate": proposalStateLabel, "shortdigest": shortDigest, "wbr": wbr, "refsOf": refsOf, "ctrrow": ctrrow, "mod": func(a, b int) int { return a % b }, "min": func(a, b int) int { return min(a, b) },
 			"pct": func(f float64) string { return strconv.FormatFloat(f*100, 'f', 1, 64) + "%" },
 			// limittext: the fixed sentence for a scan limit code (never text from Trivy)
 			"limittext": store.LimitText,
@@ -344,7 +370,7 @@ func New(o Options) (*Server, error) {
 			// ghrepo: only a valid owner/name is rendered as a GitHub link
 			"ghrepo": advisory.ValidRepo,
 			// appupdate: the update notice of an application (not a finding); suggestsource: fixed label
-			"appupdate": appUpdate, "suggestsource": suggestSource,
+			"appupdate": appUpdate, "confof": confOf, "confirmurl": confirmURL, "confpath": confPath, "suggestsource": suggestSource,
 			"targetvalue": targetValue}).ParseFS(templatesFS, "templates/layout.html", "templates/pager.html", "templates/history_common.html", "templates/host_common.html", "templates/"+name+".html")
 		if err != nil {
 			return nil, err
@@ -461,6 +487,8 @@ func (s *Server) render(w http.ResponseWriter, status int, page string, data pag
 	data.ApprovalsOn = s.approvals
 	data.AssetsOn = s.assets
 	data.HistoryOn = s.history
+	data.CryptoOn = s.crypto
+	data.FirmwareOn = s.firmware
 	data.AuditUnkeyed = !s.store.AuditKeyed()
 	data.AuditFailed = !s.store.AuditVerifiedOK()
 	if data.global {
@@ -497,7 +525,7 @@ func nameSet(l []string) map[string]bool {
 // navFor maps a page template to the nav entry that is highlighted.
 func navFor(page string) string {
 	switch page {
-	case "hosts", "host", "host_vulns", "host_software", "host_containers", "host_facts", "history_host":
+	case "hosts", "host", "confirmations", "confirmation", "confirm_unmanaged", "host_vulns", "host_software", "host_containers", "host_facts", "history_host":
 		return "hosts"
 	case "history_cve", "history_day", "history_changes", "history_trends", "history_overview", "history_package":
 		return "history"
@@ -580,4 +608,16 @@ func refsOf(refs []store.ContainerImageRef, from, to int) []store.ContainerImage
 		from = to
 	}
 	return refs[from:to]
+}
+
+// proposalStateLabel is the UI text of a proposal state. The stored value
+// (API, MCP, status JSON) stays unchanged.
+func proposalStateLabel(state string) string {
+	switch state {
+	case store.StateOpen:
+		return "fix needs testing"
+	case store.StateVerifiedFixed:
+		return "possible fix verified"
+	}
+	return state
 }

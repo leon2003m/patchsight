@@ -2,10 +2,14 @@ GO ?= go
 BIN := bin/patchsight
 FUZZTIME ?= 10s
 
-.PHONY: build test vet lint sec sec-tools deadcode dupl export-check config-keys fuzz-short check public-export
+.PHONY: build build-docker-info test vet lint sec sec-tools deadcode dupl export-check config-keys zabbix70 zabbix70-check init-test fuzz-short check public-export
 
 build:
 	CGO_ENABLED=0 $(GO) build -mod=vendor -trimpath -o $(BIN) ./cmd/patchsight
+
+# The Docker info service for agent hosts (playbooks/agent-install.yml installs bin/pw-docker-info).
+build-docker-info:
+	CGO_ENABLED=0 $(GO) build -mod=vendor -trimpath -o bin/pw-docker-info ./cmd/pw-docker-info
 
 # RACE is the race detector flag. Local default: on. The race detector needs cgo, and the race
 # build is many times slower. The GitHub job runs with CGO_ENABLED=0 and sets RACE= (empty), so it
@@ -62,7 +66,22 @@ fuzz-short:
 	  done; \
 	done
 
-check: vet test lint sec deadcode dupl export-check config-keys
+check: vet test lint sec deadcode dupl export-check config-keys zabbix70-check init-test
+
+# lab/zabbix/7.0 holds the Zabbix 7.0 exports. They are generated from the 8.0 files in lab/zabbix.
+zabbix70:
+	PW_UPDATE_ZBX70=1 $(GO) test -count=1 ./internal/zabbixsetup -run TestShippedTemplates70
+
+# internal/agentbundle/expected.go holds the fingerprint of lab/agent. The test fails when the file is old.
+agentbundle:
+	PW_UPDATE_AGENTBUNDLE=1 $(GO) test -count=1 ./internal/agentbundle -run TestExpectedMatchesLab
+
+zabbix70-check:
+	$(GO) test -count=1 ./internal/zabbixsetup -run TestShippedTemplates70
+
+# Self-test of deploy/init.sh (URL normalisation, profiles, permissions, CA wiring). Fake curl and docker, no network.
+init-test:
+	sh deploy/test-init.sh
 
 # Every config key and PW_* name in the templates and the runbook must exist (deploy/check-config-keys.py).
 config-keys:

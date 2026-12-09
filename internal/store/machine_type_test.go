@@ -102,3 +102,28 @@ func TestMachineTypeFilterResult(t *testing.T) {
 		t.Errorf("empty type: %d %v", none.Total, err)
 	}
 }
+
+// A host with an OS that PatchSight cannot read says "unsupported OS" in the Data column, not
+// "incomplete" or fresh. A supported host and a host with no OS item keep their old labels.
+func TestDataStateUnsupportedOS(t *testing.T) {
+	h := HostSummary{Name: "a"}
+	h.OS.Pretty = "Gentoo Linux"
+	h.StaleItems = []string{keyPackages}
+	st, why := h.dataState()
+	if st != "unsupported OS" || !strings.Contains(why, "Gentoo Linux") || !strings.Contains(why, "not clean") {
+		t.Errorf("unsupported host: state=%q reason=%q", st, why)
+	}
+	if h.DataRank() != 3 {
+		t.Errorf("DataRank=%d want 3", h.DataRank())
+	}
+	for _, id := range []string{"debian", "arch", "fedora"} {
+		g := HostSummary{Name: "b"}
+		g.OS.ID, g.OS.Pretty = id, "x"
+		if g.UnsupportedOS() {
+			t.Errorf("%s must not be unsupported", id)
+		}
+	}
+	if (HostSummary{Name: "c"}).UnsupportedOS() {
+		t.Error("a host without an OS item is not an unsupported OS")
+	}
+}

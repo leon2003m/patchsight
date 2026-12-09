@@ -28,7 +28,13 @@ Without a value the script asks (only when it runs in a terminal).
 
   --base-dir DIR            Folder for secrets, CA file and config.toml. Default /opt/patchsight   [PW_INIT_BASE_DIR]
   --host NAME               Public DNS name of PatchSight                                          [PW_INIT_HOST]
-  --zabbix-url URL          Zabbix API address, https://.../api_jsonrpc.php                        [PW_INIT_ZABBIX_URL]
+  --zabbix-url URL          Zabbix address. A host name, host:port or a full URL; the script adds
+                            https:// and /api_jsonrpc.php where they are missing                   [PW_INIT_ZABBIX_URL]
+  --skip-zabbix-check       Do not make the test call to the Zabbix API (apiinfo.version)          [PW_INIT_SKIP_ZABBIX_CHECK]
+  --profile NAME            recommended (default) | minimal                                        [PW_INIT_PROFILE]
+                            recommended = history, exploit feeds (KEV, EPSS), vendor verdicts and the Arch tracker are on
+                                          (the script lists the outbound hosts that you must allow)
+                            minimal     = those four sections are left out (the code default is off)
   --oidc-issuer URL         Issuer address of the OIDC realm                                       [PW_INIT_OIDC_ISSUER]
   --oidc-client-id ID       OIDC client id. Default patchsight                                     [PW_INIT_OIDC_CLIENT_ID]
   --oidc-public-ca yes|no   yes = the OIDC provider has a certificate from a public CA. Default no [PW_INIT_OIDC_PUBLIC_CA]
@@ -56,6 +62,8 @@ say() { printf '%s\n' "$*"; }
 BASE_DIR=${PW_INIT_BASE_DIR:-}
 HOST=${PW_INIT_HOST:-}
 ZABBIX_URL=${PW_INIT_ZABBIX_URL:-}
+SKIP_ZCHECK=${PW_INIT_SKIP_ZABBIX_CHECK:-no}
+PROFILE=${PW_INIT_PROFILE:-}
 OIDC_ISSUER=${PW_INIT_OIDC_ISSUER:-}
 OIDC_CLIENT_ID=${PW_INIT_OIDC_CLIENT_ID:-}
 OIDC_PUBLIC_CA=${PW_INIT_OIDC_PUBLIC_CA:-}
@@ -80,8 +88,13 @@ while [ $# -gt 0 ]; do
 		shift
 		continue
 		;;
+	--skip-zabbix-check)
+		SKIP_ZCHECK=yes
+		shift
+		continue
+		;;
 	--base-dir | --host | --zabbix-url | --oidc-issuer | --oidc-client-id | --oidc-public-ca | --tls | --acme-url | \
-		--acme-cert-hours | --ca-root-file | --zabbix-token-file | --oidc-secret-file | --image) ;;
+		--acme-cert-hours | --ca-root-file | --zabbix-token-file | --oidc-secret-file | --image | --profile) ;;
 	*) die "unknown option: $opt (see --help)" ;;
 	esac
 	[ $# -ge 2 ] || die "option $opt needs a value"
@@ -100,6 +113,7 @@ while [ $# -gt 0 ]; do
 	--zabbix-token-file) ZTOKEN_FILE=$val ;;
 	--oidc-secret-file) OSECRET_FILE=$val ;;
 	--image) IMAGE=$val ;;
+	--profile) PROFILE=$val ;;
 	esac
 	shift 2
 done
@@ -155,13 +169,37 @@ check_chars() {
 	[ -n "$2" ] || die "$1 is empty"
 }
 
+# normalize_zabbix_url: turns what the operator typed into https://host[:port][/path]/api_jsonrpc.php.
+# Accepts a bare host, host:port, a URL with or without a scheme, a trailing slash and /api_jsonrpc.php.
+normalize_zabbix_url() {
+	_u=$(printf '%s' "$ZABBIX_URL" | tr -d ' \t\r\n')
+	case $_u in
+	[Hh][Tt][Tt][Pp][Ss]://*) _u="https://${_u#????????}" ;;
+	[Hh][Tt][Tt][Pp]://*) die "the Zabbix URL must use https (got http://)" ;;
+	*://*) die "the Zabbix URL has a scheme that is not supported (use https)" ;;
+	https//*) _u="https://${_u#https//}" ;; # a typo of the scheme
+	*) _u="https://$_u" ;;
+	esac
+	while :; do
+		case $_u in
+		*/) _u=${_u%/} ;;
+		*/api_jsonrpc.php) _u=${_u%/api_jsonrpc.php} ;;
+		*) break ;;
+		esac
+	done
+	[ -n "${_u#https://}" ] || die "the Zabbix URL has no host name"
+	case ${_u#https://} in /*) die "the Zabbix URL has no host name" ;; esac
+	ZABBIX_URL="$_u/api_jsonrpc.php"
+}
+
 ask BASE_DIR "Base folder for secrets and config" /opt/patchsight
 ask HOST "Public DNS name of PatchSight (for example patchsight.example.com)"
-ask ZABBIX_URL "Zabbix API address (https://zabbix.example.com/api_jsonrpc.php)"
+ask ZABBIX_URL "Zabbix address (zabbix.example.com or https://zabbix.example.com/api_jsonrpc.php)"
 ask OIDC_ISSUER "OIDC issuer address (https://keycloak.example.com/realms/main)"
 ask OIDC_CLIENT_ID "OIDC client id" patchsight
 ask OIDC_PUBLIC_CA "Does your OIDC provider use a certificate from a public CA? (yes/no)" no
 ask TLS "Certificates: letsencrypt, acme (your own ACME CA) or proxy (your own reverse proxy)" letsencrypt
+ask PROFILE "Feature profile: recommended (history, KEV/EPSS, vendor verdicts, Arch) or minimal" recommended
 
 case $TLS in
 letsencrypt | proxy) ;;
@@ -179,11 +217,20 @@ esac
 
 check_chars "base dir" "$BASE_DIR"
 check_chars "host" "$HOST"
+normalize_zabbix_url
 check_chars "Zabbix URL" "$ZABBIX_URL"
 check_chars "OIDC issuer" "$OIDC_ISSUER"
 check_chars "OIDC client id" "$OIDC_CLIENT_ID"
 case $HOST in */* | *:*) die "host must be a DNS name without scheme or port" ;; esac
-case $ZABBIX_URL in https://*) ;; *) die "the Zabbix URL must start with https://" ;; esac
+case $ZABBIX_URL in https://*) ;; *) die "the Zabbix URL must start with https:// (plain http is not allowed)" ;; esac
+case $PROFILE in
+recommended | minimal) ;;
+*) die "--profile must be recommended or minimal" ;;
+esac
+case $SKIP_ZCHECK in
+yes | y | true | 1) SKIP_ZCHECK=yes ;;
+*) SKIP_ZCHECK=no ;;
+esac
 case $OIDC_ISSUER in https://*) ;; *) die "the OIDC issuer must start with https://" ;; esac
 
 case $TLS in
@@ -304,11 +351,18 @@ secret_from() { # secret_from NAME FILE "question"
 secret_from zabbix_token "$ZTOKEN_FILE" "Paste the Zabbix API token (hidden)"
 secret_from oauth2_client_secret "$OSECRET_FILE" "Paste the OIDC client secret (hidden)"
 
+# Owner and modes of every secret file and of the folder, also of the ones that were kept from an earlier run.
+# The containers (oauth2-proxy, patchsight, traefik) run as uid/gid 65532: group 65532 reads, others cannot.
+SECRET_NAMES="audit_key oauth2_cookie_secret status_htpasswd zabbix_token oauth2_client_secret"
 if [ "$IS_ROOT" = yes ]; then
-	for f in $SECRET_FILES; do chown root:65532 "$f"; done
-elif [ -n "$SECRET_FILES" ]; then
-	say "warning  not root: the containers (uid/gid 65532) cannot read the new secrets yet. Run:"
-	say "           sudo chown root:65532 $SECRETS $SECRETS/*"
+	chown root:65532 "$SECRETS"
+	chmod 0750 "$SECRETS"
+	for n in $SECRET_NAMES; do
+		[ -e "$SECRETS/$n" ] || continue
+		chown root:65532 "$SECRETS/$n"
+		chmod 0640 "$SECRETS/$n"
+	done
+	say "set      owner root:65532, mode 0750 on $SECRETS and 0640 on the secret files"
 fi
 
 # --- CA root file (must exist; Traefik and oauth2-proxy mount it) ---
@@ -335,6 +389,56 @@ fi
 if [ "$TLS" != acme ] && [ "$OIDC_PUBLIC_CA" = false ]; then
 	say "note     your OIDC provider uses a private CA: put its root certificate into $CA_ROOT"
 	say "         (or add it to that file), then run this script's next command."
+fi
+
+# --- Zabbix test call ---
+# apiinfo.version needs no login. The first try uses the system roots; the second one the CA file of this install.
+zabbix_try() { # zabbix_try [CAFILE]: prints the answer or the curl error
+	if [ -n "${1:-}" ]; then
+		curl -sS --max-time 15 --cacert "$1" -H 'Content-Type: application/json-rpc' \
+			-d '{"jsonrpc":"2.0","method":"apiinfo.version","params":[],"id":1}' "$ZABBIX_URL" 2>&1
+	else
+		curl -sS --max-time 15 -H 'Content-Type: application/json-rpc' \
+			-d '{"jsonrpc":"2.0","method":"apiinfo.version","params":[],"id":1}' "$ZABBIX_URL" 2>&1
+	fi
+}
+check_zabbix() {
+	if [ "$SKIP_ZCHECK" = yes ]; then
+		say "skipped  the Zabbix test call (--skip-zabbix-check)"
+		return 0
+	fi
+	if ! command -v curl >/dev/null 2>&1; then
+		say "warning  curl is not installed: the Zabbix address was not tested"
+		return 0
+	fi
+	while :; do
+		_zout=$(zabbix_try) || _zout=$(zabbix_try "$CA_ROOT") || true
+		case $_zout in
+		*'"result"'*)
+			_zver=$(printf '%s' "$_zout" | sed -n 's/.*"result" *: *"\([^"]*\)".*/\1/p')
+			say "checked  Zabbix API answers at $ZABBIX_URL (version ${_zver:-unknown})"
+			return 0
+			;;
+		esac
+		_zshort=$(printf '%s' "$_zout" | tr '\r\n' '  ' | cut -c1-200)
+		printf 'init.sh: error: the Zabbix test call (apiinfo.version) to %s failed:\n  %s\n' "$ZABBIX_URL" "${_zshort:-no answer}" >&2
+		printf '  Check the address, the DNS name, the firewall and the certificate (a private CA: --ca-root-file).\n' >&2
+		if [ "$INTERACTIVE" = yes ]; then
+			printf 'New Zabbix address (Enter = stop): '
+			read -r _znew || _znew=
+			[ -n "$_znew" ] || die "stopped. Run the script again, or use --skip-zabbix-check to skip the test call"
+			ZABBIX_URL=$_znew
+			normalize_zabbix_url
+			check_chars "Zabbix URL" "$ZABBIX_URL"
+		else
+			die "fix the address (--zabbix-url), or use --skip-zabbix-check to skip the test call"
+		fi
+	done
+}
+if [ -e "$CONFIG" ]; then
+	say "kept     $CONFIG: the Zabbix address was not tested"
+else
+	check_zabbix
 fi
 
 # --- deploy/.env ---
@@ -371,14 +475,44 @@ else
 		-e "s|^url = \"https://REPLACE-ME/api_jsonrpc.php\"|url = \"$ZABBIX_URL\"|" \
 		-e '/^url = "https:\/\/REPLACE-ME"$/d' \
 		"$TOML_TEMPLATE" >"$CONFIG.tmp"
+	if [ "$PROFILE" = minimal ]; then
+		sed '/^#PROFILE-RECOMMENDED-BEGIN/,/^#PROFILE-RECOMMENDED-END/d' "$CONFIG.tmp" >"$CONFIG.tmp2"
+	else
+		sed -e '/^#PROFILE-RECOMMENDED-BEGIN/d' -e '/^#PROFILE-RECOMMENDED-END/d' "$CONFIG.tmp" >"$CONFIG.tmp2"
+	fi
+	mv "$CONFIG.tmp2" "$CONFIG.tmp"
 	if grep -v '^[[:space:]]*#' "$CONFIG.tmp" | grep REPLACE-ME >/dev/null; then
 		rm -f "$CONFIG.tmp"
 		die "the config template still has a REPLACE-ME after the fill-in; the template changed, edit this script"
 	fi
 	mv "$CONFIG.tmp" "$CONFIG"
 	chmod 0644 "$CONFIG"
-	say "created  $CONFIG (mode 0644)"
+	say "created  $CONFIG (mode 0644, profile $PROFILE)"
 fi
+
+# --- can uid/gid 65532 read what the containers need? ---
+fix_cmd="sudo chmod 0755 $BASE_DIR $CA_DIR; sudo chmod 0644 $CA_ROOT $CONFIG; sudo chown root:65532 $SECRETS $SECRETS/*; sudo chmod 0750 $SECRETS; sudo chmod 0640 $SECRETS/*"
+verify_perms() {
+	if ! command -v docker >/dev/null 2>&1; then
+		say "warning  docker not found: could not test that uid 65532 reads the secrets. Run: $fix_cmd"
+		return 0
+	fi
+	_pout=$(docker run --rm --network none --user 65532:65532 -v "$BASE_DIR:/pwbase:ro" --entrypoint sh busybox:1.38.0 -c '
+		rc=0
+		for f in /pwbase/secrets/audit_key /pwbase/secrets/oauth2_cookie_secret /pwbase/secrets/status_htpasswd \
+			/pwbase/secrets/zabbix_token /pwbase/secrets/oauth2_client_secret /pwbase/ca/root_ca.crt /pwbase/config.toml; do
+			cat "$f" >/dev/null 2>&1 || { echo "cannot read $f"; rc=1; }
+		done
+		exit $rc' 2>&1) && return 0
+	case $_pout in
+	*"cannot read"*) die "uid/gid 65532 (the containers) cannot read all files:
+$_pout
+Fix it with:
+  $fix_cmd" ;;
+	*) say "warning  the permission test did not run (docker said: $(printf '%s' "$_pout" | tr '\n' ' ' | cut -c1-160)). Run the compose command anyway and read the logs." ;;
+	esac
+}
+verify_perms
 
 # Show short paths when the script runs from the repository top folder.
 BYO_FILE=""
@@ -410,4 +544,15 @@ if [ "$TLS" = proxy ]; then
 	say "Own reverse proxy: Traefik does not run. oauth2-proxy listens on 127.0.0.1:4180 and the"
 	say "status bridge on 127.0.0.1:8081. Point your proxy at them (docs/INSTALL.md, section 6.5)."
 	say "Use the same -f files in every later compose command."
+fi
+if [ "$PROFILE" = recommended ]; then
+	say ""
+	say "Profile recommended: history, exploit feeds, vendor verdicts and the Arch tracker are on."
+	say "Open outbound https (port 443) from this host to:"
+	say "  www.cisa.gov, epss.empiricalsecurity.com            (CISA KEV and FIRST EPSS)"
+	say "  security-tracker.debian.org, ubuntu.com,"
+	say "  access.redhat.com, security.archlinux.org           (vendor verdicts and Arch tracker)"
+	say "  ghcr.io                                             (Trivy database, the first start and every refresh)"
+	say "  the Zabbix host: $ZABBIX_URL"
+	say "A missing outbound rule shows as a feed error in the UI; the rest keeps working."
 fi

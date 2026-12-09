@@ -43,6 +43,10 @@
 # linux-tools-*, proxmox-kernel-*, pve-kernel-* ...); libc6 or systemd still give 1. Unknown or "none"
 # changes nothing. The virt script missing or failing = unknown. Test: lab/scripts/test-pw-virt-container.sh.
 #
+# Arch Linux (no dpkg-query, pacman present): the kernel package removes the module directory of its
+# old version. So the answer is 1 when /usr/lib/modules has at least one kernel directory and none is
+# named like the running release (uname -r). A host with no module directory (a container) gives 0.
+#
 # Read-only, no root needed. Inputs are overridable for the test
 # (lab/scripts/test-pw-reboot-required.sh):
 #   PW_KERNEL_RELEASE            instead of `uname -r`
@@ -50,6 +54,7 @@
 #   PW_KERNEL_VERSION_SIGNATURE  file instead of /proc/version_signature
 #   PW_KERNEL_PACKAGES           file with lines "<status> <package> <version>"
 #                                (dpkg Status-Status) instead of dpkg-query
+#   PW_ARCH_MODULES              module directory of the Arch check (/usr/lib/modules); setting it selects that check
 #   PW_REBOOT_REQUIRED_FILE      instead of /var/run/reboot-required
 #   PW_REBOOT_REQUIRED_PKGS      instead of /var/run/reboot-required.pkgs
 #   PW_VIRT_CONTAINER            container type instead of running pw-virt-container.sh ("" = unknown)
@@ -93,11 +98,65 @@ vgt() {
   [ "$rc" -eq 0 ] || [ "$rc" -gt 1 ]
 }
 
+# arch_kernel_stale RELEASE: prints 1 or 0 (see the header)
+arch_kernel_stale() {
+  local dir=${PW_ARCH_MODULES:-/usr/lib/modules} d n=0 found=0
+  [ -d "$dir" ] || { echo 0; return 0; }
+  for d in "$dir"/*/; do
+    [ -d "$d" ] || continue
+    n=$((n + 1))
+    [ "${d%/}" = "$dir/$1" ] && found=1
+  done
+  if [ "$n" -eq 0 ] || [ "$found" -eq 1 ]; then echo 0; else echo 1; fi
+}
+
+# kernel_stale_rpm RELEASE: the same question on an RPM host (Red Hat family, SUSE): prints 1 or 0.
+# Installed kernel packages are kernel, kernel-core, kernel-default (SUSE), kernel-rt, kernel-uek ...
+# (several versions side by side). Each one is turned into the form `uname -r` has for it:
+#   Red Hat family  <version>-<release>.<arch>        5.14.0-362.8.1.el9_3.x86_64
+#   SUSE            <version>-<release without the build counter>-<flavour>   5.14.21-150500.55.39-default
+# The host is current when the running release is one of them and no installed package of the same
+# name has a higher <version>-<release> (sort -V). A running release that no package matches counts
+# as stale (a custom or removed kernel). zypper writes /var/lib/zypp/needreboot when an update asks for
+# a reboot; a non-empty file means 1 (the test moves it with PW_ZYPP_NEEDREBOOT).
+# Inputs for the test (lab/scripts/test-pw-rpm.sh): the rpm tool in PATH.
+kernel_stale_rpm() {
+  local rel=$1
+  if [ -s "${PW_ZYPP_NEEDREBOOT:-/var/lib/zypp/needreboot}" ]; then echo 1; return 0; fi
+  local pkgs
+  pkgs=$(rpm -qa --queryformat '%{NAME} %{VERSION}-%{RELEASE} %{ARCH}\n' 2>/dev/null) || return 1
+  local name vr arch runvr="" runname="" flav
+  while read -r name vr arch; do
+    [[ "$name" =~ ^kernel(-(core|default|rt|rt-core|uek|uek-core|64k|64k-core|debug|debug-core|azure|64kb))?$ ]] || continue
+    flav=${name#kernel-}
+    # the Red Hat form, and for a flavoured package the SUSE form
+    if [ "$vr.$arch" = "$rel" ] || { [ "$flav" != "$name" ] && [ "${vr%.*}-$flav" = "$rel" ]; }; then
+      runvr=$vr
+      runname=$name
+    fi
+  done <<<"$pkgs"
+  [ -n "$runvr" ] || { echo 1; return 0; }       # the booted kernel has no installed package
+  local n v fam=${runname%-core}
+  while read -r n v _; do
+    [ "${n%-core}" = "$fam" ] || continue
+    if [ "$v" != "$runvr" ] && [ "$(printf '%s\n%s\n' "$v" "$runvr" | sort -V | tail -n1)" = "$v" ]; then echo 1; return 0; fi
+  done <<<"$pkgs"
+  echo 0
+}
+
 # kernel_stale: prints 1 or 0
 kernel_stale() {
   local rel=${PW_KERNEL_RELEASE:-}
   [ -n "$rel" ] || rel=$(uname -r 2>/dev/null) || return 1
   [ -n "$rel" ] || return 1
+  if [ -n "${PW_ARCH_MODULES:-}" ] || { [ -z "${PW_KERNEL_PACKAGES:-}" ] && ! command -v dpkg-query >/dev/null 2>&1 && ! command -v rpm >/dev/null 2>&1 && command -v pacman >/dev/null 2>&1; }; then
+    arch_kernel_stale "$rel"
+    return 0
+  fi
+  if [ -z "${PW_KERNEL_PACKAGES:-}" ] && ! command -v dpkg-query >/dev/null 2>&1 && command -v rpm >/dev/null 2>&1; then
+    kernel_stale_rpm "$rel"
+    return
+  fi
 
   local pkgs
   if [ -n "${PW_KERNEL_PACKAGES:-}" ]; then

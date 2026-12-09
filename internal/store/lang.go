@@ -14,12 +14,23 @@ const (
 	EcoPyPI     = inventory.EcoPyPI
 	EcoNPM      = inventory.EcoNPM
 	EcoComposer = inventory.EcoComposer
+	EcoCargo    = inventory.EcoCargo
+	EcoGolang   = inventory.EcoGolang
+	EcoMaven    = inventory.EcoMaven
 )
 
 // appRow is a SQL condition on a row of lang_packages: a detected PHP
 // application (composer root package), see inventory.LangPackage.IsApp. Every
 // application counts as not covered, whatever Trivy finds for it.
-const appRow = `ecosystem='composer' AND path LIKE '%/vendor/composer/installed.php'`
+const appRow = `(ecosystem='composer' AND path LIKE '%/vendor/composer/installed.php')`
+
+// unparsedRow is a SQL condition on a row of lang_packages: the "not scanned"
+// marker of a lockfile ecosystem (inventory.LangPackage.IsUnparsed). It counts
+// as not covered like an application, but has no advisory source or repository.
+const unparsedRow = `(ecosystem IN ('cargo','golang','maven') AND name='unparsed-lockfile' AND version='unknown')`
+
+// notCoveredRow is an application or a "not scanned" marker.
+const notCoveredRow = `(` + appRow + ` OR ` + unparsedRow + `)`
 
 // LangInfo is the state of the Python/npm/composer inventory of a host. Packages and
 // Findings are only meaningful for State == StateOK (Findings may be the last
@@ -53,7 +64,57 @@ func saveLangTx(ctx context.Context, tx *sql.Tx, h HostSnapshot) error {
 			return err
 		}
 	}
+	for _, p := range h.Lang.Plugins {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO app_plugins(host,app,kind,slug,version,path,count) VALUES (?,?,?,?,?,?,?)`,
+			h.Name, p.App, p.Kind, p.Slug, p.Version, p.Path, p.Count); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// PluginView is one plugin, theme or module of a web application with its coverage.
+type PluginView struct {
+	inventory.AppPlugin
+	// Covered is true only when an advisory source checked the plugin. No source exists for
+	// plugins yet (a plugin is not a composer package and has no mapped repository), so it is
+	// always false: such a plugin is "Not scanned", never clean.
+	Covered bool
+	Reason  string
+}
+
+// pluginView evaluates the coverage of a plugin. Every plugin is not covered; the reason says why.
+func pluginView(p inventory.AppPlugin) PluginView {
+	v := PluginView{AppPlugin: p, Reason: "no advisory source for plugins"}
+	if !p.Matchable() {
+		v.Reason = "version unknown, and " + v.Reason
+	}
+	return v
+}
+
+// HostPluginsScoped returns the plugins of the web applications of host, with their coverage. The
+// list is empty when the lang state of the host is not ok (unknown is not "no plugins").
+func (s *Store) HostPluginsScoped(ctx context.Context, sc Scope, host string) ([]PluginView, error) {
+	if ok, err := s.hostVisible(ctx, sc, host); err != nil || !ok {
+		if err == nil {
+			err = ErrHostNotVisible
+		}
+		return nil, err
+	}
+	ps, err := queryAll(ctx, s.q(),
+		`SELECT app,kind,slug,version,path,count FROM app_plugins WHERE host=?1 AND EXISTS(SELECT 1 FROM hosts WHERE name=?1 AND lang_state='ok') ORDER BY app,kind,slug,version`,
+		func(r *sql.Rows, p *inventory.AppPlugin) error {
+			return r.Scan(&p.App, &p.Kind, &p.Slug, &p.Version, &p.Path, &p.Count)
+		}, host)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PluginView, len(ps))
+	for i, p := range ps {
+		out[i] = pluginView(p)
+	}
+	return out, nil
 }
 
 // HostLangPackages returns the Python/npm packages of a host and whether the

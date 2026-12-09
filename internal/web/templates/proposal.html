@@ -11,7 +11,7 @@
 {{define "content"}}
 {{with .Proposal}}
 <p>Host <a href="/hosts/{{.Host}}">{{.Host}}</a> &middot;{{if $.ApprovalsOn}} template <code>{{.Template}}</code> &middot;{{end}}
-state <strong class="state-{{.State}}">{{.State}}</strong>{{if .Reason}} ({{.Reason}}){{end}}</p>
+state <strong class="state-{{.State}}">{{pstate .State}}</strong>{{if .Reason}} ({{.Reason}}){{end}}</p>
 <section class="card psum" aria-label="Summary">
 <div class="psumhead"><strong>{{if $.PropCVEs}}{{$.PropCVEs}} CVE{{if ne $.PropCVEs 1}}s{{end}} fixed{{else}}No CVEs{{end}}</strong>
 <span>on <a href="/hosts/{{.Host}}">{{.Host}}</a></span>
@@ -21,7 +21,7 @@ state <strong class="state-{{.State}}">{{.State}}</strong>{{if .Reason}} ({{.Rea
 {{if $.SemaphoreURL}}<a href="{{$.SemaphoreURL}}" rel="noreferrer noopener">Semaphore</a>{{else}}Semaphore{{end}}.
 The proposal counts as fixed only after a later scan no longer shows the CVEs.</small></p>
 {{else if $.CanApprove}}
-{{if $.NoInstall}}<p class="warn" role="note"><strong>Nothing to install.</strong> Apt offers none of the target versions on this host (candidate: none), so an approval would run the template for nothing. Run <code>apt-get update</code> on the host, or wait until the repository carries the fix. Check the plan below or fix it by hand.</p>
+{{if $.NoInstall}}<p class="warn" role="note"><strong>Nothing to install.</strong> The package manager (apt, or checkupdates on Arch Linux) offers none of the target versions on this host (candidate: none), so an approval would run the template for nothing. Run <code>apt-get update</code> (Arch Linux: <code>pacman -Syu</code>) on the host, or wait until the repository carries the fix. Check the plan below or fix it by hand.</p>
 <div class="approve"><button type="button" disabled aria-disabled="true">Approve: nothing to install</button></div>
 {{else}}<form method="post" action="/proposals/{{.ID}}/approve" class="approve">
 <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
@@ -107,7 +107,7 @@ inventory shows the CVEs gone, not when the task succeeds.</small></p>{{end}}
 <div class="card tw"><table class="fit">
 <tr><th>Time</th><th>By</th><th>Change</th><th>Detail</th></tr>
 {{range .Events}}
-<tr><td>{{.TS}}</td><td>{{.Actor}}</td><td>{{if .From}}{{.From}} &rarr; {{end}}{{.To}}</td><td class="txt">{{.Detail}}</td></tr>
+<tr><td>{{.TS}}</td><td>{{.Actor}}</td><td>{{if .From}}{{pstate .From}} &rarr; {{end}}{{pstate .To}}</td><td class="txt">{{.Detail}}</td></tr>
 {{end}}
 </table></div>
 </details>

@@ -22,6 +22,8 @@ type RefreshState struct {
 	LastAttempt time.Time // zero = never attempted
 	Failed      bool      // the last attempt failed
 	Reason      string    // one of the Reason* codes, "" when not failed
+	// ConsecutiveFailures is the number of failed attempts in a row (0 after a success).
+	ConsecutiveFailures int
 	// SkippedCount is the number of hosts of the last refresh that were skipped
 	// because their Zabbix name is not a valid host name (their packages are
 	// not collected). SkippedIDs are the Zabbix host ids of the first
@@ -68,14 +70,21 @@ func RefreshMaxAge(poll time.Duration) time.Duration {
 	return max(3*poll, 30*time.Minute)
 }
 
-// Problem reports whether the inventory should be treated as not current: the
-// last attempt failed, the last success is older than maxAge, or no refresh has
+// StaleAfterFailures is the number of failed refreshes in a row after which the
+// inventory counts as stale. One failure (for example one Zabbix API timeout)
+// is not a problem: the next poll usually succeeds. Zero hosts is the exception:
+// it is a problem at once.
+const StaleAfterFailures = 2
+
+// Problem reports whether the inventory should be treated as not current:
+// StaleAfterFailures refreshes failed in a row, or the last attempt returned
+// zero hosts, or the last success is older than maxAge, or no refresh has
 // ever succeeded and the process (started) has been up longer than maxAge. A
 // database that was never refreshed within the first maxAge of a fresh process
 // is not yet a problem (the first attempt is still due). A zero started never
 // reports the never-succeeded case.
 func (r RefreshState) Problem(now time.Time, maxAge time.Duration, started time.Time) bool {
-	if r.Failed {
+	if r.Failed && (r.Reason == ReasonZeroHosts || r.ConsecutiveFailures >= StaleAfterFailures) {
 		return true
 	}
 	if r.LastOK.IsZero() {
@@ -99,15 +108,15 @@ func (s *Store) RecordRefresh(ctx context.Context, reason string) error {
 	if reason == "" {
 		lastOK = now
 	}
-	failed := 0
+	failed, streak := 0, 0
 	if reason != "" {
-		failed = 1
+		failed, streak = 1, cur.ConsecutiveFailures+1
 	}
 	_, err = s.db.ExecContext(ctx, `
-INSERT INTO refresh_state(id, last_ok_at, last_attempt_at, failed, reason) VALUES (1,?,?,?,?)
+INSERT INTO refresh_state(id, last_ok_at, last_attempt_at, failed, reason, consecutive_failures) VALUES (1,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET last_ok_at=excluded.last_ok_at, last_attempt_at=excluded.last_attempt_at,
-  failed=excluded.failed, reason=excluded.reason`,
-		lastOK, now, failed, reason)
+  failed=excluded.failed, reason=excluded.reason, consecutive_failures=excluded.consecutive_failures`,
+		lastOK, now, failed, reason, streak)
 	return err
 }
 
@@ -117,8 +126,8 @@ func (s *Store) RefreshState(ctx context.Context) (RefreshState, error) {
 	var ok, attempt, skipped string
 	var failed int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT last_ok_at, last_attempt_at, failed, reason, skipped_count, skipped_ids, unassigned_count, ambiguous_count, uninventoried_count FROM refresh_state WHERE id=1`).
-		Scan(&ok, &attempt, &failed, &rs.Reason, &rs.SkippedCount, &skipped, &rs.UnassignedCount, &rs.AmbiguousCount, &rs.UninventoriedCount)
+		`SELECT last_ok_at, last_attempt_at, failed, reason, skipped_count, skipped_ids, unassigned_count, ambiguous_count, uninventoried_count, consecutive_failures FROM refresh_state WHERE id=1`).
+		Scan(&ok, &attempt, &failed, &rs.Reason, &rs.SkippedCount, &skipped, &rs.UnassignedCount, &rs.AmbiguousCount, &rs.UninventoriedCount, &rs.ConsecutiveFailures)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RefreshState{}, nil
 	}

@@ -65,8 +65,13 @@ type hostPageView struct {
 	Origins     []originChip
 	Query       string
 	Apps        []store.AppView
+	Plugins     []store.PluginView // plugins, themes and modules of web applications; never covered
 	OpenApps    bool
 	NotDelivery []string // inventory parts the host did not deliver
+	// Conf: the confirmations of unmanaged entries of this host by "kind|path"
+	// (kind file or proc); ConfStale: the ones whose path is gone from the host.
+	Conf      map[string]*store.UnmanagedConfirmation
+	ConfStale []store.UnmanagedConfirmation
 
 	// Containers tab
 	Containers []store.HostContainer
@@ -536,6 +541,12 @@ func (s *Server) handleHostSoftware(w http.ResponseWriter, r *http.Request, sess
 			f.CoveredApps = append(f.CoveredApps, a.Name)
 		}
 	}
+	plugins, err := s.store.HostPluginsScoped(ctx, sc, host.Name)
+	if err != nil {
+		s.log.Error("host plugins", "err", err)
+		s.fail(w, sess, http.StatusInternalServerError, "Internal error.")
+		return
+	}
 	var counts []store.OriginCount
 	var pg store.HostSoftwarePage
 	if counts, err = s.store.HostSoftwareCountsScoped(ctx, sc, host.Name, f.CoveredApps); err == nil {
@@ -550,7 +561,13 @@ func (s *Server) handleHostSoftware(w http.ResponseWriter, r *http.Request, sess
 		s.fail(w, sess, http.StatusInternalServerError, "Internal error.")
 		return
 	}
-	hp.Software, hp.Query, hp.Apps = pg.Rows, f.Query, apps
+	hp.Software, hp.Query, hp.Apps, hp.Plugins = pg.Rows, f.Query, apps, plugins
+	s.markKnownSoftware(ctx, sc, host.Name, hp.Software)
+	if hp.Conf, hp.ConfStale, err = s.hostConfirmations(r, sc, host.Name); err != nil {
+		s.log.Error("host confirmations", "err", err)
+		s.fail(w, sess, http.StatusInternalServerError, "Internal error.")
+		return
+	}
 	if ct, cerr := s.store.HostContainerScoped(ctx, sc, host.Name); cerr == nil && store.IsSystemContainer(ct) {
 		d.HostContainer = ct // kernel rows of a system container count in the host kernel
 	}
@@ -580,18 +597,18 @@ func (s *Server) handleHostSoftware(w http.ResponseWriter, r *http.Request, sess
 	switch host.OriginState {
 	case store.StateOK:
 	case "no-distro":
-		hp.NotDelivery = append(hp.NotDelivery, "package origins: no Debian/Ubuntu package source is configured (or apt's package lists are missing), so the origin of the packages cannot be judged")
+		hp.NotDelivery = append(hp.NotDelivery, "package origins: no distribution package source (Debian, Ubuntu, Red Hat family or SUSE) is configured (or the package manager metadata is missing), so the origin of the packages cannot be judged")
 	default:
 		hp.NotDelivery = append(hp.NotDelivery, "package origins (which packages come from outside the distribution)")
 	}
 	if host.FilesState != store.StateOK {
-		hp.NotDelivery = append(hp.NotDelivery, "files outside dpkg")
+		hp.NotDelivery = append(hp.NotDelivery, "files outside the package manager")
 	}
 	if host.ProcsState != store.StateOK {
-		hp.NotDelivery = append(hp.NotDelivery, "running programs outside dpkg")
+		hp.NotDelivery = append(hp.NotDelivery, "running programs outside the package manager")
 	}
 	if host.Lang.State != store.StateOK {
-		hp.NotDelivery = append(hp.NotDelivery, "Python, npm and composer packages")
+		hp.NotDelivery = append(hp.NotDelivery, "Python, npm, composer, Cargo, Go and Maven packages")
 	}
 	d.LangAge = langAge(host.Lang.At, time.Now())
 	s.render(w, http.StatusOK, "host_software", d)

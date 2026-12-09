@@ -112,6 +112,9 @@ func TestHostReportDownload(t *testing.T) {
 	var upd bool
 	for _, p := range rep.Packages {
 		upd = upd || (p.Name == "libssl3" && p.LastUpdated != "")
+		if p.Coverage == "" {
+			t.Errorf("package %q has no coverage state", p.Name)
+		}
 	}
 	if !upd {
 		t.Error("libssl3 has no last_updated")

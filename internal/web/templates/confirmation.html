@@ -1,0 +1,31 @@
+{{define "content"}}
+{{with .Conf}}{{$c := .C}}
+<p><a href="/confirmations">All confirmed unmanaged software</a>{{if $c.Host}} &middot; <a href="/hosts/{{$c.Host | pathesc}}/software?origin=unmanaged">{{$c.Host}}</a>{{end}}</p>
+<div class="card"><div class="ch"><h2>{{$c.Product}} {{$c.Version}}</h2></div><div class="cb">
+<p><strong>Last confirmed {{ts $c.ConfirmedAt}} by {{$c.ConfirmedBy}}.</strong>{{if ne $c.CreatedAt $c.ConfirmedAt}} First confirmed {{ts $c.CreatedAt}} by {{$c.CreatedBy}}.{{end}}</p>
+<p>{{if eq $c.Kind "file"}}File{{else if eq $c.Kind "kmod"}}Kernel module{{else}}Program{{end}} <code>{{$c.Path}}</code> on {{if $c.Host}}host {{$c.Host}}{{else}}every host of tenant {{$c.TenantID}}{{end}}. CPE <code>{{$c.CPEPart}}:{{$c.CPEVendor}}:{{$c.CPEProduct}}</code>. The product and version are the admin's statement: PatchSight does not check them on the host.</p>
+{{range .Hints}}<div class="note warn"><strong>Same name.</strong> {{.}}</div>
+{{end}}{{if $c.Stale}}<div class="note warn"><strong>No longer present.</strong> The host delivered a current list and the path is not in it. The confirmation stays, but its findings are closed. If the software comes back, the findings come back with it.</div>
+{{else if not $c.Present}}<div class="note"><strong>Presence unknown.</strong> The host did not deliver the list of unmanaged {{if eq $c.Kind "file"}}files{{else if eq $c.Kind "kmod"}}kernel modules{{else}}programs{{end}}. Nothing is closed.</div>{{end}}
+{{if $c.Stale}}{{else if not $c.Checked}}<p><span class="chip chip-unk">not matched yet</span> The NVD data of this product was not fetched yet, so this entry is not covered until the next feed round (or the NVD feed is off).</p>
+{{else if not .Findings}}<p><strong>covered (confirmed), no known CVEs</strong> as of the last feed data. That is a statement about the feed, not a proof that the software is safe.</p>{{end}}
+</div></div>
+{{if .Findings}}<h2>CVEs ({{len .Findings}})</h2>
+<div class="card tw"><table>
+<tr><th>CVE</th><th>State</th><th>Severity</th><th>KEV</th><th>Source</th><th>Reason</th></tr>
+{{range .Findings}}<tr><td><a href="/cves/{{.VulnID | pathesc}}"><code>{{.VulnID}}</code></a></td><td><strong>{{.State}}</strong></td><td class="sev-{{.Severity}}">{{.Severity}}</td><td>{{if .KEV}}yes{{else}}no{{end}}</td><td>{{.Source}}</td><td class="txt">{{.Reason}}</td></tr>
+{{end}}</table></div>{{end}}
+{{if $.Admin}}
+<div class="card"><div class="ch"><h2>Edit or remove</h2></div><div class="cb">
+<form method="post" action="{{confpath $c.ID}}/edit" class="filter vfilter">
+<input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+<label class="w2">Product name <input name="product" value="{{.Product}}" maxlength="120" required></label>
+<label>CPE vendor <input name="vendor" value="{{.Vendor}}" maxlength="64" required pattern="[a-z0-9][a-z0-9_.~+%\-]*"></label>
+<label>CPE product <input name="cpe_product" value="{{.CPEProduct}}" maxlength="64" required pattern="[a-z0-9][a-z0-9_.~+%\-]*"></label>
+<label>Version <input name="version" value="{{.Version}}" maxlength="64" required></label>
+<div class="factions"><button type="submit">Save</button></div></form>
+<form method="post" action="{{confpath $c.ID}}/remove"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">Remove this confirmation</button> <small>The entry is then not covered again, and its findings are deleted.</small></form>
+</div></div>
+{{else}}<p>Only admins of this tenant can edit or remove a confirmation.</p>{{end}}
+{{end}}
+{{end}}

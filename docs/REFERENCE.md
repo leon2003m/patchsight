@@ -186,9 +186,9 @@ This is stage 1 of CVE matching and mitigation. Enable it with `[trivy] enabled 
 How it works:
 
 - There is no agent program on the hosts.
-- PatchSight builds a CycloneDX SBOM for each host. CycloneDX is a standard format for a software list. The input is the Zabbix inventory: the dpkg packages with their source packages, and the OS from `system.sw.os.get`.
+- PatchSight builds a CycloneDX SBOM for each host. CycloneDX is a standard format for a software list. The input is the Zabbix inventory: the installed packages (dpkg, rpm, pacman or apk) with their source packages, and the OS from `system.sw.os.get`.
 - PatchSight runs `trivy sbom` on this list.
-- Only Debian and Ubuntu are supported. PatchSight lists other distributions as "not supported".
+- PatchSight matches Debian, Ubuntu, the Red Hat family (RHEL, CentOS, Rocky, Alma, Oracle, Fedora) and SUSE (SLES, openSUSE Leap) with Trivy. It matches Alpine Linux (apk) with Trivy, and Arch Linux with the Arch security tracker. PatchSight lists other distributions as "not covered: OS not supported". The full table is in [INSTALL.md](INSTALL.md), "Supported operating systems".
 - For container images, see "Container image scanning" below.
 
 ### Scans are offline
@@ -392,6 +392,19 @@ Fix proposals and rollouts do not exist for container findings. The "Containers"
 
 Source of the data: the running containers of a host (`patchsight.docker.containers`, see [ZABBIX-KEYS.md](ZABBIX-KEYS.md)).
 
+### Language packages in images
+
+Trivy reports two kinds of results for an image: OS packages and language packages (class `lang-pkgs`: Python, Node, PHP, Java, Go, Rust, .NET, Ruby and more). PatchSight stores both.
+
+- All image findings, OS and language, are container findings. `/vulns`, the status API, Zabbix, the act-now counts, the SLA clock, the fix funnel, the history and the ranking (KEV, EPSS) count them in the same way. Each finding has an ecosystem (`deb` for OS packages; `pypi`, `npm`, `maven`, `golang` and more for language packages) and, for a language package, a location in the image.
+- Language findings show on the image page in the card "Language package findings" with the ecosystem, the package, the installed and fixed version and the location. The image list shows "incl. N language". They never create an apt fix proposal. Only a new image fixes them, and the image update action covers them.
+- One package at one version with one CVE counts once per image, even if it is at two locations. The first location is kept.
+- Image findings that were stored before this change have the ecosystem `deb` and no location until the next scan of the image.
+- An image without an OS but with language results counts as scanned. The limit `no-os-no-packages` is set only when Trivy reports no OS and no result of any kind.
+- Trivy lists a language package only if it has a finding. An image that shows no language finding does not prove that the image has no language package that the database knows. Prefer a false alarm: see the limits above.
+- Jar files need the Java database. The scan runs offline (`--skip-java-db-update`) with the Java database of the cache that the `trivy-db` job fills. If that database is missing, Trivy stops with the error `Unable to initialize the Java DB`. The whole image scan then fails and the image shows as "not scanned". It is never shown as clean.
+- Assessments (not affected) apply to language findings by CVE and image repository, like for OS findings. 
+
 ### Configure it
 
 Add this to `config.toml`:
@@ -411,8 +424,32 @@ Add this to `config.toml`:
 | `registries` | The allowlist of registries that PatchSight may contact. An empty list means the scan is off. |
 | `username` | Optional. A pull-only account. Harbor calls it a "robot". Harbor is a registry program. |
 | `password_file` | A file with the password. It is required with `username`. The password is never in `argv` (the command line) or in logs. |
+| `[[images.credentials]]` | Optional. One account per registry, with `registry`, `username`, `password_file` and an optional `ca_file`. See below. |
 | `allow_http` | For the lab only. It allows a registry without TLS, and it skips the TLS check. |
 | `[images.proxies]` | Optional. It maps an upstream registry to a pull-through proxy prefix. |
+
+### One account per registry
+
+Each private registry needs its own account. Add one `[[images.credentials]]` entry for each registry:
+
+    [[images.credentials]]
+    registry = "harbor.example:443"
+    username = "robot$patchsight"
+    password_file = "secrets/harbor_password"
+
+    [[images.credentials]]
+    registry = "ghcr.io"
+    username = "pull-user"
+    password_file = "secrets/ghcr_token"
+    ca_file = "secrets/internal-ca.pem"   # optional: extra CA for this registry only
+
+- `registry` must be in `registries`. Each registry may appear once. The match ignores case.
+- PatchSight sends an account only to its own registry. It scans every other registry anonymously.
+- The rule also holds for redirects and for the token server of a Bearer login. A token server on another host is refused.
+- An image that is scanned through `[images.proxies]` uses the account of the proxy registry.
+- The keys `username` and `password_file` in `[images]` are a shorthand for one entry. Do not use both forms for the same registry.
+- Trivy gets the account in its environment (`TRIVY_USERNAME`, `TRIVY_PASSWORD`). It never gets it in `argv`.
+- With `ca_file`, PatchSight writes a temporary `SSL_CERT_FILE` for that one scan. It holds the system bundle and the extra CA. The Harbor report client adds the CA to its TLS settings for that registry only.
 
 ### How the scan works
 
@@ -510,13 +547,25 @@ Why: "no findings" would be a false promise for an image that PatchSight could n
 
 PatchSight lists a container as "not scanned" with the reason and with no counts when one of these is true:
 
-- The container has no registry digest (it was built locally).
+- The container has no registry digest (it was built locally) and PatchSight has no usable package list of its image (see "Images built on the host").
 - The container comes from a registry that is not in the allowlist.
 - The reference is invalid.
 - The scan failed.
 - The scan is still pending.
 
 Such containers count in "Not covered" and in the status API field `not_covered`. The findings of scanned containers add to the `findings` severities of the host there. Details: [ZABBIX-KEYS.md](ZABBIX-KEYS.md).
+
+### Images built on the host
+
+An image that was built on the host (`docker build`, Compose `build:`) has no registry digest, so `trivy image` cannot pull it. PatchSight never connects to a host and never pulls such an image. So the data comes from Zabbix: the item `patchsight.docker.image.pkgs` lists the OS packages of the image (read with `docker cp`, no code of the image runs). PatchSight builds an SBOM from the list and runs Trivy offline on it, as it does for the packages of a host. Arch Linux images use the Arch Linux Security Tracker. Alpine images (apk database) are supported. Format, limits and tests: [ZABBIX-KEYS.md](ZABBIX-KEYS.md), section `patchsight.docker.image.pkgs`.
+
+The scan checks **only the OS packages** of the image. Language packages, binaries that were copied into the image and other files are not scanned. So such a container is shown as "scanned, not fully covered" with the scan limit `local-os-packages-only` and the text "locally built image: only the OS packages from the package list are scanned". It counts in `not_covered` and is never clean. The findings are container findings: the host Vulnerabilities tab, `/vulns`, the status API and Zabbix show them. The UI says "from package list (locally built)" in place of a registry digest. There are no fix proposals: build the image again.
+
+These cases stay "not scanned", each with its own reason: the item is missing, old, unsupported, cut or malformed, the container has no image ID (old agent script), the image has no block, the operating system is not supported, the image has an rpm database and the host has no `rpm` command, the database cannot be read, or the package list is cut.
+
+A container that has a registry digest goes to the registry scan first, and a successful registry scan always wins. Docker with the containerd image store gives an image that was built on the host a digest that looks like the one of a pulled image, so the host cannot tell them apart. PatchSight uses the package list for such a container when the registry of the image is not in `[images] registries`, when registry scanning is not configured, when the registry does not have the digest ("not found"), or when the registry scan failed for another reason. In the last case the scan has the limit `registry-scan-failed` with the error text: the error stays visible, and the container is never clean. The registry scan goes on, and its result wins as soon as it works.
+
+This scan runs even when `[images] registries` is empty, because it needs no registry. It needs `[trivy] enabled = true` (and `[arch]` data for Arch Linux images).
 
 ### Limits
 
@@ -533,7 +582,7 @@ The page of one host (`/hosts/{name}`) has a header and six tabs. Every tab has 
 |---|---|---|
 | Overview | `/hosts/{name}` | Four numbers (open CVEs by severity, updates to install now, reboot pending, items not covered), "What to do now" (the open proposal with the Approve button, the first four packages, the command), the kernel builds, the suggested playbooks and the automatic update state. |
 | Vulnerabilities | `/hosts/{name}/vulns` | One table with every finding of the host: OS packages, language packages, PHP applications and containers. The column "Source" tells which. The count on the tab is the number of open findings. |
-| Software | `/hosts/{name}/software` | One table with the whole inventory: packages, packages from other repositories, files and programs outside dpkg, language packages and PHP applications. |
+| Software | `/hosts/{name}/software` | One table with the whole inventory: packages, packages from other repositories, files and programs outside the package manager, language packages, PHP applications and (with `[app_plugins]`) the plugins of web applications. |
 | Containers | `/hosts/{name}/containers` | One row per container. The name opens the "Vulnerabilities" tab for that container. |
 | Facts & assessments | `/hosts/{name}/facts` | The facts and the findings assessed not affected. The form for a new fact is closed until you open it. |
 | History | `/hosts/{name}/history` | The patch history of the host. |
@@ -549,13 +598,13 @@ The header of every host tab has two download links, "JSON" and "CSV". They call
 - The CSV report is the findings table only, because one flat table opens in a spreadsheet. A cell that starts with `=`, `+`, `-` or `@` gets a leading apostrophe.
 - The report has no token, key or Zabbix id. It has only what the host pages show to a viewer. A report holds at most 20000 findings and 20000 packages.
 
-Filters of the "Software" tab: `origin` (`upgradable`, `outside`, `unmanaged`, `language`, `php`) and `q` (name, version or path). The chips show how many items each origin has. "Open CVEs" shows "not scanned" for files and programs outside dpkg, for packages from other repositories without a finding and for PHP applications without a confirmed advisory source. It shows 0 only where the scan covers the item and found nothing.
+Filters of the "Software" tab: `origin` (`upgradable`, `outside`, `unmanaged`, `language`, `php`) and `q` (name, version or path). The chips show how many items each origin has. "Open CVEs" shows "not scanned" for files and programs outside the package manager (this includes programs in home folders and in `/tmp`, `/var/tmp` and `/dev/shm`; the last three are marked as a security signal), for packages from other repositories without a finding, for PHP applications without a confirmed advisory source and for every plugin of a web application. It shows 0 only where the scan covers the item and found nothing.
 
 The server cannot see the `#anchor` part of a link, so an old bookmark such as `/hosts/{name}#not-covered` opens the overview. The links of PatchSight itself (host list, notices, redirects after a save) point to the right tab. The POST routes (`/hosts/{name}/approve`, `/assess`, `/facts`, `/apps/repo`) are unchanged.
 
 ## Not covered by the CVE scan
 
-Why: Trivy knows only Debian and Ubuntu packages (host scan). So "0 findings" does not mean "clean" for software from anywhere else. PatchSight lists what it cannot judge.
+Why: the scan knows only the packages of the supported distributions (Debian, Ubuntu, the Red Hat family, SUSE and Arch Linux) and of the registry ecosystems. So "0 findings" does not mean "clean" for software from anywhere else. PatchSight lists what it cannot judge.
 
 Where you see it:
 
@@ -570,14 +619,90 @@ To enable them, add the three items from `lab/zabbix/patchsight-template.yaml` t
    - PatchSight decides this from the apt Release origin (`o=Debian` or `o=Ubuntu` in `apt-cache policy`). It does not use mirror URLs. So internal mirrors work.
    - Third-party repositories show their origin (for example `Docker`). Locally installed `.deb` files show `dpkg-status`.
    - If the host has no Debian or Ubuntu source configured (or no apt lists), PatchSight cannot judge the origin. The host then shows one status "unknown" and not every package.
-2. **Files outside dpkg.** These are top-level entries of `/opt`, files in `/usr/local/{bin,sbin}` and non-empty directories in `/usr/local/{lib,share}` that no package owns.
-3. **Running programs outside dpkg.** These are executables of running processes that no package owns. For interpreters (perl, python, php, ruby, node, java, sh and bash) PatchSight reports the script path. It reports only paths and never command lines.
+2. **Files outside the package manager.** These are top-level entries of `/opt`, files in `/usr/local/{bin,sbin}` and non-empty directories in `/usr/local/{lib,share}` that no package owns.
+3. **Running programs outside the package manager.** These are executables of running processes that no package owns. For interpreters (perl, python, php, ruby, node, java, sh and bash) PatchSight reports the script path. It reports only paths and never command lines.
 
 A fourth source is the container inventory. Containers whose image is not scanned count here too. See "Container image scanning".
 
 A missing, unsupported or malformed item is shown as **unknown**. An empty list is shown as "none found". PatchSight never mixes the two.
 
+One exception: an item can be unsupported for a short time, for example when the agent run times out because the storage is busy. If the last good value is younger than 4 hours, PatchSight keeps using it and the coverage does not change. After 4 hours the item is unknown. The reboot flag and the OS release have no such grace time. A missing item, or an item with no value, is always unknown.
+
 Example: the GLPI agent from its perl installer (`glpi-agent-<ver>-linux-installer.pl`) installs bundled `.deb` files. So it appears under kind 1 with origin `dpkg-status`.
+
+### Known third-party repositories (`[known_repos]`)
+
+Why: a package from a well-known vendor repository (for example Docker) is not the same as a package from an unknown source. The operator can see at once which vendor to watch.
+
+What it does: when the source of a package matches an entry of the list, PatchSight shows the label "known source: <name>, tracked". The label is on the pages "Package sources" (`/sources`, with the vendor advisory link) and on the Software tab of a host. The host report (`known_source`) has it too.
+
+What it does **not** do: the label does not cover the package. The CVE scan still does not know the repository. The package stays "not scanned" and is never clean. A source that is not in the list has no label and stays "unknown source, not covered".
+
+The built-in list has Docker (`download.docker.com`), Grafana (`apt.grafana.com`, `rpm.grafana.com`), PostgreSQL PGDG (`apt.postgresql.org`, `download.postgresql.org`) and Zabbix (`repo.zabbix.com`). It is always active. It is data only: PatchSight sends nothing and reads nothing for it.
+
+How a source matches:
+
+- Debian family: the repository that the agent reports ("host/path suite"). When the agent reports a repository, only `repo_hosts` decide. A repository that only calls itself "Docker" in its Release file does not match. The host of the entry must equal the host of the repository, or the path of the entry must be a path prefix.
+- Red Hat family and SUSE: RPM does not record the repository. PatchSight uses the RPM vendor of the package (`origins`; case, spaces and punctuation do not matter) and the package names.
+- Older agents that report no repository: `origins` and `labels` (apt Release `o=` and `l=`).
+- `packages` (names, or a prefix with one `*` at the end) limit an entry to the packages that the vendor ships. A package with another name does not get the label.
+
+To add or change entries without a new release:
+
+1. Create a TOML file with `[[source]]` blocks. Fields: `id` (a-z, 0-9, `-`), `name`, `origins`, `labels`, `repo_hosts`, `packages`, `advisory` (an `https://` URL, may be empty).
+2. Set `file` in the `[known_repos]` section of `config.toml` to the path of the file.
+3. Restart PatchSight.
+
+```toml
+[[source]]
+id = "acme"
+name = "Acme"
+repo_hosts = ["apt.acme.example/deb"]
+packages = ["acme-*"]
+advisory = "https://acme.example/security"
+
+[[source]]
+id = "zabbix"          # same id as a built-in entry: replaces it
+name = "Zabbix (internal mirror)"
+repo_hosts = ["mirror.internal.example/zabbix"]
+
+[[source]]
+id = "grafana"
+disabled = true        # removes the built-in entry
+```
+
+A bad or missing file stops the start. The `advisory` field is not used yet: a later version can match the packages of a source with the advisories of the vendor.
+### Confirm unmanaged software (`/confirmations`)
+
+Why: a file or program outside the package manager has no package name, so PatchSight cannot match it against CVE data. Often a person knows what it is, for example an OpenSSH that was built from source in `/opt`. An admin can state this. The statement is a **confirmation**: "this path on this host is product X, version Y".
+
+How it works:
+
+1. Open the **Software** tab of a host and filter by **Unmanaged**.
+2. Select **Confirm what this is** at an entry. Only an admin of the host's tenant sees this link.
+3. Enter the product name, the CPE vendor and the CPE product (the names in the NVD CPE dictionary, for example `openbsd` and `openssh`), and the version. The version is free text. Vendor and product must be lower case, without colon or space. PatchSight checks only this format. It does not check on the host that the statement is true.
+4. Choose where the confirmation applies: this host only, or this path on every host of the same tenant.
+
+PatchSight then matches the product against the NVD by CPE. It uses the same matcher as for external assets (see `EXTERNAL-ASSETS.md`), so the same rules apply: if the version cannot be compared, the CVE is "assess", never "not affected". The NVD feed (`[nvd]`) must be on. Each confirmation is mirrored as an asset with the id `unmanaged:<number>`.
+
+What the host page shows:
+
+| State | Text |
+|---|---|
+| Not confirmed | "not scanned" (not covered, never clean) |
+| Confirmed, NVD data of the product not fetched yet | "confirmed, not matched yet" (still not covered) |
+| Confirmed, matched, no CVE | "covered (confirmed), no known CVEs" |
+| Confirmed, matched, CVEs | the number of open CVEs, with a link to the confirmation |
+
+**Same name as a package.** The findings of a confirmation come only from its CPE vendor and product. A package with the same name never gives its findings to a confirmation, and a confirmation never changes the findings of a package. A deb, pypi or npm package is matched by ecosystem and source. If the product name or the CPE product equals the name of a package on the host (on a host of the tenant, when the confirmation applies to all hosts), the form and the detail page show the text "Same name" with the package and its ecosystem. If the NVD data of the same product name is also fetched under another vendor, the text names that vendor. A hint does not block the confirmation and does not lower a finding. Use it to check that the product and the vendor are right.
+
+Each confirmed entry shows "last confirmed <date> by <user>". An edit by another admin replaces this line. The first confirmation (user and date) stays on the detail page.
+
+When the path is no longer in the list of the host, the confirmation is **stale**. This holds only if the host delivered a current list. A host that delivers no list does not make a confirmation stale. A stale confirmation stays in the database and is listed on the host page and on `/confirmations`. Its findings close, like the findings of any software that disappears. If the path comes back, the findings come back.
+
+The list `/confirmations` shows all confirmations the user may see. Its columns can be sorted. The detail page `/confirmations/{id}` shows the findings and, for admins, the forms to edit or remove the confirmation. Confirm, edit and remove write an entry in the audit log (`unmanaged_confirm`, `unmanaged_confirm_edit`, `unmanaged_confirm_remove`). A tenant admin can act only in their own tenant.
+
+The count "not covered" in the host overview still counts confirmed entries. Only the Software tab and `/confirmations` show the confirmed state.
 
 ### PHP applications and GitHub repository advisories (optional, `[advisories]`)
 
@@ -697,9 +822,9 @@ With `update_check = true`, PatchSight reads for each mapped repository (from co
 
 Why: you often need to ask "where is this package installed?" or "which hosts run this image?". These two pages answer that.
 
-`/packages` lists every package on the hosts that the user may see. It shows dpkg packages and language packages (pypi, npm, composer). (pypi is the registry of Python. npm is the registry of Node. composer is the package manager of PHP.)
+`/packages` lists every package on the hosts that the user may see. It shows operating-system packages (dpkg, rpm or pacman) and language packages (pypi, npm, composer, cargo, golang, maven). (pypi is the registry of Python. npm is the registry of Node. composer is the package manager of PHP. cargo is the package manager of Rust. golang is the module system of Go. maven is the build tool of Java.)
 
-- You can search by name. The search finds a part of the name and ignores case. For dpkg packages it also matches the source package name.
+- You can search by name. The search finds a part of the name and ignores case. For Debian packages it also matches the source package name.
 - You can filter by kind.
 - Without a search, the page is a paged overview: name, kind, number of versions, number of hosts.
 - With a search, each package shows every version in use with its hosts (the first 50 names, then "and N more"). It flags packages that run in more than one version. It links to `/vulns` for that name.
@@ -717,11 +842,11 @@ Both pages count the hosts without a current list (stale, cut off or not deliver
 
 Both pages are filtered by scope like every other page. They are bounded: the search text has at most 100 characters, and the output is paged.
 
-## Python and npm packages
+## Python, npm, Cargo, Go and Maven packages
 
-Why: dpkg does not know pip (Python) and npm (Node) packages. This includes packages that a user installed in the home folder under `/home`. So PatchSight needs another way to see them.
+Why: dpkg does not know pip (Python), npm (Node), Cargo (Rust), Go and Maven (Java) packages. This includes packages that a user installed in the home folder under `/home`. So PatchSight needs another way to see them.
 
-How: PatchSight puts them in the same CycloneDX SBOM as `pkg:pypi` and `pkg:npm` components. Trivy matches them against the GitHub advisories in its database. This was verified against Trivy 0.76.2.
+How: PatchSight puts them in the same CycloneDX SBOM as `pkg:pypi`, `pkg:npm`, `pkg:cargo`, `pkg:golang` and `pkg:maven` components. Trivy matches them against the GitHub advisories in its database. This was verified against Trivy 0.76.2.
 
 ### Host side
 
@@ -740,7 +865,16 @@ How it runs:
 - It writes `/var/lib/patchsight/lang.txt` atomically (in one step, so nobody sees a half file).
 - The Zabbix UserParameter `patchsight.lang` only prints that file with `cat`.
 
-What it reads: only package metadata (`*.dist-info/METADATA`, `*.egg-info/PKG-INFO`, `node_modules/**/package.json`). It never runs the code that it finds.
+What it reads: only package metadata (`*.dist-info/METADATA`, `*.egg-info/PKG-INFO`, `node_modules/**/package.json`) and, for the compiled languages, lockfiles and build files: `Cargo.lock`, `go.mod`, `pom.xml`, `gradle.lockfile`, and the Maven `pom.properties` inside jar files. It never runs the code that it finds. The job reads every file with a size limit and a time limit.
+
+Cargo, Go and Maven:
+
+- The ecosystems are `cargo`, `golang` and `maven`. They match the OSV ecosystems crates.io, Go and Maven.
+- A file that the job cannot read, or that is not a complete list, becomes one marker row `unparsed-lockfile` (version `unknown`). Examples: a `go.mod` for Go older than 1.17, a `pom.xml` with a version from a parent POM, a jar without Maven metadata, a Spring Boot jar with nested jars.
+- PatchSight never sends the marker row to Trivy. It counts as **not covered** on the host, and the "Software" tab shows it. So a lockfile that was not read is never shown as clean.
+- `go.sum` is not read. It can list modules that the build does not use.
+- Compiled Go programs (Go 1.18 and later) and Rust programs built with cargo-auditable can be read too, without a lockfile. This is off by default: set `PW_LANG_BINARIES=1` in `/etc/patchsight/lang-scan.env` on the host. The Go version becomes the module `stdlib`. A Go or Rust program without a readable dependency list becomes a marker row. See [ZABBIX-KEYS.md](ZABBIX-KEYS.md), section "Compiled Go and Rust programs".
+- The details, the limits and the exact rules are in [ZABBIX-KEYS.md](ZABBIX-KEYS.md), section "Cargo, Go and Maven (lockfiles)".
 
 PHP applications from release files (for example GLPI):
 
@@ -748,7 +882,7 @@ PHP applications from release files (for example GLPI):
 - They go in as `pkg:composer` components.
 - PatchSight counts the application as **not covered** (once, whatever its version or findings) unless an admin mapped it to its GitHub repository. See "PHP applications and GitHub repository advisories". Without the mapping, PatchSight has no confirmed advisory source for it. So the findings may be incomplete. No findings does not mean clean. The findings stay visible.
 - The advisory database knows only registry (Packagist) packages. So the own advisories of GLPI are not in it. PatchSight checks the bundled libraries, and it does not count them as not covered.
-- PatchSight skips files that a dpkg package owns. They are already covered as deb packages.
+- PatchSight skips files that an operating-system package owns. The package scan already covers them.
 
 To enable it on a host, type:
 
@@ -935,7 +1069,7 @@ The reply tells you one of these things:
 - Which hosts run a vulnerable version. For each host: the package, the installed version, the fixed version (or "no fix yet"), the tier, host or container, and the link to the open proposal.
 - That no visible host runs a vulnerable version.
 
-A not-found answer never says "clean" or "safe". It names the Trivy database version. It always adds the coverage caveat: hosts that are not covered, applications without a CVE source and container packages.
+A not-found answer never says "clean" or "safe". It names the Trivy database version. It always adds the coverage caveat: hosts that are not covered, applications without a CVE source, lockfiles that were not scanned and container packages. A lockfile that was not scanned is the "not scanned" marker row (see "Cargo, Go and Maven"). The caveat lists it as `lockfile not scanned (<ecosystem> <path>)@<host>`, not as an application. In the MCP result, the entries of `coverage.apps` have the field `kind`: `application` or `lockfile-not-scanned`. A marker also has `ecosystem` and `path`.
 
 The lookup uses the same code as the MCP tool `check_vuln` (`internal/vulncheck`).
 

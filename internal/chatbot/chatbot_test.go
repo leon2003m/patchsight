@@ -53,6 +53,7 @@ type homeserver struct {
 	filters   []string
 	sent      []sentMsg
 	badAuth   int
+	idle      int // syncs answered after the queue ran empty
 	wrapFn    func(inner http.Handler, w http.ResponseWriter, r *http.Request)
 }
 
@@ -101,6 +102,7 @@ func (h *homeserver) serve(w http.ResponseWriter, r *http.Request) {
 		h.since = append(h.since, r.URL.Query().Get("since"))
 		h.filters = append(h.filters, r.URL.Query().Get("filter"))
 		if len(h.syncs) == 0 {
+			h.idle++
 			time.Sleep(5 * time.Millisecond)
 			_, _ = w.Write([]byte(`{"next_batch":"idle"}`))
 			return
@@ -166,15 +168,36 @@ type fixture struct {
 	ro *store.Store
 }
 
-func newFixture(t *testing.T) *fixture {
-	t.Helper()
+var (
+	tmplOnce sync.Once
+	tmplPath string
+	tmplErr  error
+)
+
+// TestMain removes the template database that newFixture copies.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if tmplPath != "" {
+		_ = os.RemoveAll(filepath.Dir(tmplPath))
+	}
+	os.Exit(code)
+}
+
+// buildTemplate creates the fixture database once per test binary: the
+// schema and the seed data cost seconds under -race, so every test copies it.
+func buildTemplate() (string, error) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "pw.db")
+	dir, err := os.MkdirTemp("", "pwchatbot")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "pw.db")
+	tmplPath = path
 	st, err := store.Open(path)
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
-	t.Cleanup(func() { _ = st.Close() })
+	defer st.Close()
 	hosts := []struct{ name, tenant string }{{"alpha-web", "a"}, {"alpha-db", "a"}, {"bravo-web", "b"}, {"orphan-x", ""}}
 	var snaps []store.HostSnapshot
 	for i, h := range hosts {
@@ -189,18 +212,40 @@ func newFixture(t *testing.T) *fixture {
 		snaps = append(snaps, s)
 	}
 	if err := st.ReplaceSnapshot(ctx, snaps); err != nil {
-		t.Fatal(err)
+		return "", err
 	}
 	for _, h := range hosts {
 		fs := []store.Finding{{Pkg: "openssl", Installed: "1", VulnID: "CVE-2026-1000", Severity: "HIGH", FixedVersion: "2", Status: "fixed", Title: hostileT,
 			AttackVector: "network", PrivRequired: "none", Impact: "code-exec"}}
 		if err := st.SaveScan(ctx, h.name, "h", "2026-11-15T06:00:00Z", fs); err != nil {
-			t.Fatal(err)
+			return "", err
 		}
 		if err := st.SyncProposals(ctx, h.name, ""); err != nil {
-			t.Fatal(err)
+			return "", err
 		}
 	}
+	return path, nil
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	tmplOnce.Do(func() { _, tmplErr = buildTemplate() })
+	if tmplErr != nil {
+		t.Fatal(tmplErr)
+	}
+	data, err := os.ReadFile(tmplPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "pw.db")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
 	ro, err := store.OpenReadOnly(path) // the bot's own view: read-only, while st keeps open
 	if err != nil {
 		t.Fatal(err)
@@ -291,15 +336,16 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timeout waiting for %s", what)
 }
 
-// settle waits until the fake homeserver has served every queued sync and a bit more.
+// settle waits until the fake homeserver has served every queued sync and the
+// bot has asked for the next one. The bot handles the events of a sync before
+// it polls again, so an idle sync proves all earlier events are fully handled.
 func (h *harness) settle(t *testing.T) {
 	t.Helper()
-	waitFor(t, "syncs served", func() bool {
+	waitFor(t, "bot idle after the last queued sync", func() bool {
 		h.hs.mu.Lock()
 		defer h.hs.mu.Unlock()
-		return len(h.hs.syncs) == 0
+		return len(h.hs.syncs) == 0 && h.hs.idle > 0
 	})
-	time.Sleep(60 * time.Millisecond)
 }
 
 func TestFirstSyncAnswersNothingAndTokenIsPersisted(t *testing.T) {
@@ -466,7 +512,7 @@ func TestNotFoundReply(t *testing.T) {
 	stop()
 	b := h.hs.messages()[0].Body
 	for _, w := range []string{"no visible host runs a vulnerable version of the software in this CVE", "Trivy DB 2026-11-15T06:00:00Z",
-		"not a statement that nothing is affected", "Coverage:", "NOT FOUND", "does NOT mean safe", "incomplete coverage", "not covered",
+		"not a statement that nothing is affected", "Coverage:", "NOT FOUND", "does NOT mean safe", "incomplete coverage", "not scanned",
 		"cannot tell which software this CVE is about", "http://pw.test/vulns?q=CVE-2030-0001"} {
 		if !strings.Contains(b, w) {
 			t.Errorf("reply lacks %q:\n%s", w, b)

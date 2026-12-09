@@ -58,7 +58,7 @@ func seedCrypto(t testing.TB, st *store.Store, first string) {
 	}
 }
 
-// cryptoHostOrder returns the host names in the endpoint table of a /crypto body, in order.
+// cryptoHostOrder returns the host names in the endpoint table of a /cryptography body, in order.
 var cryptoHostCell = regexp.MustCompile(`data-label="Host"><a href="/hosts/([^"]+)"`)
 
 func cryptoRowHosts(body string) []string {
@@ -88,14 +88,14 @@ func cryptoGet(t *testing.T, e *env, path string) string {
 func TestCryptoOverviewAndFilters(t *testing.T) {
 	e := setup(t, false)
 	seedCrypto(t, e.st, "web1")
-	body := cryptoGet(t, e, "/crypto")
+	body := cryptoGet(t, e, "/cryptography")
 	for _, want := range []string{"Endpoints by verdict", "Algorithms in use", "Quantum-vulnerable, no post-quantum key exchange", `href="/hosts/web1"`, `href="/hosts/host-b.example.test"`,
-		"UNKNOWN", "Probed hosts without a usable result", "host-d.example.test", "No reachable crypto port answered.", `href="/crypto/libraries"`, "ed25519", "x25519mlkem768-hybrid"} {
+		"UNKNOWN", "Probed hosts without a usable result", "host-d.example.test", "No reachable cryptography port answered.", `href="/cryptography/libraries"`, "ed25519", "x25519mlkem768-hybrid"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("/crypto lacks %q", want)
+			t.Errorf("/cryptography lacks %q", want)
 		}
 	}
-	if !strings.Contains(body, `class="on" aria-current="page" href="/crypto"`) && !strings.Contains(body, `href="/crypto">Crypto</a>`) {
+	if !strings.Contains(body, `class="on" aria-current="page" href="/cryptography"`) && !strings.Contains(body, `href="/cryptography">Crypto</a>`) {
 		t.Error("no Crypto nav entry")
 	}
 	// worst first by default: the HIGH endpoints come before the MEDIUM ones
@@ -120,7 +120,7 @@ func TestCryptoOverviewAndFilters(t *testing.T) {
 		{"qv=1", []string{"web1", "host-c.example.test", "host-e.example.test"}, []string{"host-b.example.test"}},
 		{"verdict=bogus&category=bogus", []string{"web1", "host-b.example.test", "host-c.example.test"}, nil},
 	} {
-		got := strings.Join(cryptoRowHosts(cryptoGet(t, e, "/crypto?"+c.q)), " ")
+		got := strings.Join(cryptoRowHosts(cryptoGet(t, e, "/cryptography?"+c.q)), " ")
 		for _, w := range c.want {
 			if !strings.Contains(got, w) {
 				t.Errorf("%s: missing %s in %q", c.q, w, got)
@@ -132,15 +132,15 @@ func TestCryptoOverviewAndFilters(t *testing.T) {
 			}
 		}
 	}
-	if b := cryptoGet(t, e, "/crypto?verdict=INFO"); !strings.Contains(b, "No endpoint matches these filters.") {
+	if b := cryptoGet(t, e, "/cryptography?verdict=INFO"); !strings.Contains(b, "No endpoint matches these filters.") {
 		t.Error("empty filter result has no message")
 	}
 	// an algorithm row links to the filtered endpoint list
-	if !strings.Contains(body, `href="/crypto?algorithm=rsa&amp;category=pubkey&amp;param=4096#endpoints"`) {
+	if !strings.Contains(body, `href="/cryptography?algorithm=rsa&amp;category=pubkey&amp;param=4096#endpoints"`) {
 		t.Error("algorithm row has no link to the filtered list")
 	}
 	// the filter survives in the sort links of the endpoint table
-	if b := cryptoGet(t, e, "/crypto?verdict=MEDIUM"); !strings.Contains(b, "e_sort=host") || !strings.Contains(b, "verdict=MEDIUM") {
+	if b := cryptoGet(t, e, "/cryptography?verdict=MEDIUM"); !strings.Contains(b, "e_sort=host") || !strings.Contains(b, "verdict=MEDIUM") {
 		t.Error("sort links lose the filter")
 	}
 }
@@ -148,22 +148,22 @@ func TestCryptoOverviewAndFilters(t *testing.T) {
 func TestCryptoSortingAndPaging(t *testing.T) {
 	e := setup(t, false)
 	seedCrypto(t, e.st, "web1")
-	asc := cryptoRowHosts(cryptoGet(t, e, "/crypto?e_sort=host&e_dir=asc"))
-	desc := cryptoRowHosts(cryptoGet(t, e, "/crypto?e_sort=host&e_dir=desc"))
+	asc := cryptoRowHosts(cryptoGet(t, e, "/cryptography?e_sort=host&e_dir=asc"))
+	desc := cryptoRowHosts(cryptoGet(t, e, "/cryptography?e_sort=host&e_dir=desc"))
 	if len(asc) == 0 || asc[0] != "host-b.example.test" || desc[0] != "web1" {
 		t.Errorf("sort by host: asc %v desc %v", asc, desc)
 	}
 	for _, key := range []string{"port", "protocol", "verdict", "alg", "kex", "last_seen"} {
 		for _, dir := range []string{"asc", "desc"} {
-			cryptoGet(t, e, "/crypto?e_sort="+key+"&e_dir="+dir)
+			cryptoGet(t, e, "/cryptography?e_sort="+key+"&e_dir="+dir)
 		}
 	}
 	for _, key := range []string{"severity", "category", "algorithm", "param", "endpoints", "hosts"} {
-		cryptoGet(t, e, "/crypto?a_sort="+key+"&a_dir=desc")
+		cryptoGet(t, e, "/cryptography?a_sort="+key+"&a_dir=desc")
 	}
-	cryptoGet(t, e, "/crypto?e_sort=nope;drop&a_sort=x")
+	cryptoGet(t, e, "/cryptography?e_sort=nope;drop&a_sort=x")
 	// the algorithm table sorts over all rows: by endpoints, descending, rsa/2048 (web1 and host-e) leads the pubkeys
-	b := cryptoGet(t, e, "/crypto?a_sort=endpoints&a_dir=desc")
+	b := cryptoGet(t, e, "/cryptography?a_sort=endpoints&a_dir=desc")
 	if i, j := strings.Index(b, `<strong>ecdhe-x25519</strong>`), strings.Index(b, `<strong>aes256-ctr</strong>`); i < 0 || j < 0 || i > j {
 		t.Errorf("algorithms by endpoints desc: ecdhe-x25519 at %d, aes256-ctr at %d", i, j)
 	}
@@ -183,33 +183,33 @@ func TestCryptoSortingAndPaging(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	p1 := cryptoGet(t, e, "/crypto?host=bulk&e_sort=host&e_dir=asc&e_per=25")
+	p1 := cryptoGet(t, e, "/cryptography?host=bulk&e_sort=host&e_dir=asc&e_per=25")
 	if n := len(cryptoRowHosts(p1)); n != 25 {
 		t.Fatalf("page 1 has %d rows", n)
 	}
 	if !strings.Contains(p1, "1&ndash;25 of 30") || !strings.Contains(p1, `rel="next"`) || !strings.Contains(p1, "Items per page") {
 		t.Error("page 1 lacks the pager or the page size selector")
 	}
-	p2 := cryptoRowHosts(cryptoGet(t, e, "/crypto?host=bulk&e_sort=host&e_dir=asc&e_per=25&e_page=2"))
+	p2 := cryptoRowHosts(cryptoGet(t, e, "/cryptography?host=bulk&e_sort=host&e_dir=asc&e_per=25&e_page=2"))
 	if len(p2) != 5 || p2[0] != "bulk-25.example.test" {
 		t.Errorf("page 2: %v", p2)
 	}
 	// the alg table pages apart: its page parameter does not move the endpoint table
-	if n := len(cryptoRowHosts(cryptoGet(t, e, "/crypto?host=bulk&e_per=25&a_page=2"))); n != 25 {
+	if n := len(cryptoRowHosts(cryptoGet(t, e, "/cryptography?host=bulk&e_per=25&a_page=2"))); n != 25 {
 		t.Errorf("a_page moved the endpoint table: %d rows", n)
 	}
 }
 
 func TestCryptoEmptyState(t *testing.T) {
 	e := setup(t, false)
-	b := cryptoGet(t, e, "/crypto")
-	if !strings.Contains(b, "No crypto scan result yet.") || !strings.Contains(b, "not a clean result") {
+	b := cryptoGet(t, e, "/cryptography")
+	if !strings.Contains(b, "No cryptography scan result yet.") || !strings.Contains(b, "not a clean result") {
 		t.Error("empty state text missing")
 	}
 	if strings.Contains(cryptoGet(t, e, "/hosts/web1"), `id="crypto"`) {
 		t.Error("host page shows a Crypto card without any crypto data")
 	}
-	if strings.Contains(cryptoGet(t, e, "/"), "Crypto exposure") {
+	if strings.Contains(cryptoGet(t, e, "/"), "Cryptography inventory") {
 		t.Error("start page shows the crypto tile without any crypto data")
 	}
 }
@@ -227,26 +227,26 @@ func TestCryptoEndpointDetail(t *testing.T) {
 	e := setup(t, false)
 	seedCrypto(t, e.st, "web1")
 	id := cryptoEndpointID(t, e.st, "host-c.example.test", 22)
-	b := cryptoGet(t, e, fmt.Sprintf("/crypto/endpoints/%d", id))
+	b := cryptoGet(t, e, fmt.Sprintf("/cryptography/endpoints/%d", id))
 	for _, want := range []string{"host-c.example.test:22 ssh", "HIGH", "ssh-rsa", "ssh-rsa is RSA with SHA-1", "dh-group14", "quantum-vulnerable",
-		"4096", `href="/hosts/host-c.example.test"`, "All crypto endpoints"} {
+		"4096", `href="/hosts/host-c.example.test"`, "All cryptography endpoints"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("endpoint detail lacks %q", want)
 		}
 	}
 	// the unreadable endpoint says it is unknown, not clean
 	idErr := cryptoEndpointID(t, e.st, "host-c.example.test", 8443)
-	b = cryptoGet(t, e, fmt.Sprintf("/crypto/endpoints/%d", idErr))
+	b = cryptoGet(t, e, fmt.Sprintf("/cryptography/endpoints/%d", idErr))
 	if !strings.Contains(b, "UNKNOWN") || !strings.Contains(b, "UNKNOWN is not clean") || !strings.Contains(b, "handshake failed") {
 		t.Error("error endpoint is not shown as unknown")
 	}
-	for _, p := range []string{"/crypto/endpoints/0", "/crypto/endpoints/abc", "/crypto/endpoints/99999", "/crypto/endpoints/-1"} {
+	for _, p := range []string{"/cryptography/endpoints/0", "/cryptography/endpoints/abc", "/cryptography/endpoints/99999", "/cryptography/endpoints/-1"} {
 		if w := do(e, "GET", p, viewer, nil); w.Code != 404 {
 			t.Errorf("%s: status %d, want 404", p, w.Code)
 		}
 	}
-	if w := do(e, "GET", "/crypto", nil, nil); w.Code == 200 {
-		t.Error("/crypto answers without authentication")
+	if w := do(e, "GET", "/cryptography", nil, nil); w.Code == 200 {
+		t.Error("/cryptography answers without authentication")
 	}
 }
 
@@ -261,7 +261,7 @@ func TestCryptoEndpointLongListFolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := cryptoGet(t, e, fmt.Sprintf("/crypto/endpoints/%d", cryptoEndpointID(t, e.st, "host-a.example.test", 443)))
+	b := cryptoGet(t, e, fmt.Sprintf("/cryptography/endpoints/%d", cryptoEndpointID(t, e.st, "host-a.example.test", 443)))
 	if !strings.Contains(b, "8 more observations") || !strings.Contains(b, `<details class="fold">`) {
 		t.Error("long observation list is not folded")
 	}
@@ -275,13 +275,13 @@ func TestCryptoHostCardAndStartTile(t *testing.T) {
 	seedCrypto(t, e.st, "web1")
 	id := cryptoEndpointID(t, e.st, "web1", 443)
 	b := cryptoGet(t, e, "/hosts/web1")
-	for _, want := range []string{`id="crypto"`, fmt.Sprintf(`href="/crypto/endpoints/%d"`, id), "RSA 2048", "ED25519 256", "MEDIUM", "quantum-vulnerable"} {
+	for _, want := range []string{`id="crypto"`, fmt.Sprintf(`href="/cryptography/endpoints/%d"`, id), "RSA 2048", "ED25519 256", "MEDIUM", "quantum-vulnerable"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("host page lacks %q", want)
 		}
 	}
 	s := cryptoGet(t, e, "/")
-	for _, want := range []string{"Crypto exposure", `href="/crypto?verdict=HIGH#endpoints"`, `href="/crypto?qv=1#endpoints"`, "not covered by the crypto scan"} {
+	for _, want := range []string{"Cryptography inventory", `href="/cryptography?verdict=HIGH#endpoints"`, `href="/cryptography?qv=1#endpoints"`, "not covered by the cryptography scan"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("start page lacks %q", want)
 		}
@@ -300,7 +300,7 @@ func TestCryptoHostCardUnprobedHost(t *testing.T) {
 	e := setup(t, false)
 	seedCrypto(t, e.st, "web2")
 	b := cryptoGet(t, e, "/hosts/web1")
-	if !strings.Contains(b, `id="crypto"`) || !strings.Contains(b, "The crypto scanner has not probed this host yet.") || !strings.Contains(b, "not clean") {
+	if !strings.Contains(b, `id="crypto"`) || !strings.Contains(b, "The cryptography scanner has not probed this host yet.") || !strings.Contains(b, "not clean") {
 		t.Error("an unprobed host must say UNKNOWN, not show nothing")
 	}
 }
@@ -308,19 +308,19 @@ func TestCryptoHostCardUnprobedHost(t *testing.T) {
 func TestCryptoPlaintextEndpoint(t *testing.T) {
 	e := setup(t, false)
 	seedCrypto(t, e.st, "web1")
-	b := cryptoGet(t, e, "/crypto?host=host-f")
+	b := cryptoGet(t, e, "/cryptography?host=host-f")
 	for _, want := range []string{"HIGH", "plaintext: no TLS", "none (not encrypted)", "starttls-smtp"} {
 		if !strings.Contains(b, want) {
-			t.Errorf("/crypto lacks %q for a plaintext endpoint", want)
+			t.Errorf("/cryptography lacks %q for a plaintext endpoint", want)
 		}
 	}
-	d := cryptoGet(t, e, fmt.Sprintf("/crypto/endpoints/%d", cryptoEndpointID(t, e.st, "host-f.example.test", 25)))
+	d := cryptoGet(t, e, fmt.Sprintf("/cryptography/endpoints/%d", cryptoEndpointID(t, e.st, "host-f.example.test", 25)))
 	for _, want := range []string{"This service does not offer TLS.", "the service does not offer TLS: traffic is not encrypted", "plaintext"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("endpoint page lacks %q", want)
 		}
 	}
-	if strings.Contains(cryptoGet(t, e, "/crypto/endpoints/"+fmt.Sprint(cryptoEndpointID(t, e.st, "web1", 443))), "This service does not offer TLS.") {
+	if strings.Contains(cryptoGet(t, e, "/cryptography/endpoints/"+fmt.Sprint(cryptoEndpointID(t, e.st, "web1", 443))), "This service does not offer TLS.") {
 		t.Error("a TLS endpoint is shown as plaintext")
 	}
 }

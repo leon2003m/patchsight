@@ -8,6 +8,13 @@
 set -euo pipefail
 export LC_ALL=C
 
+# A host without dpkg (Red Hat family, SUSE: the template is linked to all hosts) answers "@absent":
+# the dpkg items do not apply there, and that is no error. See pw-rpm.sh for the RPM hosts.
+if ! command -v dpkg-query >/dev/null 2>&1; then
+  printf '#pw-v1 dpkg\n@absent\n'
+  exit 0
+fi
+
 # Rule: list every package whose files are (or may be) on disk. dpkg status has
 # three parts: want (install/hold/deinstall/purge), error flag, and the state
 # db:Status-Status. Only the STATE says whether files exist; "want" is what an

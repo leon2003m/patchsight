@@ -194,7 +194,7 @@ func doctorRun(ctx context.Context, e doctorEnv, cfgPath string) []docCheck {
 	})
 	out := []docCheck{cfgCheck}
 	if cfg == nil {
-		for _, n := range []string{"database", "zabbix", "hosts", "scan", "trivy-db", "status-api", "crypto", "llm", "chat", "mail"} {
+		for _, n := range []string{"database", "zabbix", "hosts", "scan", "trivy-db", "status-api", "cryptography", "feed-exploit", "feed-vendor", "feed-arch", "feed-firmware", "llm", "chat", "mail"} {
 			out = append(out, docCheck{Name: n, Status: docFail, Fact: "not checked, the config did not load", Next: "Fix the config first (docs/INSTALL.md 6.2)."})
 		}
 		return out
@@ -285,8 +285,21 @@ func doctorRun(ctx context.Context, e doctorEnv, cfgPath string) []docCheck {
 		return docCheck{Status: docOK, Fact: "status listener configured (" + kind + ", " + cfg.StatusListen + ")"}
 	}))
 
-	out = append(out, e.guard(ctx, "crypto", func(context.Context) docCheck {
+	out = append(out, e.guard(ctx, "cryptography", func(context.Context) docCheck {
 		return cryptoProbeWarn(cfg.Crypto, cryptoCheck(cfg.Crypto, facts, factsErr, e.now()))
+	}))
+
+	out = append(out, e.guard(ctx, "feed-exploit", func(context.Context) docCheck {
+		return exploitFeedsCheck(cfg.Exploit, facts, factsErr, e.now())
+	}))
+	out = append(out, e.guard(ctx, "feed-vendor", func(context.Context) docCheck {
+		return vendorFeedsCheck(cfg.Vendor, facts, factsErr, e.now())
+	}))
+	out = append(out, e.guard(ctx, "feed-arch", func(context.Context) docCheck {
+		return archFeedCheck(cfg.Arch, facts, factsErr, e.now())
+	}))
+	out = append(out, e.guard(ctx, "feed-firmware", func(context.Context) docCheck {
+		return firmwareFeedCheck(cfg.Firmware, facts, factsErr, e.now())
 	}))
 
 	opt := func(name string, on bool, what string) {
@@ -297,6 +310,13 @@ func doctorRun(ctx context.Context, e doctorEnv, cfgPath string) []docCheck {
 	opt("mail", cfg.Notify.Enabled && cfg.Notify.Email.Host != "", "mail")
 	return out
 }
+
+// packageItemKeys and packageItemInterval name the template items that carry the package list
+// (one per package manager) and their update interval. A test compares them with
+// lab/zabbix/patchsight-template.yaml.
+var packageItemKeys = []string{"patchsight.dpkg", "patchsight.rpm", "patchsight.pacman", "patchsight.apk"}
+
+const packageItemInterval = "1h"
 
 func hostsCheck(zabbixHosts int, zabbixOK bool, f store.DoctorFacts, factsErr error, now time.Time) docCheck {
 	if zabbixOK && zabbixHosts == 0 {
@@ -309,6 +329,12 @@ func hostsCheck(zabbixHosts int, zabbixOK bool, f store.DoctorFacts, factsErr er
 	seen := "Zabbix hosts unknown"
 	if zabbixOK {
 		seen = fmt.Sprintf("%d Zabbix hosts", zabbixHosts)
+	}
+	if f.HostsWithInventory == 0 && f.Hosts > 0 {
+		// Hosts reached PatchSight (so the template is linked and other items delivered), but the
+		// slow package item has not run yet. The link time is not stored, so the text names none.
+		return docCheck{Status: docWarn, Fact: fmt.Sprintf("%s, %d with items linked, no package data yet", seen, f.Hosts),
+			Next: "The package item runs every " + packageItemInterval + " (template interval), so the first data can take that long after the template is linked. To get it sooner, restart the Zabbix agent on the host or use \"Execute now\" on the package item (" + strings.Join(packageItemKeys, ", ") + ") in Zabbix. This is not a clean state: the hosts are not covered until the data arrives. If the agent scripts are missing, see docs/INSTALL.md 2.1."}
 	}
 	if f.HostsWithInventory == 0 {
 		return docCheck{Status: docWarn, Fact: seen + ", 0 sent a package inventory",
@@ -329,37 +355,62 @@ func cryptoProbeWarn(c config.Crypto, d docCheck) docCheck {
 	d.Status = docWarn
 	d.Fact += "; " + config.ProbeImplicitWarning
 	if d.Next == "" {
-		d.Next = "After the Zabbix agent rollout set [crypto] network_probe = false (docs/CONFIG.md)."
+		d.Next = "After the Zabbix agent rollout set [cryptography] network_probe = false (docs/CONFIG.md)."
 	}
 	return d
 }
 
-// cryptoCheck reports the crypto inventory: off = OK (info), on but never ran = WARN, then the
+// cryptoCheck reports the cryptography inventory: off = OK (info), on but never ran = WARN, then the
 // age of the last run and the counts. A run older than twice the interval is a WARN.
 func cryptoCheck(c config.Crypto, f store.DoctorFacts, factsErr error, now time.Time) docCheck {
 	if !c.Enabled {
-		return docCheck{Status: docOK, Fact: "crypto inventory: off ([crypto] enabled = false)"}
+		return docCheck{Status: docOK, Fact: "cryptography inventory: off ([cryptography] enabled = false)"}
 	}
 	if factsErr != nil {
-		return docCheck{Status: docWarn, Fact: "crypto inventory is on, state unknown: the database was not read", Next: "Fix the database check first."}
+		return docCheck{Status: docWarn, Fact: "cryptography inventory is on, state unknown: the database was not read", Next: "Fix the database check first."}
 	}
 	if f.CryptoRunEnd.IsZero() {
-		return docCheck{Status: docWarn, Fact: "crypto inventory is on and has not finished a run yet",
+		return docCheck{Status: docWarn, Fact: "cryptography inventory is on and has not finished a run yet",
 			Next: "The first run starts within a minute of the start of the service and takes a while on a large fleet. Run doctor again (docs/CRYPTO-EXPOSURE.md)."}
 	}
 	a := now.Sub(f.CryptoRunEnd)
-	fact := fmt.Sprintf("crypto inventory: last run %s ago, %d owners: %d HIGH, %d MEDIUM, %d LOW, %d not covered",
-		age(a), f.CryptoOwners, f.CryptoHigh, f.CryptoMedium, f.CryptoLow, f.CryptoUnknown) + notCoveredList(f)
+	fact := fmt.Sprintf("cryptography inventory: last run %s ago, %d owners: %d HIGH, %d MEDIUM, %d LOW, %d not covered",
+		age(a), f.CryptoOwners, f.CryptoHigh, f.CryptoMedium, f.CryptoLow, f.CryptoUnknown) + notCoveredList(f) + offlineExcludedFact(f)
 	switch {
 	case f.CryptoRunError != "":
 		return docCheck{Status: docWarn, Fact: fact + "; the last run reported: " + oneLine(f.CryptoRunError), Next: "Read the log of the service (docs/CRYPTO-EXPOSURE.md)."}
 	case a > 2*c.Interval.Duration:
 		return docCheck{Status: docWarn, Fact: fact, Next: "The scanner is late. Check that the service runs and read its log (docs/CRYPTO-EXPOSURE.md)."}
+	case f.CryptoUnknown > 0:
+		// A host that runs but has no usable result is a gap, never clean. Offline and excluded
+		// owners are not counted here: they are listed, but they are no gap.
+		return docCheck{Status: docWarn, Fact: fact, Next: "Each host in the list is up but has no usable cryptography result. Open a port for the probe or install the agent part. Hosts that are off on purpose show as offline; to skip a host, add it to [cryptography] exclude (docs/CRYPTO-EXPOSURE.md)."}
 	}
 	return docCheck{Status: docOK, Fact: fact}
 }
 
-// notCoveredList names the not covered crypto owners with the reason the store keeps, for
+// offlineExcludedFact says how many owners are offline (the host does not report, so it cannot
+// be probed) and how many the config excludes. They are listed, but they are not a warning.
+func offlineExcludedFact(f store.DoctorFacts) string {
+	var out string
+	for _, g := range []struct {
+		n     int
+		label string
+		names []string
+	}{{f.CryptoOffline, "offline", f.CryptoOfflineNames}, {f.CryptoExcluded, "excluded", f.CryptoExcludedNames}} {
+		if g.n == 0 {
+			continue
+		}
+		out += fmt.Sprintf(", %d %s [%s", g.n, g.label, strings.Join(g.names, ", "))
+		if more := g.n - len(g.names); more > 0 {
+			out += fmt.Sprintf("; and %d more", more)
+		}
+		out += "]"
+	}
+	return out
+}
+
+// notCoveredList names the not covered cryptography owners with the reason the store keeps, for
 // example " (web1: probed without a usable result, no reachable port; and 3 more)".
 func notCoveredList(f store.DoctorFacts) string {
 	if len(f.CryptoNotCovered) == 0 {

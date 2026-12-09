@@ -143,9 +143,14 @@ func (s *Store) RepoAdvisories(ctx context.Context, repo string) ([]Advisory, er
 		}, repo)
 }
 
-// AppInstance is a detected application on a host with a known inventory.
+// AppInstance is a detected application on a host with a known inventory. In
+// the result of NotCoveredAppsScoped it can also be a "lockfile not scanned"
+// marker (Unparsed): then Ecosystem is cargo, golang or maven, Name and Version
+// are the marker values and Path is the file that was not read.
 type AppInstance struct {
 	Host, Name, Version, Path string
+	Ecosystem                 string // "composer" for an application; the lockfile ecosystem for a marker
+	Unparsed                  bool
 }
 
 // AppInstances lists the applications (composer root packages) of all hosts

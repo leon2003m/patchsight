@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"patchsight/internal/advisory"
 	"patchsight/internal/exploit"
 	"patchsight/internal/store"
 	"patchsight/internal/zabbix"
@@ -162,7 +163,7 @@ func oneLineCap(s string, n int) string {
 // or a parse problem all give "unknown", never a quieter result.
 func EffectiveVersion(a store.AssetRow, now time.Time) (version, note string) {
 	if a.VersionSource != "zabbix" {
-		return AssetVersion(a), ""
+		return AssetVersion(a), unparsableNote(AssetVersion(a))
 	}
 	if a.VersionProblem != "" {
 		return "", a.VersionProblem
@@ -185,8 +186,24 @@ func EffectiveVersion(a store.AssetRow, now time.Time) (version, note string) {
 	if age < -maxFutureSkew {
 		return "", "the Zabbix item value is dated in the future"
 	}
-	return a.VersionSeen, ""
+	return a.VersionSeen, unparsableNote(a.VersionSeen)
 }
+
+// unparsableNote says why a version that is set cannot be compared ("" = fine or not set).
+// The matcher then lists every CVE as assess; the asset counts as version unknown.
+func unparsableNote(version string) string {
+	if version == "" {
+		return ""
+	}
+	if _, err := advisory.ParseInstalledVersion(version); err != nil {
+		return "the version cannot be compared with advisory ranges"
+	}
+	return ""
+}
+
+// VersionUsable says whether the matcher can compare the version. An empty or unparsable
+// version is not usable.
+func VersionUsable(version string) bool { return version != "" && unparsableNote(version) == "" }
 
 // ItemAge describes how old the item value is ("" = no value).
 func ItemAge(a store.AssetRow, now time.Time) string {

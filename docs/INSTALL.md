@@ -5,6 +5,28 @@ hosts and Zabbix. If a word is new to you, see the [glossary](GLOSSARY.md). For 
 [quickstart](QUICKSTART.md). For operations detail (certificates, rotation, troubleshooting, backup tests), see the
 [runbook](RUNBOOK.md).
 
+## Which path is yours?
+
+Answer each question. Open the section in the last column. Skip the rest of the page where it does not apply.
+
+| Question | Choices | What to do | Section |
+|---|---|---|---|
+| Which Zabbix version do you run? | 8.0 | Import `lab/zabbix/patchsight-template.yaml` and `lab/zabbix/patchsight-status-template.yaml`. | [2.1](#21-inventory-template-and-agent-scripts) |
+| | 7.0, 7.2 or 7.4 | Import the files in `lab/zabbix/7.0/`. The 8.0 files fail with "unsupported version number". A Zabbix 6 server cannot import them. `patchsight setup-zabbix` picks the format for you. | [2.1](#21-inventory-template-and-agent-scripts) |
+| Who owns `zabbix_agent2.conf`? | The playbook | Run `playbooks/agent-install.yml` in normal mode. It edits the main config. | [2.1](#21-inventory-template-and-agent-scripts) |
+| | Your own config management | Add `-e pw_integration_mode=true`. The playbook writes only drop-in files. Your config needs the lines that the "Integration mode" paragraph lists. | [2.1](#21-inventory-template-and-agent-scripts) |
+| Do your hosts report to per-network Zabbix proxies? | Yes | Do nothing. The playbook keeps an existing `ServerActive=`. Set `pw_force_server_active=true` only to replace it. | [2.1](#21-inventory-template-and-agent-scripts) |
+| How do your users log in? | Keycloak | Import `deploy/keycloak/patchsight-client.json`. | [5](#5-oidc-client) |
+| | Other OIDC provider | Set the client by hand. oauth2-proxy talks to it. It must fill the `groups` claim. | [5](#5-oidc-client) |
+| Which CA signs your certificates? | Internal CA | Give the root certificate with `--ca-root-file`. The path goes into `PW_CA_ROOT_FILE`. | [3](#3-get-the-source-and-run-the-setup-script), [6.1](#61-the-settings-file-deployenv) |
+| | Public CA | Use `letsencrypt`. The script copies the CA bundle of the host. | [3](#3-get-the-source-and-run-the-setup-script) |
+| Which feature profile do you want? | `recommended` (default) | Turns on history, exploit feeds, vendor verdicts and the Arch Linux tracker. Open the egress hosts that the script prints. | [3](#3-get-the-source-and-run-the-setup-script) |
+| | `minimal` | Leaves those four sections out. | [3](#3-get-the-source-and-run-the-setup-script) |
+| Is your outbound network restricted? | Yes | Open the egress list for your profile. Use a mirror for the Trivy database. | [3](#3-get-the-source-and-run-the-setup-script), [1](#1-prerequisites) |
+| Do you run your own reverse proxy? | Yes | Run `init.sh --tls proxy`. | [6.5](#65-bring-your-own-proxy) |
+
+Agent 7.0 and newer needs no `Timeout=` line from the playbook. Supported agent hosts: Debian, RHEL, SUSE, Arch and Alpine families (see "Supported operating systems" below).
+
 This diagram shows how data flows. The arrows show the direction of the requests.
 
 ```
@@ -57,12 +79,47 @@ Check each item before you start. Each item has a reason.
   - Open port 80 for the redirect from http to https.
   - Open port 443 from your ACME CA if it uses the `tls-alpn-01` challenge (a way to prove that you own the name).
 - **Outbound access from the containers** to your Zabbix API, your OIDC provider and, if configured, your chat server.
-  PatchSight contacts nothing else unless you turn on a [feed](GLOSSARY.md#feed). A feed is a data source, for example
-  the KEV list and EPSS scores.
+  The shipped config also turns on two [feeds](GLOSSARY.md#feed): the exploit feeds (the KEV list and EPSS scores)
+  and the vendor verdicts (Debian, Ubuntu and Red Hat). A feed is a data source. Each one needs outbound HTTPS to its
+  host (see the egress table in [RUNBOOK.md](RUNBOOK.md), section 2.2). To turn a feed off, delete its section
+  in the config file.
 
 ## 2. Zabbix side
 
 PatchSight gets all host data from Zabbix. This section prepares Zabbix.
+
+### Supported operating systems
+
+PatchSight reads the OS of each host from the Zabbix item `system.sw.os.get` (the `PRETTY_NAME` of
+`/etc/os-release`). The name decides which package items PatchSight reads and where the CVE data comes from.
+"Full" means: package list, CVE matching, pending upgrades (so a fix is "clear" or "not verified"), and fix proposals.
+
+| OS family | `PRETTY_NAME` PatchSight accepts | Package items | CVE data | Support |
+|---|---|---|---|---|
+| Debian | `Debian GNU/Linux <major>` | `patchsight.dpkg`, `.apt.upgradable`, `.dpkg.origin` | Trivy (Debian tracker) | Full |
+| Ubuntu | `Ubuntu <YY.MM>[.n] ...` | same as Debian | Trivy | Full |
+| RHEL, CentOS (Stream and Linux), Rocky, AlmaLinux, Oracle Linux, Fedora | `<name> <major>[.minor] ...` | `patchsight.rpm`, `.rpm.updates` (dnf or yum), `.rpm.origin` | Trivy | Full |
+| SUSE Linux Enterprise Server, openSUSE Leap | `SUSE Linux Enterprise Server 15 SP5`, `openSUSE Leap 15.6` | `patchsight.rpm`, `.rpm.updates` (zypper), `.rpm.origin` | Trivy | Full |
+| Alpine Linux | `Alpine Linux v<major>.<minor>` | `patchsight.apk`, `.apk.upgradable` | Trivy (Alpine secdb) | Full for packages and fixes. No "outside the distribution" list. The reboot, unmanaged-files and unmanaged-programs items do not know `apk` yet: they show as not covered. |
+| Arch Linux | `Arch Linux` (exactly) | `patchsight.pacman`, `.pacman.upgradable` | Arch Linux Security Tracker (`[arch]` feed) | Full (curated data, see ZABBIX-KEYS.md) |
+| openSUSE Tumbleweed | | none read | none | Not supported: no release number to match, so **not covered** |
+| Alpine edge | `Alpine Linux edge` | none read | none | Not supported: no release, **not covered** |
+| Amazon Linux 1, 2, 2023 | | none read | none | Not supported yet: **not covered** (Trivy has Amazon data, PatchSight does not read it) |
+| Arch derivatives (Manjaro, EndeavourOS, Arch Linux ARM) | | none read | none | Not supported: own repositories, **not covered** |
+| Gentoo, NixOS, Void, Slackware, and any other Linux | | none read | none | Not supported: **not covered** |
+| FreeBSD and any other kernel | | none read | none | Not supported: **not covered** |
+
+A host in a "Not supported" row is **not covered: OS not supported**. It is never shown as clean. PatchSight shows it
+in the host list (Data column "unsupported OS"), on the host page (banner), in the scan state, in the status API
+(`coverage_state` `os-unsupported`), in `check_vuln` and `coverage` of MCP and chat (reason "not covered: OS not
+supported"), and the Zabbix trigger on `coverage_state` fires. The details are in
+[ZABBIX-KEYS.md](ZABBIX-KEYS.md), "Operating systems that are not supported".
+
+A supported OS can still be not covered in part: a release that Trivy has no data for (or that is end of life) gets
+the scan limit `os-unknown` or `os-eol`, and the host is "unknown", not clean.
+
+Alpine hosts: install `bash` (`apk add bash`; the agent scripts use it) and run `apk update` from cron (the upgradable
+item fails, and is unknown, when the newest index in `/var/cache/apk` is older than 7 days).
 
 ### 2.1 Inventory template and agent scripts
 
@@ -71,14 +128,23 @@ The template tells Zabbix which data to collect. The agent scripts collect the d
 The command `patchsight setup-zabbix` (section 2.2) does steps 1 and 2. You can also do them by hand. Step 3 is always necessary.
 
 1. In the Zabbix web UI, open Data collection, Templates, Import.
-   Import `lab/zabbix/patchsight-template.yaml`.
+   Import `lab/zabbix/patchsight-template.yaml` on Zabbix 8.0. On Zabbix 7.0, 7.2 or 7.4 import `lab/zabbix/7.0/patchsight-template.yaml`. The 8.0 file fails on a 7.0 server with "unsupported
+   version number". The two files have the same items. Only the format line differs.
 2. Link the template to every host that you want to analyse.
 3. Install the agent scripts and set up the agent on each of those hosts. The hosts must have `zabbix-agent2`
    installed. Use one of the three ways below.
 
 **Way 1, the Ansible playbook (the main way).** One command sets up the whole fleet.
-The playbook is `playbooks/agent-install.yml`. It uses only `ansible.builtin` modules and works on Debian, Ubuntu and
-the RHEL family. Run it from a PatchSight checkout, with your own inventory:
+Arch Linux hosts: install the package `pacman-contrib` on them (for `checkupdates`). The agent scripts and the template
+items for Arch Linux are part of the same files, and the Zabbix OS item must report `Arch Linux`. The advisory source
+is the `[arch]` feed in the PatchSight config (on in `deploy/patchsight.toml.template`; it needs outbound HTTPS to
+`security.archlinux.org`). See [ZABBIX-KEYS.md](ZABBIX-KEYS.md), "Arch Linux hosts".
+
+The playbook is `playbooks/agent-install.yml`. It uses only `ansible.builtin` modules. It works on the Debian family,
+the RHEL family (including Fedora), SUSE and Arch Linux. It skips a host with any other OS (for example Alpine or
+Gentoo), prints a message and changes nothing there. For an Alpine host use `lab/agent/install.sh` (Way 2: it is
+plain `sh`) and install `bash` first. PatchSight shows a host with an OS that it cannot match as "unsupported OS".
+The host is not covered, and it is not clean. Run it from a PatchSight checkout, with your own inventory:
 
     ansible-playbook -i inventory.ini playbooks/agent-install.yml -e pw_zabbix_server=proxy.example.com
 
@@ -87,7 +153,10 @@ The playbook does these steps on each host:
 - It copies the scripts to `/usr/local/lib/patchsight/` as root-owned files (mode 0755) and `patchsight.conf` to
   `/etc/zabbix/zabbix_agent2.d/` (mode 0644).
 - It deletes the old `patchwarden.conf`.
-- It sets `ServerActive=` and `Timeout=30` in `zabbix_agent2.conf`.
+- It sets `ServerActive=` only when the host has no active `ServerActive=` line, or when you set
+  `pw_force_server_active=true`. It keeps an existing value, so a host that reports to a proxy keeps its proxy.
+  It prints a note when the kept value differs from `pw_zabbix_server`.
+- It sets `Timeout=30` only when the agent is older than 7.0 (or the version is unknown). See "Agent Timeout" below.
 - It does not change an existing `Server=` line. Existing passive checks keep working. The PatchSight items are
   active items, so they do not need a change there.
 - It does not change an existing active `Hostname=` line, so the host keeps its name in Zabbix.
@@ -99,15 +168,41 @@ These variables change the behavior:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `pw_zabbix_server` | none (required) | The Zabbix server or proxy for `ServerActive=`. |
+| `pw_zabbix_server` | none | The Zabbix server or proxy for `ServerActive=`. Required only for a host that has no `ServerActive=` line, or when `pw_force_server_active` is `true`. |
+| `pw_force_server_active` | `false` | `true` replaces an existing `ServerActive=` with `pw_zabbix_server`. |
+| `pw_integration_mode` | `false` | `true` writes only drop-in files and never changes the main config. See "Integration mode" below. |
 | `pw_zabbix_hostname` | not set | The host name in Zabbix (`Hostname=`). When set, it replaces an existing `Hostname=` line. When not set, an existing active line stays, and a host with none gets the inventory host name. |
 | `pw_active_only` | `false` | `true` deletes the `Server=` line. This turns passive checks off. Use it only when no other check on the host is passive. |
 | `pw_lang_scan` | `false` | `true` also installs and enables the language scan timer (step 4 below). |
-| `pw_crypto_scan` | `false` | `true` also installs and enables the daily crypto scan timer (for the crypto inventory; see [ZABBIX-KEYS.md](ZABBIX-KEYS.md), step 3b). |
+| `pw_crypto_scan` | `false` | `true` also installs and enables the daily cryptography scan timer (for the cryptography inventory; see [ZABBIX-KEYS.md](ZABBIX-KEYS.md), step 3b). |
 | `pw_hosts` | `all` | An inventory host or group. Use it to start with a few hosts. |
 | `pw_agent_src` | `lab/agent` of the checkout | The folder with the agent files. |
 
 Set `pw_zabbix_hostname` per host in the inventory only when you must change the Zabbix name of a host.
+
+The playbook checks all inputs first, once, before it changes any host. A wrong value stops the whole run.
+This also works under Semaphore and AWX, where the inventory has no `localhost`.
+
+**Integration mode.** Use it when your own configuration management (for example a role that templates
+`zabbix_agent2.conf`) owns the main agent config. Add `-e pw_integration_mode=true`. The playbook then writes only
+the scripts, `patchsight.conf` in the include folder and the timer unit files. It never edits
+`zabbix_agent2.conf`. The scripts need no sudo, so there is no sudoers file. Your main config must contain:
+
+| Line | Why |
+|---|---|
+| `Include=/etc/zabbix/zabbix_agent2.d/*.conf` | The agent reads `patchsight.conf` from this folder. |
+| `ServerActive=<server or proxy>` | The PatchSight items are active items. |
+| `Hostname=<name>` (or `HostnameItem=`) | The host name that Zabbix knows. |
+| `Timeout=30` | Only for Zabbix agent 6.x or older. See below. |
+
+The playbook prints a warning when the `Include=` line or the `ServerActive=` line is missing. A `Server=` line is not needed.
+The playbook restarts `zabbix-agent2` after it changes a script or `patchsight.conf`. Set `-e pw_restart_agent=false`
+when your own tooling restarts the agent.
+
+**Agent Timeout.** Zabbix 7.0 and newer use the timeout of each item. The PatchSight template sets 30 seconds on
+the items, and 120 seconds on the update and origin items. So the global agent `Timeout=30` is not needed on 7.0 and
+newer, and the playbook does not set it there. On Zabbix agent 6.x or older, the agent `Timeout` limits the item
+runtime. Set `Timeout=30` there.
 
 **Way 2, the install script (no Ansible).** Copy the `lab/agent/` folder to the host. Run the script there as root:
 
@@ -116,7 +211,8 @@ Set `pw_zabbix_hostname` per host in the inventory only when you must change the
 The script does the same steps as the playbook for this one host. `--hostname` replaces an existing `Hostname=` line. Without it, an existing active `Hostname=` line stays,
 and a host with none gets the output of `hostname`. `--active-only` deletes the `Server=` line (passive checks off).
 Without it, `Server=` stays.
-`--lang-scan` installs the language scan timer. `--crypto-scan` installs the daily crypto scan timer. `--no-restart` stops the agent restart. A second run changes nothing.
+`--lang-scan` installs the language scan timer. `--crypto-scan` installs the daily cryptography scan timer. `--no-restart` stops the agent restart. A second run changes nothing.
+Run the script again after each PatchSight update: a host keeps its old scripts until you do. The item `patchsight.agent.bundle` reports a fingerprint of the installed scripts. PatchSight shows a host with another fingerprint, or without the item, as "agent scripts outdated" (docs/ZABBIX-KEYS.md).
 Do not pipe the script from the network into a shell. Copy the folder and read the script first.
 
 **Way 3, by hand.** Use this way to see what the other ways do.
@@ -150,6 +246,24 @@ Do these steps as the root user on each host. Replace `<repo>` with the path of 
 
 A missing item shows as "unknown" in PatchSight. It never shows as "clean".
 Item formats are in [ZABBIX-KEYS.md](ZABBIX-KEYS.md).
+
+**Red Hat family and SUSE hosts.** The same scripts and the same `patchsight.conf` work on these hosts. No second
+configuration is needed. The template has the items `patchsight.rpm`, `patchsight.rpm.updates` and
+`patchsight.rpm.origin` next to the dpkg items. On each host the script of the other package manager answers
+`@absent`. Check these points on an RPM host:
+
+- The agent runs as the user `zabbix`. It must read the RPM database. This is normal on Red Hat family and SUSE
+  distributions. On a host with SELinux in enforcing mode, run `ausearch -m avc -c zabbix_agent2` if an item is
+  "not supported", and allow what it shows.
+- `patchsight.rpm.updates` reads the cache of the package manager. It does not refresh it. On the Red Hat family, enable
+  `dnf-makecache.timer`. It is on by default. Without a cache the item is "not supported" and the host shows as not
+  covered. On SUSE, `zypper refresh` must run on the host from time to time (for example through the update tooling).
+- `pw-rpm-updates.sh` needs `dnf` (Red Hat 8 and newer, Fedora), `yum` (Red Hat 7) or `zypper`. Item timeout is 120 s
+  like the apt item.
+- A host that already has the PatchSight template needs the new template and the new agent files: import
+  `lab/zabbix/patchsight-template.yaml` again (`patchsight setup-zabbix -update-templates`, or Import with "Update
+  existing") and run the agent install again. Update the PatchSight server first. An older server does not know the
+  `@absent` line of the new dpkg scripts.
 Zabbix limits plain text items to 65535 bytes. The agent therefore compresses the lists.
 PatchSight marks a host as "not covered" when a value is cut, damaged or older than 24 hours.
 
@@ -212,7 +326,8 @@ By hand:
 The status template lets Zabbix read the health of PatchSight and raise alerts.
 The command in section 2.2 does steps 1 to 3. To do them by hand:
 
-1. In Zabbix, import `lab/zabbix/patchsight-status-template.yaml`.
+1. In Zabbix, import `lab/zabbix/patchsight-status-template.yaml` (Zabbix 8.0) or
+   `lab/zabbix/7.0/patchsight-status-template.yaml` (Zabbix 7.0).
 2. Link it to one host that represents PatchSight. A host without agent items is enough. The items are HTTP agent
    items (Zabbix calls a web address itself).
 3. On that host, set these macros (Zabbix variables):
@@ -241,7 +356,7 @@ makes. You can skip the manual steps in sections 3 to 6 when you use the script.
 
         git clone <repository url> /opt/patchsight/src
         cd /opt/patchsight/src
-        git checkout v0.2.0                        # use a release tag
+        git checkout v0.3.0                        # use a release tag
 
 2. Get your Zabbix API token (section 2.2) and your OIDC client secret (section 5). Have them ready.
 3. Run the script as the root user. The script needs `docker` and `openssl`.
@@ -250,9 +365,10 @@ makes. You can skip the manual steps in sections 3 to 6 when you use the script.
 
    The script asks for these values:
    - the public DNS name of PatchSight,
-   - the Zabbix API address,
+   - the Zabbix address,
    - the OIDC issuer address and the client ID,
    - how you get certificates: `letsencrypt` (default), `acme` (your own ACME CA) or `proxy` (your own reverse proxy),
+   - the feature profile: `recommended` (default) or `minimal`,
    - the base folder (default `/opt/patchsight`),
    - the Zabbix token and the OIDC client secret. The script does not show what you type.
 
@@ -260,6 +376,8 @@ makes. You can skip the manual steps in sections 3 to 6 when you use the script.
    - It makes the folders with the correct modes.
    - It makes the audit key, the cookie secret and the status password hash.
    - It writes `deploy/.env` and `/opt/patchsight/config.toml` from the templates.
+   - It sets the owner and the modes of the secret files (section 4) and tests that user 65532 can read them.
+   - It makes one test call to the Zabbix API (`apiinfo.version`, no login) before it writes `config.toml`.
    - It prints the status password **once**. Put it into the Zabbix macro `{$PW.STATUS.PASSWORD}` (section 2.3).
    - It prints the command for the next step.
 
@@ -270,6 +388,25 @@ makes. You can skip the manual steps in sections 3 to 6 when you use the script.
           --zabbix-url https://zabbix.example.com/api_jsonrpc.php \
           --oidc-issuer https://keycloak.example.com/realms/main \
           --zabbix-token-file /root/zabbix.token --oidc-secret-file /root/oidc.secret
+
+   The Zabbix address can be a host name, `host:port` or a full URL, with or without `https://`, with or without a
+   trailing `/` or `/api_jsonrpc.php`. The script changes it to `https://host/api_jsonrpc.php`. If the test call
+   fails, the script prints the reason and stops before it writes `config.toml`. Fix the address, or use
+   `--skip-zabbix-check` (variable `PW_INIT_SKIP_ZABBIX_CHECK=yes`) to skip the test call.
+   For an own CA (`--ca-root-file`), the test call uses that CA file.
+
+   The profile decides which feeds the new `config.toml` turns on (`--profile`, variable `PW_INIT_PROFILE`):
+   - `recommended` (default) turns on the patch history, the exploit feeds (KEV, EPSS), the vendor verdicts and the
+     Arch Linux tracker. Open outbound HTTPS (port 443) from the PatchSight host to `www.cisa.gov`,
+     `epss.empiricalsecurity.com`, `security-tracker.debian.org`, `ubuntu.com`, `access.redhat.com`,
+     `security.archlinux.org` and `ghcr.io` (Trivy database). The script prints this list at the end.
+   - `minimal` leaves these four sections out. The code default for each is off.
+
+   The profile applies to a new `config.toml` only. A file that exists is never changed.
+
+   The app container, the Trivy job and the chat bot trust the system roots of the image plus the CA file of
+   `PW_CA_ROOT_FILE` (variable `SSL_CERT_DIR=/etc/ssl/certs:/run/ca` in the compose files). So the Zabbix API check
+   works with a certificate from your own CA. No change is needed in the compose files.
 
    The script is safe to run again. It never overwrites a secret, `deploy/.env` or `config.toml`.
    It prints `kept` for each file that it does not change.
@@ -287,7 +424,7 @@ With the mode `proxy` the bundled Traefik does not run. The script prints a comp
 ### The image
 
 By default, `deploy/.env` names the release image `ghcr.io/<owner>/patchsight:latest`. `docker compose up` pulls it.
-Use `--image` to set a fixed tag, for example `ghcr.io/<owner>/patchsight:0.2.0`. A fixed tag is better for production.
+Use `--image` to set a fixed tag, for example `ghcr.io/<owner>/patchsight:0.3.0`. A fixed tag is better for production.
 A release tag `vX.Y.Z` publishes the image tags `X.Y.Z` (no `v`) and `latest` (linux/amd64). The `main` branch publishes no image.
 
 To build the image on the host instead, run the script with `--build`. It sets `PW_IMAGE` to `patchsight:local`.
@@ -314,9 +451,9 @@ If you do not use the script, do these steps instead of step 3 to step 5 above.
    - **Option B: pull.** A release tag `vX.Y.Z` publishes the image tags `X.Y.Z` (no `v`) and `latest` (linux/amd64). The `main` branch publishes no image.
      Replace `<owner>` with the name of the GitHub account that owns the repository.
 
-         docker pull ghcr.io/<owner>/patchsight:0.2.0
+         docker pull ghcr.io/<owner>/patchsight:0.3.0
 
-     Then set `PW_IMAGE` in `deploy/.env` to `ghcr.io/<owner>/patchsight:0.2.0`.
+     Then set `PW_IMAGE` in `deploy/.env` to `ghcr.io/<owner>/patchsight:0.3.0`.
 
    The compose file pulls a registry image when it is not on the host. It never pulls `patchsight:local`. Build that image first.
    If you build, you do not need to change `PW_IMAGE`. Its default is `patchsight:local`.
@@ -399,15 +536,31 @@ Type:
 
 Check that the file holds one line: `cat /opt/patchsight/secrets/status_htpasswd`.
 
-Then set the owner and the modes:
+Then set the owner and the modes. All containers (oauth2-proxy, patchsight, Traefik) run as user and group 65532.
+The folder needs mode 0750 and every file needs mode 0640, owner `root`, group 65532. Without this, oauth2-proxy and
+PatchSight stop with "could not read secret file".
 
-    chown root:65532 /opt/patchsight/secrets/*
+    chown root:65532 /opt/patchsight/secrets /opt/patchsight/secrets/*
+    chmod 0750 /opt/patchsight/secrets
     chmod 0640 /opt/patchsight/secrets/*
+
+`deploy/init.sh` does this for every secret file, also for files that it kept. Then it starts a small container
+as user 65532 and reads each file. If a file is not readable, it stops and prints the fix.
 
 ## 5. OIDC client
 
 The OIDC client is the entry for PatchSight in your login server. Create it in the admin UI of your OIDC provider.
 The names of the settings differ between providers. The values below are what PatchSight needs.
+
+Quick way for Keycloak: import `deploy/keycloak/patchsight-client.json`.
+
+1. In the admin console choose the realm, then **Clients**, then **Import client**. Select the file.
+2. Replace `REPLACE-ME-PW-HOST` in **Valid redirect URIs** with the public name of PatchSight.
+3. Open **Credentials** and copy the client secret. The file has no secret.
+4. Create the two groups (step 5 below) and add your users.
+
+The file makes a confidential client, standard flow only, PKCE S256, and a group membership mapper for the `groups`
+claim with the option "Full group path" off. If you do not use Keycloak, or you want to set it by hand, use these steps:
 
 1. Create a confidential client. This means the client has a secret.
 2. Allow only the standard flow (the normal browser login). Turn on PKCE with method S256 (an extra protection for the login code).
@@ -498,8 +651,10 @@ Notes on the keys:
 - `public_url` must be exactly `https://` plus your `PW_HOST`.
 
 Unknown keys stop the start. Every key is in [CONFIG.md](CONFIG.md).
-The optional parts are off until you configure them. These are container image scanning (`[images]`),
-KEV and EPSS feeds, vendor verdicts, notifications and the local AI.
+The shipped config turns on the patch history (`[history]`), the KEV and EPSS feeds (`[exploit]`) and the vendor verdicts (`[vendor]`).
+The code default of these parts is off, so they are off when their section is absent.
+The other optional parts are off until you configure them. These are container image scanning (`[images]`),
+notifications and the local AI.
 
 ### 6.3 Host exposure
 
@@ -644,6 +799,8 @@ The doctor makes these checks:
 - A scan finished. In the first minutes after the first start, a WARN here is normal.
 - The Trivy database exists. A WARN means that it is older than 12 hours.
 - The status listener is set.
+- The cryptography inventory (when on): a host that runs but has no usable result is a WARN. Hosts that are offline or excluded are listed, but give no WARN.
+- The exploit, vendor and firmware feeds (when on): the last fetch worked and is not older than 2 times `refresh`. A WARN names the host to open for egress. See RUNBOOK.md, section 14.1.
 - The optional parts (LLM, chat, mail) are configured or not. The doctor sends no message and makes no LLM call.
 
 The exit code is 0 when all checks are OK, 1 when there is a WARN, and 2 when there is a FAIL.

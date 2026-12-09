@@ -41,6 +41,11 @@ func setupAnalysis(t *testing.T, semURL string) *env {
 // setupMode: enabled is the runner state, approvals whether the approve
 // routes exist.
 func setupMode(t *testing.T, enabled, approvals bool, semURL string) *env {
+	return setupFeatures(t, enabled, approvals, semURL, false)
+}
+
+// setupFeatures is setupMode with the crypto and firmware features off when featuresOff is true.
+func setupFeatures(t *testing.T, enabled, approvals bool, semURL string, featuresOff bool) *env {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -78,7 +83,7 @@ func setupMode(t *testing.T, enabled, approvals bool, semURL string) *env {
 	runner := rollout.New(rollout.Options{Sem: sem, Enabled: enabled, KillSwitchPath: kill, MaxPerHour: 10})
 	srv, err := New(Options{Store: st, ReadStore: testPool(t, st), Runner: runner, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		AdminGroup: "patchsight-admin", ViewerGroup: "patchsight-viewer",
-		Approvals: approvals, SemaphoreURL: semURL})
+		Crypto: !featuresOff, Firmware: !featuresOff, Approvals: approvals, SemaphoreURL: semURL})
 	if err != nil {
 		t.Fatal(err)
 	}

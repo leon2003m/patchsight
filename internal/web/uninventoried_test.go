@@ -69,3 +69,27 @@ func TestLeakUninventoriedFollowsScope(t *testing.T) {
 		}
 	}
 }
+
+// With the assets file on, a Zabbix host without PatchSight items that no asset names is shown
+// as not covered, with the hint to add it; one that an asset names links to the asset.
+func TestUninventoriedHostNotInAssetsFileIsNotCovered(t *testing.T) {
+	e := setup(t, false)
+	e.srv.assets = true
+	e.srv.assetHosts = map[string]string{"sw-known": "asset-sw"}
+	if err := e.st.ReplaceUninventoried(context.Background(), []store.UninvHost{
+		{Name: "sw-known", ZabbixID: "11"}, {Name: "sw-lost", ZabbixID: "12"}}); err != nil {
+		t.Fatal(err)
+	}
+	b := do(e, "GET", "/hosts", viewer, nil).Body.String()
+	i := strings.Index(b, "<details class=\"uninv\">")
+	if i < 0 {
+		t.Fatal("no section")
+	}
+	b = b[i:]
+	if !strings.Contains(b, `href="/assets/asset-sw"`) {
+		t.Error("covered host does not link to its asset")
+	}
+	if strings.Count(b, "not covered") != 1 || !strings.Contains(b, "not in the assets file") {
+		t.Errorf("host outside the assets file must show exactly one not-covered hint: %s", b)
+	}
+}

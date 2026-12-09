@@ -24,7 +24,7 @@
 {{if .Info}}<span>{{.Info}} info</span>{{end}}
 {{if .NotChecked}}<span class="warn">not checked yet (no feed was fetched)</span>
 {{else if .Stale}}<span class="warn">feed stale</span>
-{{else if not .Findings}}<span>no matching advisory known as of {{.AsOf}}</span>{{end}}
+{{else if not .Findings}}<span>no matching advisory known as of {{.AsOf}}</span> <small class="reason">a wrong vendor or product in the CPE also gives no match: check the CPE</small>{{end}}
 {{if .Silenced}}<span>{{.Silenced}} reviewed</span>{{end}}
 </td>
 </tr>

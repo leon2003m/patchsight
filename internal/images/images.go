@@ -90,7 +90,7 @@ func NewPolicyProxies(registries []string, proxies map[string]string) (*Policy, 
 // prefix + "/" + the image's repository + "@digest".
 func ProxyPrefix(imageRef, scanRef string) string {
 	reg, repo, _, ok := split(imageRef)
-	if !ok || scanRef == "" {
+	if !ok || scanRef == "" || IsLocalScanRef(scanRef) {
 		return ""
 	}
 	name, _, _ := strings.Cut(scanRef, "@")

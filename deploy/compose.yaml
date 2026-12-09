@@ -58,6 +58,10 @@ services:
       volume-init: {condition: service_completed_successfully}
       trivy-db-init: {condition: service_completed_successfully}
     networks: [backend]
+    environment:
+      # Trust the system roots of the image plus the operator CA (PW_CA_ROOT_FILE, mounted below).
+      # Go reads every certificate file in each SSL_CERT_DIR directory (colon separated list).
+      SSL_CERT_DIR: /etc/ssl/certs:/run/ca
     tmpfs:
       - /tmp:size=128m,mode=1777    # trivy scans write their SBOM and working files here (root fs is read-only)
     volumes:
@@ -65,6 +69,7 @@ services:
       - pw-sock:/run/pw
       - pw-status:/run/pwstatus
       - ${PW_CONFIG_FILE:?set PW_CONFIG_FILE in .env}:/etc/patchsight/config.toml:ro
+      - ${PW_CA_ROOT_FILE:-/dev/null}:/run/ca/root.crt:ro   # an empty file (/dev/null) when no CA file is set
     secrets:
       - zabbix_token
       - audit_key
@@ -220,8 +225,10 @@ services:
     networks: [backend]
     environment:
       TMPDIR: /data/trivy-cache
+      SSL_CERT_DIR: /etc/ssl/certs:/run/ca
     volumes:
       - pw-data:/data
+      - ${PW_CA_ROOT_FILE:-/dev/null}:/run/ca/root.crt:ro
     mem_limit: 1g
     cpus: 2
 
@@ -255,8 +262,10 @@ services:
     networks: [backend]
     environment:
       TMPDIR: /data/trivy-cache      # the DB tarball is too big for a small tmpfs (trivy itself gets TMPDIR inside the refresh temp dir)
+      SSL_CERT_DIR: /etc/ssl/certs:/run/ca
     volumes:
       - pw-data:/data
+      - ${PW_CA_ROOT_FILE:-/dev/null}:/run/ca/root.crt:ro
     mem_limit: 1g
     cpus: 2
 

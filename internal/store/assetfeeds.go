@@ -165,6 +165,9 @@ ON CONFLICT(cpe_key,cve) DO UPDATE SET cvss=excluded.cvss, configs=excluded.conf
 ON CONFLICT(name) DO UPDATE SET last_try=excluded.last_try, last_ok=excluded.last_ok, ok=1, error=''`, FeedPrefixNVD+cpeKey, now); err != nil {
 		return err
 	}
+	if err := s.refreshConfFeedRollupsTx(ctx, tx, cpeKey); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

@@ -282,3 +282,35 @@ func TestBuildFlagSurvivesLaterTarget(t *testing.T) {
 		}
 	}
 }
+
+// An inferred fix (the scanner has none, apt offers the update) is planned like a normal fix
+// and labelled in its note.
+func TestBuildWithInferredFixIsLabelled(t *testing.T) {
+	ts := []store.ProposalTarget{
+		{VulnID: "CVE-2025-0001", Pkg: "libc6", Installed: "2.39-0ubuntu8.12", FixedVersion: "2.39-0ubuntu8.13", Severity: "HIGH", FixInferred: store.FixInferredSecurity},
+		{VulnID: "CVE-2025-1001", Pkg: "libdbus-1-3", Installed: "1.14.10-4ubuntu4.1", FixedVersion: "1.14.10-4ubuntu4.2", Severity: "MEDIUM", FixInferred: store.FixInferredUpdate},
+		{VulnID: "CVE-2025-2001", Pkg: "curl", Installed: "1", FixedVersion: "2", Severity: "LOW"},
+	}
+	a := apt(true, "libc6", "2.39-0ubuntu8.13", "libdbus-1-3", "1.14.10-4ubuntu4.2", "curl", "2")
+	p := BuildWith(ts, nil, Opts{Apt: a})
+	notes := map[string]Upgrade{}
+	for _, g := range p.Groups {
+		for _, u := range g.Upgrades {
+			notes[u.Pkg] = u
+		}
+	}
+	if u := notes["libc6"]; !u.Clear || u.Action != ActionUpgrade || !strings.Contains(u.Note, "security update available, CVE mapping pending") {
+		t.Errorf("libc6: %+v", u)
+	}
+	if u := notes["libdbus-1-3"]; !u.Clear || !strings.Contains(u.Note, "not confirmed as security") {
+		t.Errorf("libdbus-1-3: %+v", u)
+	}
+	if u := notes["curl"]; u.Note != "" || !u.Clear {
+		t.Errorf("a scanner fix has no inferred note: %+v", u)
+	}
+	for _, want := range []string{"libc6", "libdbus-1-3", "curl"} {
+		if !strings.Contains(p.Command, want) {
+			t.Errorf("%s missing in command %q", want, p.Command)
+		}
+	}
+}

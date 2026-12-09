@@ -3,6 +3,7 @@ package mcpapi
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"patchsight/internal/inventory"
 	"patchsight/internal/store"
@@ -52,7 +53,7 @@ func TestCheckVulnNotFoundCarriesCoverageCaveat(t *testing.T) {
 		t.Fatalf("%+v", out.Results)
 	}
 	c := out.Results[0].Caveat
-	for _, w := range []string{"NOT FOUND", "not in our findings", "NOT mean safe", "very new CVE", "incomplete coverage", "not covered"} {
+	for _, w := range []string{"NOT FOUND", "not in our findings", "NOT mean safe", "very new CVE", "incomplete coverage", "not scanned"} {
 		if !strings.Contains(c, w) {
 			t.Errorf("caveat lacks %q: %s", w, c)
 		}
@@ -143,5 +144,33 @@ func TestCheckVulnPackageListsInstalledVersionsWithoutFindings(t *testing.T) {
 	r = o2.Results[0]
 	if r.Status != "affected" || r.AffectedTotal != 2 || r.InstalledTotal != 2 || r.Caveat != "" {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// A host whose only gap is a lockfile that was not read must show up in the coverage gaps, with
+// ecosystem and path, and not be called an application.
+func TestCheckVulnCoverageListsUnparsedLockfileMarker(t *testing.T) {
+	marker := inventory.LangPackage{Ecosystem: "cargo", Name: "unparsed-lockfile", Version: "unknown", Path: "/opt/svc/Cargo.lock", Count: 1}
+	f := newFixtureWith(t, nil, []extraHost{{snap: store.HostSnapshot{Name: "alpha-rust", TenantID: "a", IPs: []string{"10.8.8.9"},
+		Packages: []inventory.Package{{Name: "zlib1g", Version: "1.2", Arch: "amd64"}},
+		Lang:     &inventory.LangScan{GeneratedAt: time.Now(), Packages: []inventory.LangPackage{marker}}},
+		findings: []store.Finding{{Pkg: "other", Installed: "1", VulnID: "CVE-2026-5556", Severity: "LOW", FixedVersion: "2", Status: "fixed", Title: "t"}}}})
+	var out CheckVulnOut
+	f.call(t, uA, "check_vuln", map[string]any{"cves": []string{"CVE-2030-0001"}}, &out)
+	if len(out.Results) != 1 || out.Results[0].Status != "not_found" {
+		t.Fatalf("%+v", out.Results)
+	}
+	var got *GapApp
+	for i, a := range out.Coverage.Apps {
+		if a.Host == "alpha-rust" {
+			got = &out.Coverage.Apps[i]
+		}
+	}
+	if got == nil || got.Kind != "lockfile-not-scanned" || got.Ecosystem != "cargo" || got.Path != "/opt/svc/Cargo.lock" || out.Coverage.AppsNotCovered < 1 {
+		t.Fatalf("marker missing: %+v", out.Coverage)
+	}
+	c := out.Results[0].Caveat
+	if !strings.Contains(c, "lockfile not scanned (cargo /opt/svc/Cargo.lock)@alpha-rust") {
+		t.Errorf("caveat: %s", c)
 	}
 }

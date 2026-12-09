@@ -7,8 +7,13 @@ import (
 	"time"
 )
 
-// MaxLangRows bounds the patchsight.lang item (the agent script emits at most 5000).
-const MaxLangRows = 5000
+// MaxLangRows bounds the patchsight.lang item (the agent script emits at most 5000 package rows
+// and at most MaxPlugins plugin rows).
+const MaxLangRows = 7000
+
+// MaxPlugins is the most plugin rows a host may report. The scanner cuts at this number
+// and marks the list as truncated.
+const MaxPlugins = 2000
 
 // maxLangPath is the longest accepted package path of a lang row.
 const maxLangPath = 1024
@@ -21,7 +26,26 @@ const (
 	// (vendor/composer metadata). An application whose version cannot be
 	// determined is listed with VersionUnknown: detected, but not matchable.
 	EcoComposer = "composer"
+	// EcoCargo, EcoGolang and EcoMaven come from lockfiles and build files
+	// (Cargo.lock, go.mod, pom.xml, gradle.lockfile) and from Maven metadata
+	// inside jar files. The names are the OSV ecosystem names (crates.io, Go,
+	// Maven) in the spelling of the purl type. Go module paths and Maven
+	// "group:artifact" names are kept as the build tool writes them.
+	EcoCargo  = "cargo"
+	EcoGolang = "golang"
+	EcoMaven  = "maven"
 )
+
+// UnparsedName is the name of the marker row the host scanner writes when a
+// lockfile (or a jar) of a lockfile ecosystem could not be read or is not a
+// complete list. The row has the version VersionUnknown, is never CVE-matched
+// and counts as not covered: a file that was not read is never "clean".
+const UnparsedName = "unparsed-lockfile"
+
+// EcoPlugin is the row type of a plugin, theme or module of a web application (WordPress,
+// Drupal, ...). The name of such a row is "<app>/<kind>/<slug>". These rows are not language
+// packages: ParseLang puts them in LangScan.Plugins, never in LangScan.Packages.
+const EcoPlugin = "plugin"
 
 // VersionUnknown is the version of a detected composer application without a
 // usable version (dev/branch string, placeholder). Such a row is never
@@ -33,15 +57,23 @@ var (
 	reNpmName = regexp.MustCompile(`^(@[A-Za-z0-9][A-Za-z0-9._~-]*/)?[A-Za-z0-9][A-Za-z0-9._~-]*$`)
 	// composer: lowercase vendor/name
 	reComposerName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,99}/[a-z0-9][a-z0-9._-]{0,99}$`)
-	reLangVer      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_~!-]{0,63}$`)
-	reCount        = regexp.MustCompile(`^[1-9][0-9]{0,6}$`)
+	// cargo crate names
+	reCargoName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`)
+	// Go module paths (case is significant) and Maven group:artifact
+	reGoName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~/-]{0,213}$`)
+	reMavenName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}:[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$`)
+	reLangVer   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_~!-]{0,63}$`)
+	reCount     = regexp.MustCompile(`^[1-9][0-9]{0,6}$`)
 	// Lang paths may be long: pnpm stores packages under
 	// node_modules/.pnpm/<name>@<version>_<peers>/node_modules/<name>/.
 	// The length is checked apart (maxLangPath, not MaxFieldBytes): Go caps repeat counts at 1000.
 	reLangPath = regexp.MustCompile(`^/[A-Za-z0-9._+/@-]*$`)
 )
 
-// LangPackage is one Python, npm or composer package found on a host, deduplicated by
+// plugin: <app>/<kind>/<slug>, for example wordpress/plugin/akismet
+var rePluginName = regexp.MustCompile(`^([a-z][a-z0-9-]{1,31})/([a-z]{3,16})/([A-Za-z0-9][A-Za-z0-9._-]{0,99})$`)
+
+// LangPackage is one Python, npm, composer, cargo, golang or maven package found on a host, deduplicated by
 // (Ecosystem, Name, Version, role: application or library). Path is one example location, Count the number
 // of locations.
 type LangPackage struct {
@@ -55,8 +87,22 @@ type LangScan struct {
 	GeneratedAt time.Time
 	Truncated   bool
 	Packages    []LangPackage
-	Rejected    int
+	// Plugins are the plugins, themes and modules of web applications found by the
+	// scanner (metadata only). They have no advisory source: never covered.
+	Plugins  []AppPlugin
+	Rejected int
 }
+
+// AppPlugin is one plugin, theme or module of a web application found on a host, deduplicated by
+// (App, Kind, Slug, Version). Path is one example location, Count the number of locations.
+// Version is VersionUnknown when the metadata has no usable version.
+type AppPlugin struct {
+	App, Kind, Slug, Version, Path string
+	Count                          int
+}
+
+// Matchable reports whether the plugin has a version an advisory source can be asked about.
+func (p AppPlugin) Matchable() bool { return p.Version != VersionUnknown }
 
 // ParseLang parses the patchsight.lang item: header, "@generated\t<RFC3339>",
 // "@truncated\t0|1", then one row per package.
@@ -100,13 +146,28 @@ func ParseLang(s string) (LangScan, error) {
 			name = reNpmName
 		case EcoComposer:
 			name = reComposerName
+		case EcoPlugin:
+			name = rePluginName
+		case EcoCargo:
+			name = reCargoName
+		case EcoGolang:
+			name = reGoName
+		case EcoMaven:
+			name = reMavenName
 		}
 		n, cerr := strconv.Atoi(f[4])
 		ver := match(reLangVer, f[2])
 		if f[0] == EcoComposer {
 			ver = f[2] == VersionUnknown || composerVersion(f[2])
 		}
-		ok := name != nil && match(name, f[1]) && ver &&
+		if f[0] == EcoPlugin {
+			ver = f[2] == VersionUnknown || match(reLangVer, f[2])
+		}
+		if lockfileEco(f[0]) && f[1] == UnparsedName {
+			// the "not scanned" marker: the only row with this name, never matchable
+			name, ver = reUnparsed, f[2] == VersionUnknown
+		}
+		ok := name != nil && match(name, f[1]) && ver && (f[1] != UnparsedName || lockfileEco(f[0])) &&
 			len(f[3]) <= maxLangPath && reLangPath.MatchString(f[3]) && match(reCount, f[4]) && cerr == nil
 		p := LangPackage{f[0], f[1], f[2], f[3], n}
 		// The application and a library of the same name and version are
@@ -124,9 +185,26 @@ func ParseLang(s string) (LangScan, error) {
 	if len(r.Items)+r.Rejected > MaxLangRows {
 		return LangScan{}, ErrTooManyRows
 	}
-	l.Packages, l.Rejected = r.Items, r.Rejected
+	l.Rejected = r.Rejected
+	for _, p := range r.Items {
+		if p.Ecosystem != EcoPlugin {
+			l.Packages = append(l.Packages, p)
+			continue
+		}
+		if len(l.Plugins) >= MaxPlugins { // the scanner cuts at the same number; more is a sign of a broken host
+			l.Truncated = true
+			continue
+		}
+		m := rePluginName.FindStringSubmatch(p.Name)
+		l.Plugins = append(l.Plugins, AppPlugin{App: m[1], Kind: m[2], Slug: m[3], Version: p.Version, Path: p.Path, Count: p.Count})
+	}
 	return l, nil
 }
+
+var reUnparsed = regexp.MustCompile(`^` + UnparsedName + `$`)
+
+// lockfileEco reports whether eco is one of the ecosystems read from lockfiles.
+func lockfileEco(eco string) bool { return eco == EcoCargo || eco == EcoGolang || eco == EcoMaven }
 
 var reComposerVer = regexp.MustCompile(`^[0-9][A-Za-z0-9.+_-]{0,63}$`)
 
@@ -147,6 +225,13 @@ const appMetadata = "/vendor/composer/installed.php"
 // which is the path of the row, never from the package name.
 func (p LangPackage) IsApp() bool {
 	return p.Ecosystem == EcoComposer && strings.HasSuffix(p.Path, appMetadata)
+}
+
+// IsUnparsed reports whether the row is the "not scanned" marker of a lockfile
+// ecosystem: a lockfile, pom.xml or jar the host scanner could not read or that
+// is not a complete package list. It counts as not covered.
+func (p LangPackage) IsUnparsed() bool {
+	return lockfileEco(p.Ecosystem) && p.Name == UnparsedName && p.Version == VersionUnknown
 }
 
 // Matchable reports whether the package has a version a vulnerability DB can

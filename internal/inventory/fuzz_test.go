@@ -80,11 +80,20 @@ func FuzzParseLang(f *testing.F) {
 				name = reNpmName
 			case EcoComposer:
 				name = reComposerName
+			case EcoCargo:
+				name = reCargoName
+			case EcoGolang:
+				name = reGoName
+			case EcoMaven:
+				name = reMavenName
 			case EcoPyPI:
 			default:
 				t.Fatalf("invalid ecosystem accepted: %+v", p)
 			}
-			if !match(name, p.Name) || !(match(reLangVer, p.Version) || (p.Ecosystem == EcoComposer && p.Version == VersionUnknown)) || !match(rePath, p.Path) || p.Count < 1 {
+			if p.IsUnparsed() {
+				name = reUnparsed
+			}
+			if !match(name, p.Name) || !(match(reLangVer, p.Version) || ((p.Ecosystem == EcoComposer || p.IsUnparsed()) && p.Version == VersionUnknown)) || !match(rePath, p.Path) || p.Count < 1 {
 				t.Fatalf("invalid item accepted: %+v", p)
 			}
 		}

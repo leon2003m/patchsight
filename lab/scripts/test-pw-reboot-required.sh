@@ -121,6 +121,23 @@ run "proxmox newer series metapackage does not count" 0 6.8.12-4-pve - - \
   'installed proxmox-kernel-6.8.12-4-pve-signed 6.8.12-4
 installed proxmox-kernel-6.11 6.11.0-1'
 
+echo "== Arch Linux (module directories of /usr/lib/modules)"
+arch() { # <name> <expected> <release> <module dirs...>
+  local name=$1 want=$2 rel=$3 got x
+  shift 3
+  rm -rf "$d/mods"; mkdir "$d/mods"
+  for x in "$@"; do mkdir "$d/mods/$x"; done
+  got=$(PW_ARCH_MODULES=$d/mods PW_KERNEL_RELEASE=$rel PW_REBOOT_REQUIRED_FILE=$d/none bash "$script"; echo "rc=$?")
+  if [ "$got" = "$(printf '%s\nrc=0' "$want")" ]; then echo "PASS  $name"; else echo "FAIL  $name: want $want, got: $got"; fail=1; fi
+}
+arch "running kernel has its module directory" 0 6.12.1-arch1-1 6.12.1-arch1-1
+arch "kernel upgraded since boot (old directory gone)" 1 6.12.1-arch1-1 6.12.2-arch1-1
+arch "several kernels, running one among them" 0 6.6.63-1-lts 6.6.63-1-lts 6.12.1-arch1-1
+arch "no kernel directory at all (container)" 0 6.12.1-arch1-1
+rm -rf "$d/mods"
+got=$(PW_ARCH_MODULES=$d/no-such-dir PW_KERNEL_RELEASE=6.12.1-arch1-1 PW_REBOOT_REQUIRED_FILE=$d/none bash "$script")
+if [ "$got" = 0 ]; then echo "PASS  Arch: no /usr/lib/modules -> 0"; else echo "FAIL  Arch without modules directory: $got"; fail=1; fi
+
 echo "== reboot-required file and failure behaviour"
 : >"$d/rr"
 got=$(PW_REBOOT_REQUIRED_FILE=$d/rr PW_KERNEL_PACKAGES=$d/none bash "$script")

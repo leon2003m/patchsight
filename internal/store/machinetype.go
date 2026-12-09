@@ -94,6 +94,9 @@ func HostsOfMachineType(hosts []HostSummary, t string) (names []string, loc stri
 // scan could not judge everything), "unknown" (a source of the coverage could not be
 // evaluated) or "fresh". Reason is the text for the tooltip and the phone card.
 func (h HostSummary) dataState() (state, reason string) {
+	if h.UnsupportedOS() {
+		return "unsupported OS", "PatchSight has no package or advisory support for " + h.OS.Pretty + ". The host is not scanned. This is unknown, not clean."
+	}
 	var why []string
 	if len(h.TruncatedItems) > 0 {
 		why = append(why, "cut off: "+strings.Join(h.TruncatedItems, ", "))
@@ -122,9 +125,17 @@ func (h HostSummary) dataState() (state, reason string) {
 	return "fresh", "inventory and scan are current"
 }
 
-// DataRank orders the states for a sort: fresh 0, unknown 1, incomplete 2.
+// UnsupportedOS reports a host that sent its OS name, but whose OS family PatchSight cannot read or
+// scan (not Debian, Ubuntu, the RPM family or Arch Linux). A host with no OS item is not this case.
+func (h HostSummary) UnsupportedOS() bool {
+	return h.OS.ID == "" && h.OS.Pretty != ""
+}
+
+// DataRank orders the states for a sort: fresh 0, unknown 1, incomplete 2, unsupported OS 3.
 func (h HostSummary) DataRank() int {
 	switch s, _ := h.dataState(); s {
+	case "unsupported OS":
+		return 3
 	case "incomplete":
 		return 2
 	case "unknown":

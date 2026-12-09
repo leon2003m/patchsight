@@ -115,7 +115,7 @@ func addModified(rep *Report, m *trivyModified, add func(*trivyVuln)) {
 }
 
 // parseModified reads the suppressed findings of one result (an array or null).
-func parseModified(dec *json.Decoder, rePkg *regexp.Regexp, rep *Report) error {
+func parseModified(dec *json.Decoder, rePkg *regexp.Regexp, rep *Report, res resultInfo) error {
 	tok, err := dec.Token()
 	if err != nil || tok == nil {
 		return err
@@ -128,7 +128,7 @@ func parseModified(dec *json.Decoder, rePkg *regexp.Regexp, rep *Report) error {
 		if err := dec.Decode(&m); err != nil {
 			return err
 		}
-		addModified(rep, &m, func(v *trivyVuln) { addVuln(rep, v, rePkg) })
+		addModified(rep, &m, func(v *trivyVuln) { addVuln(rep, v, rePkg, res) })
 	}
 	return expectDelim(dec, ']')
 }

@@ -40,6 +40,7 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request, sess Sess
 	}
 	d := s.base(sess, "Package sources")
 	d.Sources = res
+	d.KnownSources = s.knownSources(res.Rows)
 	d.PkgQuery = query
 	f := url.Values{}
 	if query != "" {
@@ -82,6 +83,7 @@ func (s *Server) handleSource(w http.ResponseWriter, r *http.Request, sess Sessi
 	}
 	d := s.base(sess, "Package source "+origin)
 	d.Source = det
+	d.KnownSource = tagOf(s.knownRepos.Match(det.AnyOrigin, det.Label, det.Repo))
 	d.SourceTab = tab
 	d.List = lp.view(url.Values{"tab": {tab}}, det.Total)
 	s.render(w, http.StatusOK, "source", d)

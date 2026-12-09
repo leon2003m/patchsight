@@ -41,6 +41,8 @@ COPY --from=build --chown=0:0 /out/patchsight /patchsight
 COPY --from=build /out/data /data
 COPY --from=build /out/run /run
 COPY --from=build /out/tmp /tmp
+# System roots for outbound https (scratch has none). Compose adds the operator CA through SSL_CERT_DIR.
+COPY --from=build --chown=0:0 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build --chown=0:0 /out/trivy /usr/local/bin/trivy
 USER 65532:65532
 WORKDIR /data

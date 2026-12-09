@@ -1,0 +1,6 @@
+---
+# Plain "pacman -R": no dependencies are removed with the package, no configuration backup is skipped.
+- name: Remove the packages with pacman
+  community.general.pacman:
+    name: "{{ pw_present }}"
+    state: absent

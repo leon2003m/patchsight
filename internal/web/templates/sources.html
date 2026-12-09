@@ -10,7 +10,7 @@
 {{if .Sources.Rows}}{{template "pagesize" .List}}
 <div class="tw"><table class="compact" data-serversort>
 <tr>{{template "sorthead" .List}}</tr>
-{{range .Sources.Rows}}<tr><td class="lead wr full" data-label="Source"><a href="/sources/{{.Source | pathesc}}"><strong>{{.Title}}</strong></a>{{if eq .Source "dpkg-status"}}<br><small>No configured archive carries these packages (installed from a file, or from an older release)</small>{{else}}{{if .Repo}}{{if ne .Repo .Source}}<br><small>Repository <code>{{.Repo}}</code></small>{{end}}{{end}}{{if .Origin}}<br><small>Origin <code>{{.Origin}}</code></small>{{end}}{{end}}</td>
+{{range .Sources.Rows}}<tr><td class="lead wr full" data-label="Source"><a href="/sources/{{.Source | pathesc}}"><strong>{{.Title}}</strong></a>{{with index $.KnownSources .Source}}<br><small title="A label only. The CVE scan does not cover this repository: its packages stay not scanned.">{{.Label}}</small>{{end}}{{if eq .Source "dpkg-status"}}<br><small>No configured archive carries these packages (installed from a file, or from an older release)</small>{{else}}{{if .Repo}}{{if ne .Repo .Source}}<br><small>Repository <code>{{.Repo}}</code></small>{{end}}{{end}}{{if .Origin}}<br><small>Origin <code>{{.Origin}}</code></small>{{end}}{{end}}</td>
 <td class="num" data-label="Hosts">{{.Hosts}}</td><td class="num" data-label="Packages">{{.Packages}}</td></tr>
 {{end}}</table></div>
 {{else}}<p class="cb">No package sources found{{if .PkgQuery}} for this search{{end}}. This means the hosts that reported origins have no package outside the distro archives; it does not cover hosts that did not report.</p>{{end}}

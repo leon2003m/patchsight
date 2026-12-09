@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"patchsight/internal/images"
 	"slices"
 	"strings"
 )
@@ -109,12 +110,17 @@ type ImageDetailFinding struct {
 	VulnID, Severity, Pkg, Installed, Fixed string
 	ActNow                                  bool
 	Title                                   string
+	// Ecosystem is deb for an OS package, else pypi, npm, maven, golang ...; Path is the location in the image of
+	// a language package.
+	Ecosystem, Path string
 }
 
 // ImageDetail is the answer of ImageDetailScoped.
 type ImageDetail struct {
 	Digest string
-	Found  bool // some container in scope runs this digest
+	// Local: scanned from the package list of the host (locally built image); Digest is then a content key.
+	Local bool
+	Found bool // some container in scope runs this digest
 	// Refs are the image references (as the containers name them) with this digest.
 	Refs []string
 	// Scan, Reason, Limits, ScannedAt, DBVersion: the scan state of the digest (see ContainerImageRef).
@@ -127,6 +133,12 @@ type ImageDetail struct {
 	Severities Severities
 	ActNow     int
 	Assessed   int
+	// LangFindings are the open findings in language packages inside the image (pypi, npm, maven, golang ...),
+	// worst first; LangTotal counts them. They are part of Total, Severities and ActNow too (a language finding
+	// is an image finding like any other), and they never become apt fixes. Valid for ImageScanned and ImageLimited.
+	LangFindings   []ImageLangFinding
+	LangTotal      int
+	LangSeverities Severities
 	// Uses are the containers of the digest on the hosts in scope (at most MaxContainerUses per page of
 	// the image; UsesTotal is exact).
 	Uses      []ContainerUse
@@ -164,6 +176,7 @@ func (s *Store) ImageDetailScoped(ctx context.Context, sc Scope, digest, sort st
 		return d, err
 	}
 	d.Found = true
+	d.Local = images.IsLocalScanRef(scanRef)
 	d.Uses = cs[:min(len(cs), MaxContainerUses)]
 	d.UsesTotal, d.Hosts = len(cs), len(hosts)
 
@@ -181,10 +194,10 @@ func (s *Store) ImageDetailScoped(ctx context.Context, sc Scope, digest, sort st
 		return d, nil
 	}
 
-	fs, err := queryAll(ctx, s.db, `SELECT f.vuln_id, f.severity, f.pkg, f.installed, f.fixed_version, f.title, `+imageActSQL(s.thirdEPSSFloor())+` FROM image_findings f WHERE f.digest=?1`, // #nosec G202 -- constant fragments, the floor is a formatted number
+	fs, err := queryAll(ctx, s.db, `SELECT f.vuln_id, f.severity, f.pkg, f.installed, f.fixed_version, f.title, f.ecosystem, f.path, `+imageActSQL(s.thirdEPSSFloor())+` FROM image_findings f WHERE f.digest=?1`, // #nosec G202 -- constant fragments, the floor is a formatted number
 		func(r *sql.Rows, v *ImageDetailFinding) error {
 			var act int
-			err := r.Scan(&v.VulnID, &v.Severity, &v.Pkg, &v.Installed, &v.Fixed, &v.Title, &act)
+			err := r.Scan(&v.VulnID, &v.Severity, &v.Pkg, &v.Installed, &v.Fixed, &v.Title, &v.Ecosystem, &v.Path, &act)
 			v.ActNow = act != 0
 			return err
 		}, digest)
@@ -206,8 +219,15 @@ func (s *Store) ImageDetailScoped(ctx context.Context, sc Scope, digest, sort st
 		if f.ActNow {
 			d.ActNow++
 		}
+		if f.Ecosystem != EcoDeb {
+			d.LangFindings = append(d.LangFindings, ImageLangFinding{Ecosystem: f.Ecosystem, Pkg: f.Pkg, Installed: f.Installed,
+				VulnID: f.VulnID, Severity: f.Severity, Fixed: f.Fixed, Title: f.Title, Path: f.Path})
+			d.LangSeverities.Add(f.Severity, 1)
+		}
 	}
 	d.Total = len(open)
+	d.LangTotal = len(d.LangFindings)
+	sortImageLang(d.LangFindings)
 	sortImageFindings(open, sort, desc)
 	if limit < 1 || limit > MaxContainerImagesPageSize {
 		limit = MaxContainerImagesPage

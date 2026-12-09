@@ -24,13 +24,36 @@ const (
 	KeyUpgradable = "patchsight.apt.upgradable"
 	KeyReboot     = "patchsight.reboot.required"
 	KeyDocker     = "patchsight.docker.containers"
-	KeyOS         = "system.sw.os.get"
+	// KeyDockerImagePkgs is the OS package list of the container images built on the host (no registry
+	// digest). It does not stand for a snapshot field: the containers are linked to its blocks by image ID
+	// (linkLocalImages), and a missing, old or invalid item only leaves those containers "not scanned".
+	KeyDockerImagePkgs = "patchsight.docker.image.pkgs"
+	KeyOS              = "system.sw.os.get"
+	// KeyPacman and KeyPacmanUpgradable are the package list and the pending upgrades of an Arch
+	// Linux host. They take the place of KeyDpkg and KeyUpgradable on a host whose OS is Arch Linux
+	// (see viaPacman in refresh): every later step (stale and truncated lists, clocks) uses the dpkg names.
+	KeyPacman           = "patchsight.pacman"
+	KeyPacmanUpgradable = "patchsight.pacman.upgradable"
+	// KeyApk and KeyApkUpgradable are the package list and the pending upgrades of an Alpine Linux host.
+	// They take the place of KeyDpkg and KeyUpgradable like the pacman items (see viaApk in refresh).
+	KeyApk           = "patchsight.apk"
+	KeyApkUpgradable = "patchsight.apk.upgradable"
 	// KeyVirt is the container type of the host (systemd-detect-virt -c, or "none").
 	KeyVirt = "patchsight.virt.container"
 	// KeyVirtMachine is the machine type of the host (systemd-detect-virt -v: a VM type, or "none" = physical).
 	KeyVirtMachine = "patchsight.virt.machine"
+	// KeyBundle is the fingerprint of the agent scripts on the host (lab/agent/pw-bundle.sh). A host that does not
+	// report the value of this server's bundle is "agent scripts outdated" (internal/agentbundle).
+	KeyBundle = "patchsight.agent.bundle"
 
-	KeyOrigin         = "patchsight.dpkg.origin"
+	KeyOrigin = "patchsight.dpkg.origin"
+	// The RPM items of Red Hat family and SUSE hosts (docs/ZABBIX-KEYS.md "rpm"). They take the place of
+	// KeyDpkg, KeyUpgradable and KeyOrigin on such a host: everything recorded in the snapshot (stale,
+	// truncated, clocks, package time) uses the dpkg names (canonKey), so the store and the pages need
+	// no second set of keys.
+	KeyRpm            = "patchsight.rpm"
+	KeyRpmUpdates     = "patchsight.rpm.updates"
+	KeyRpmOrigin      = "patchsight.rpm.origin"
 	KeyUnmanagedFiles = "patchsight.unmanaged.files"
 	KeyUnmanagedProcs = "patchsight.unmanaged.procs"
 	KeyLang           = "patchsight.lang"
@@ -40,7 +63,58 @@ const (
 	// KeyFirmware is the firmware inventory of the host (JSON, docs/ZABBIX-KEYS.md "firmware"). It goes
 	// to the firmware tables (see firmware.go), not into the host snapshot.
 	KeyFirmware = "patchsight.firmware"
+	// KeyKmod is the kernel module, DKMS and NIC driver list of the host (JSON, docs/ZABBIX-KEYS.md
+	// "kmod"). It goes to the kmod tables (see kmod.go), not into the host snapshot.
+	KeyKmod = "patchsight.kmod"
 )
+
+// canonKey maps an RPM item key to the dpkg key it stands for (any other key to itself).
+func canonKey(k string) string {
+	switch k {
+	case KeyRpm:
+		return KeyDpkg
+	case KeyRpmUpdates:
+		return KeyUpgradable
+	case KeyRpmOrigin:
+		return KeyOrigin
+	}
+	return k
+}
+
+// isRpmKey and isDebKey tell the package manager specific items apart. Which of the two sets a host
+// reports is decided by its OS (inventory.OS.PackageFormat); the other set is not read at all (its
+// script only says "@absent" there, or the key does not exist on the agent yet).
+func isRpmKey(k string) bool    { return k == KeyRpm || k == KeyRpmUpdates || k == KeyRpmOrigin }
+func isPacmanKey(k string) bool { return k == KeyPacman || k == KeyPacmanUpgradable }
+func isApkKey(k string) bool    { return k == KeyApk || k == KeyApkUpgradable }
+func isDebKey(k string) bool    { return k == KeyDpkg || k == KeyUpgradable || k == KeyOrigin }
+
+// pkgSet is the package-manager item set that counts for a host with this OS: "pacman" (Arch Linux),
+// "apk" (Alpine Linux), "rpm" (Red Hat family and SUSE) or "dpkg" (Debian, Ubuntu, and any OS PatchSight cannot match).
+func pkgSet(o inventory.OS) string {
+	switch {
+	case o.IsArch():
+		return "pacman"
+	case o.PackageFormat() == inventory.FormatAPK:
+		return "apk"
+	case o.PackageFormat() == inventory.FormatRPM:
+		return "rpm"
+	}
+	return "dpkg"
+}
+
+// keySet is the item set a package item key belongs to (see pkgSet).
+func keySet(k string) string {
+	switch {
+	case isPacmanKey(k):
+		return "pacman"
+	case isApkKey(k):
+		return "apk"
+	case isRpmKey(k):
+		return "rpm"
+	}
+	return "dpkg"
+}
 
 // keyPrefix is the prefix of PatchSight's own item keys.
 const keyPrefix = "patchsight."
@@ -54,6 +128,15 @@ const MaxLangAge = 72 * time.Hour
 // store.MaxItemAge (the status API and the UI apply the same limit at read time).
 const MaxItemAge = store.MaxItemAge
 
+// UnsupportedGrace is how long the last good value of an item that Zabbix now
+// marks unsupported (its agent run timed out or failed) is still used as
+// current. The hosts sit on storage that stalls for an hour under the nightly
+// backup: without the grace, every stall flips the coverage of the host to
+// unknown. After the grace the item is stale (coverage unknown) as before. It
+// is far below MaxItemAge. It does not apply to the reboot flag and the OS
+// release: a short-lived old value of these could hide a needed reboot.
+const UnsupportedGrace = 4 * time.Hour
+
 // futureTolerance is how far ahead of our clock a value may be dated.
 const futureTolerance = store.FutureTolerance
 
@@ -62,6 +145,9 @@ const futureTolerance = store.FutureTolerance
 // treated as unknown instead. The reboot flag and the OS release are in the
 // list: a stale reboot value would mark the running kernel as not booted.
 var coverageKeys = []string{KeyOrigin, KeyUnmanagedFiles, KeyUnmanagedProcs, KeyLang, KeyDocker, KeyReboot, KeyOS}
+
+// bundleValue is the form of the fingerprint that pw-bundle.sh prints (agentbundle.Prefix and a sha256).
+var bundleValue = regexp.MustCompile(`^pwb1:[0-9a-f]{64}$`)
 
 const maxHostName = 128
 
@@ -215,8 +301,13 @@ type Collector struct {
 	// FirmwareMaxAge is how old a scan of a host may be before the host counts as not covered.
 	Firmware       bool
 	FirmwareMaxAge time.Duration
-	Log            *slog.Logger
-	now            func() time.Time // tests; nil = time.Now
+	// Kmod turns on the read of KeyKmod ([kmod] enabled). KmodMaxAge is how old a list may be.
+	Kmod       bool
+	KmodMaxAge time.Duration
+	// AppPlugins keeps the plugin rows of the lang item ([app_plugins] enabled). Off: they are dropped.
+	AppPlugins bool
+	Log        *slog.Logger
+	now        func() time.Time // tests; nil = time.Now
 }
 
 // Run refreshes immediately and then every interval until ctx is done.
@@ -325,15 +416,20 @@ func (c *Collector) refresh(ctx context.Context) error {
 		}
 	}
 	var uninv []store.UninvHost
-	cryptoRes := map[string]cryptoItem{} // host name -> its patchsight.crypto.host item (only with c.CryptoAgent)
-	fwRes := map[string]cryptoItem{}     // host name -> its patchsight.firmware item (only with c.Firmware)
+	localRes := map[string]*inventory.LocalImages{} // host name -> its patchsight.docker.image.pkgs item (valid and current only)
+	cryptoRes := map[string]cryptoItem{}            // host name -> its patchsight.crypto.host item (only with c.CryptoAgent)
+	fwRes := map[string]cryptoItem{}                // host name -> its patchsight.firmware item (only with c.Firmware)
+	kmodRes := map[string]cryptoItem{}              // host name -> its patchsight.kmod item (only with c.Kmod)
 	if len(ids) > 0 {
-		want := []string{KeyDpkg, KeyUpgradable, KeyReboot, KeyVirt, KeyVirtMachine, KeyDocker, KeyOS, KeyOrigin, KeyUnmanagedFiles, KeyUnmanagedProcs, KeyLang}
+		want := []string{KeyRpm, KeyRpmUpdates, KeyRpmOrigin, KeyDpkg, KeyUpgradable, KeyPacman, KeyPacmanUpgradable, KeyApk, KeyApkUpgradable, KeyReboot, KeyVirt, KeyVirtMachine, KeyBundle, KeyDocker, KeyDockerImagePkgs, KeyOS, KeyOrigin, KeyUnmanagedFiles, KeyUnmanagedProcs, KeyLang}
 		if c.CryptoAgent {
 			want = append(want, KeyCrypto)
 		}
 		if c.Firmware {
 			want = append(want, KeyFirmware)
+		}
+		if c.Kmod {
+			want = append(want, KeyKmod)
 		}
 		items, err := c.Src.Items(ctx, ids, want)
 		if err != nil {
@@ -386,32 +482,63 @@ func (c *Collector) refresh(ctx context.Context) error {
 			}
 		}
 		got := map[string]map[string]bool{} // host id -> checked key (patchsight.* name) -> a value was seen
-		for _, it := range selected {
+		// process reads one item of a host into its snapshot.
+		process := func(it zabbix.Item) error {
 			snap := snaps[it.HostID]
 			if got[it.HostID] == nil {
 				got[it.HostID] = map[string]bool{}
 			}
-			base := it.Key
+			// The pacman items of an Arch Linux host stand for the dpkg package list and upgradable list.
+			viaPacman, viaApk := false, false
+			switch it.Key {
+			case KeyPacman:
+				it.Key, viaPacman = KeyDpkg, true
+			case KeyPacmanUpgradable:
+				it.Key, viaPacman = KeyUpgradable, true
+			case KeyApk:
+				it.Key, viaApk = KeyDpkg, true
+			case KeyApkUpgradable:
+				it.Key, viaApk = KeyUpgradable, true
+			}
+			base := canonKey(it.Key)
+			if base == KeyDockerImagePkgs {
+				return c.readLocalImages(snap, it, latest, localRes)
+			}
 			if base == KeyCrypto {
 				cryptoRes[snap.Name] = c.readCryptoItem(it, latest)
-				continue
+				return nil
 			}
 			if base == KeyFirmware {
 				fwRes[snap.Name] = c.readCryptoItem(it, latest)
-				continue
+				return nil
+			}
+			if base == KeyKmod {
+				kmodRes[snap.Name] = c.readCryptoItem(it, latest)
+				return nil
 			}
 			checked := base == KeyDpkg || base == KeyUpgradable || slices.Contains(coverageKeys, base)
 			unsupported := it.State == "1"
+			if unsupported && checked && base != KeyReboot && base != KeyOS {
+				// A short unsupported spell keeps the last good value (UnsupportedGrace).
+				_, clk, vok, verr := latest(it)
+				if verr != nil {
+					return verr
+				}
+				if age := c.clock().Sub(clk); vok && !clk.IsZero() && age >= -futureTolerance && age <= UnsupportedGrace {
+					c.Log.Info("item unsupported, last good value still recent: used", "host", snap.Name, "key", it.Key, "clock", clk, "grace", UnsupportedGrace)
+					unsupported = false
+				}
+			}
 			if unsupported && slices.Contains(coverageKeys, base) {
 				// The old history value must not be shown as current.
-				c.markStale(snap, it.Key, "item unsupported")
+				c.markStale(snap, base, "item unsupported")
 				got[it.HostID][base] = true
-				continue
+				return nil
 			}
-			if unsupported && (base == KeyVirt || base == KeyVirtMachine) {
+			if unsupported && (base == KeyVirt || base == KeyVirtMachine || base == KeyBundle) {
 				// An unsupported item keeps its old history value: unknown, not a container.
-				c.Log.Warn("virt item unsupported, type unknown", "host", snap.Name, "key", it.Key)
-				continue
+				c.Log.Warn("virt or bundle item unsupported, value unknown", "host", snap.Name, "key", it.Key)
+				return nil
 			}
 			val, clock, ok, err := latest(it)
 			if err != nil {
@@ -419,10 +546,10 @@ func (c *Collector) refresh(ctx context.Context) error {
 			}
 			if !ok {
 				if unsupported && checked {
-					c.markStale(snap, it.Key, "item unsupported")
+					c.markStale(snap, base, "item unsupported")
 					got[it.HostID][base] = true
 				}
-				continue
+				return nil
 			}
 			got[it.HostID][base] = true
 			stale := false
@@ -430,36 +557,54 @@ func (c *Collector) refresh(ctx context.Context) error {
 				switch age := c.clock().Sub(clock); {
 				case unsupported:
 					stale = true
-					c.markStale(snap, it.Key, "item unsupported")
+					c.markStale(snap, base, "item unsupported")
 				case clock.IsZero():
 					stale = true
-					c.markStale(snap, it.Key, "value has no usable timestamp")
+					c.markStale(snap, base, "value has no usable timestamp")
 				case age > MaxItemAge:
 					stale = true
-					c.markStale(snap, it.Key, "value older than limit", "clock", clock, "limit", MaxItemAge)
+					c.markStale(snap, base, "value older than limit", "clock", clock, "limit", MaxItemAge)
 				case age < -futureTolerance:
 					stale = true
-					c.markStale(snap, it.Key, "value dated in the future", "clock", clock)
+					c.markStale(snap, base, "value dated in the future", "clock", clock)
 				}
 			}
-			if base == KeyVirt || base == KeyVirtMachine {
-				// Only a fresh value may set a container type: it downgrades
+			if base == KeyVirt || base == KeyVirtMachine || base == KeyBundle {
+				// A bundle value that is old is unknown too (the host then counts as outdated). Only a fresh value may set a container type: it downgrades
 				// kernel findings, so an old one ("lxc" of a rebuilt VM) is unknown.
 				// The machine type follows the same rule (an old "kvm" of a host moved to hardware).
 				age := c.clock().Sub(clock)
 				if clock.IsZero() || age > MaxItemAge || age < -futureTolerance {
 					c.Log.Warn("virt value stale or without usable timestamp, type unknown",
 						"host", snap.Name, "key", it.Key, "clock", clock, "limit", MaxItemAge)
-					continue
+					return nil
 				}
 			}
 			// A stale package list is still applied: a finding that was known
 			// stays visible, only the coverage turns unknown. Everything else
 			// stale is not used as current data.
 			if stale && base != KeyDpkg {
-				continue
+				return nil
 			}
-			c.apply(snap, it.Key, val)
+			if viaPacman {
+				c.applyPacman(snap, it.Key, val)
+			} else if viaApk {
+				c.applyApk(snap, it.Key, val)
+			} else {
+				c.apply(snap, it.Key, val)
+			}
+			if viaPacman && base == KeyDpkg {
+				// The same item carries the foreign packages: it is also the origin report.
+				got[it.HostID][KeyOrigin] = true
+				if stale {
+					c.markStale(snap, KeyOrigin, "package list stale")
+				} else {
+					if snap.ItemClocks == nil {
+						snap.ItemClocks = map[string]time.Time{}
+					}
+					snap.ItemClocks[KeyOrigin] = clock
+				}
+			}
 			switch {
 			case base == KeyDpkg:
 				snap.PackagesAt = clock
@@ -467,7 +612,28 @@ func (c *Collector) refresh(ctx context.Context) error {
 				if snap.ItemClocks == nil {
 					snap.ItemClocks = map[string]time.Time{}
 				}
-				snap.ItemClocks[it.Key] = clock
+				snap.ItemClocks[base] = clock
+			}
+			return nil
+		}
+		// The items of the package manager of the host come last: which set (dpkg, rpm or pacman) counts
+		// depends on the OS, which is read from the OS item above. The other sets are not read.
+		var deferred []zabbix.Item
+		for _, it := range selected {
+			if isDebKey(it.Key) || isRpmKey(it.Key) || isPacmanKey(it.Key) || isApkKey(it.Key) {
+				deferred = append(deferred, it)
+				continue
+			}
+			if err := process(it); err != nil {
+				return err
+			}
+		}
+		for _, it := range deferred {
+			if pkgSet(snaps[it.HostID].OS) != keySet(it.Key) {
+				continue
+			}
+			if err := process(it); err != nil {
+				return err
 			}
 		}
 		// A package item that is missing or has no value on a host that is
@@ -487,6 +653,7 @@ func (c *Collector) refresh(ctx context.Context) error {
 	}
 	out := make([]store.HostSnapshot, 0, len(keep))
 	for _, h := range keep {
+		c.linkLocalImages(ctx, snaps[h.ID], localRes[snaps[h.ID].Name])
 		out = append(out, *snaps[h.ID])
 	}
 	if err := c.Store.ReplaceSnapshot(ctx, out); err != nil {
@@ -509,33 +676,45 @@ func (c *Collector) refresh(ctx context.Context) error {
 		}
 		c.ingestFirmware(ctx, names, fwRes)
 	}
+	if c.Kmod {
+		names := make([]string, len(out))
+		for i := range out {
+			names[i] = out[i].Name
+		}
+		c.ingestKmod(ctx, names, kmodRes)
+	}
 	return nil
 }
 
 // apply parses one item value into the snapshot. key is the item key (patchsight.*) that selects the
 // parser and is what stale/truncated reporting names. A rejected item (bad header,
 // too large) leaves that part of the snapshot empty and is logged.
-func (c *Collector) apply(s *store.HostSnapshot, key, val string) {
+func (c *Collector) apply(s *store.HostSnapshot, rk, val string) {
 	var err error
-	switch key {
-	case KeyDpkg:
+	key := canonKey(rk) // what the snapshot records (stale, truncated) is named by the dpkg key
+	switch rk {
+	case KeyDpkg, KeyRpm:
+		parse := inventory.ParseDpkg
+		if rk == KeyRpm {
+			parse = inventory.ParseRpm
+		}
 		var r inventory.Result[inventory.Package]
-		if r, err = inventory.ParseDpkg(val); err == nil {
+		if r, err = parse(val); err == nil {
 			s.Packages, s.Rejected = r.Items, s.Rejected+r.Rejected
 			// The valid rows are scanned. But a dropped line is an installed
 			// package that is never scanned, and a list with a header and no
-			// rows is no real Debian/Ubuntu host: both make the item
-			// incomplete, not clean.
-			if r.Rejected > 0 || len(r.Items) == 0 {
-				c.Log.Warn("package list incomplete or empty, treated as not covered", "host", s.Name, "key", key,
-					"rejected_lines", r.Rejected, "packages", len(r.Items))
-				s.Truncated = appendOnce(s.Truncated, key)
-			}
+			// rows is no real host of this package manager (or "@absent" on the
+			// host that was chosen for it): both make the item incomplete, not clean.
+			c.checkPackageList(s, rk, key, r.Rejected, len(r.Items), r.Absent)
 		}
-	case KeyUpgradable:
+	case KeyUpgradable, KeyRpmUpdates:
+		parse := inventory.ParseUpgradable
+		if rk == KeyRpmUpdates {
+			parse = inventory.ParseRpmUpdates
+		}
 		var r inventory.Result[inventory.Upgradable]
-		if r, err = inventory.ParseUpgradable(val); err == nil {
-			s.Upgradable, s.Rejected = r.Items, s.Rejected+r.Rejected
+		if r, err = parse(val); err == nil {
+			c.setUpgradable(s, r, rk, key)
 		}
 	case KeyDocker:
 		var r inventory.Result[inventory.Container]
@@ -552,9 +731,13 @@ func (c *Collector) apply(s *store.HostSnapshot, key, val string) {
 				s.Truncated = appendOnce(s.Truncated, key)
 			}
 		}
-	case KeyOrigin:
+	case KeyOrigin, KeyRpmOrigin:
+		parse := inventory.ParseDpkgOrigin
+		if rk == KeyRpmOrigin {
+			parse = inventory.ParseRpmOrigin
+		}
 		var o inventory.Origins
-		if o, err = inventory.ParseDpkgOrigin(val); err == nil {
+		if o, err = parse(val); err == nil && !o.Absent { // "absent": the origin stays unknown, never clean
 			s.Origin, s.Rejected = &o, s.Rejected+o.Rejected
 		}
 	case KeyUnmanagedFiles, KeyUnmanagedProcs:
@@ -572,6 +755,9 @@ func (c *Collector) apply(s *store.HostSnapshot, key, val string) {
 	case KeyLang:
 		var l inventory.LangScan
 		if l, err = inventory.ParseLang(val); err == nil {
+			if !c.AppPlugins {
+				l.Plugins = nil
+			}
 			s.Rejected += l.Rejected
 			if l.Rejected > 0 {
 				// A row that cannot be read is a package that is never matched: not "none found".
@@ -597,12 +783,86 @@ func (c *Collector) apply(s *store.HostSnapshot, key, val string) {
 		if v, err = inventory.ParseVirtMachine(val); err == nil {
 			s.VirtMachine = v
 		}
+	case KeyBundle:
+		if v := strings.TrimSpace(val); bundleValue.MatchString(v) {
+			s.AgentBundle = v
+		} else {
+			c.Log.Warn("agent bundle value not valid, host counts as outdated", "host", s.Name, "bytes", len(val))
+		}
 	case KeyReboot:
 		var b bool
 		if b, err = inventory.ParseReboot(val); err == nil {
 			s.RebootRequired = &b
 		}
 	}
+	c.itemError(s, key, val, err)
+}
+
+// checkPackageList marks a package list that is incomplete (a dropped row) or empty (no real host of
+// this package manager, or "@absent") as not covered.
+func (c *Collector) checkPackageList(s *store.HostSnapshot, itemKey, key string, rejected, packages int, absent bool) {
+	if rejected > 0 || packages == 0 {
+		c.Log.Warn("package list incomplete or empty, treated as not covered", "host", s.Name, "key", itemKey,
+			"rejected_lines", rejected, "packages", packages, "absent", absent)
+		s.Truncated = appendOnce(s.Truncated, key)
+	}
+}
+
+// setUpgradable stores a parsed update list. "@absent" (the package manager that was chosen for this
+// host is not there) is no list and not "nothing to upgrade": the item is not covered.
+func (c *Collector) setUpgradable(s *store.HostSnapshot, r inventory.Result[inventory.Upgradable], rk, key string) {
+	s.Upgradable, s.Rejected = r.Items, s.Rejected+r.Rejected
+	if r.Absent {
+		c.Log.Warn("update list says the package manager is absent, treated as not covered", "host", s.Name, "key", rk)
+		s.Truncated = appendOnce(s.Truncated, key)
+	}
+}
+
+// applyPacman parses a pacman item into the snapshot. slot is the dpkg-family key the item stands for.
+func (c *Collector) applyPacman(s *store.HostSnapshot, slot, val string) {
+	var err error
+	switch slot {
+	case KeyDpkg:
+		var l inventory.PacmanList
+		if l, err = inventory.ParsePacman(val); err == nil {
+			s.Packages, s.Rejected = l.Packages, s.Rejected+l.Rejected
+			s.Origin = &inventory.Origins{Known: true, Packages: l.Foreign}
+			// Same rule as the dpkg list: a dropped row is a package that is never matched, and a
+			// list without rows is no real host. Both make the list incomplete, not clean.
+			c.checkPackageList(s, KeyPacman, slot, l.Rejected, len(l.Packages), l.Absent)
+		}
+	case KeyUpgradable:
+		var r inventory.Result[inventory.Upgradable]
+		if r, err = inventory.ParsePacmanUpgradable(val); err == nil {
+			c.setUpgradable(s, r, KeyPacmanUpgradable, slot)
+		}
+	}
+	c.itemError(s, slot, val, err)
+}
+
+// applyApk is applyPacman for the apk items of an Alpine Linux host. The apk database has no origin
+// report, so the host has no outside-distribution list (the origin source is "known, none listed").
+func (c *Collector) applyApk(s *store.HostSnapshot, slot, val string) {
+	var err error
+	switch slot {
+	case KeyDpkg:
+		var r inventory.Result[inventory.Package]
+		if r, err = inventory.ParseApk(val); err == nil {
+			s.Packages, s.Rejected = r.Items, s.Rejected+r.Rejected
+			s.Origin = &inventory.Origins{Known: true}
+			c.checkPackageList(s, KeyApk, slot, r.Rejected, len(r.Items), r.Absent)
+		}
+	case KeyUpgradable:
+		var r inventory.Result[inventory.Upgradable]
+		if r, err = inventory.ParseApkUpgradable(val); err == nil {
+			c.setUpgradable(s, r, KeyApkUpgradable, slot)
+		}
+	}
+	c.itemError(s, slot, val, err)
+}
+
+// itemError records what a parse error of an item means for the host: the item is not covered.
+func (c *Collector) itemError(s *store.HostSnapshot, key, val string, err error) {
 	switch {
 	case errors.Is(err, inventory.ErrTruncated) || errors.Is(err, inventory.ErrTooLarge):
 		// The value was probably cut by the Zabbix text limit. Whatever this

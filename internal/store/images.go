@@ -50,8 +50,13 @@ func LimitText(code string) string {
 		return "there are more findings than PatchSight keeps; the lowest severities were dropped"
 	case LimitNoOS:
 		return "no operating system and no packages could be detected in the image: nothing was checked"
+	case LimitLocalOSOnly:
+		return "the image is scanned from the package list that the host reported (locally built, or not available at the registry): only the OS packages are scanned. Language packages, binaries copied into the image and other files in the image are not scanned"
 	case LimitLangTruncated:
 		return "the host cut its Python/npm list at the limit: not every package was checked"
+	}
+	if e, ok := strings.CutPrefix(code, LimitRegistryFailedPrefix); ok {
+		return "the scan from the registry failed (" + e + "), so only the OS package list of the host was scanned"
 	}
 	if d, ok := strings.CutPrefix(code, LimitHarborStalePrefix); ok {
 		return "Harbor report from " + d + ", older than 7 days: findings may be out of date"
@@ -136,18 +141,21 @@ type ImageTarget struct {
 func (s *Store) ImageTargets(ctx context.Context) ([]ImageTarget, error) {
 	return queryAll(ctx, s.db, `
 SELECT c.image_digest, MIN(c.scan_ref), s.digest IS NOT NULL, COALESCE(s.ok,0), COALESCE(s.db_version,''), COALESCE(s.scanned_at,''), CASE WHEN COALESCE(s.ok,0)=1 THEN '' ELSE COALESCE(s.error,'') END
-FROM containers c LEFT JOIN image_scans s ON s.digest=c.image_digest
-WHERE c.scan_ref<>'' GROUP BY c.image_digest
+FROM (SELECT host, image_digest, scan_ref FROM containers UNION ALL SELECT host, registry_digest, registry_ref FROM containers WHERE registry_digest<>'') c LEFT JOIN image_scans s ON s.digest=c.image_digest
+WHERE c.scan_ref<>'' AND c.scan_ref NOT LIKE 'local-image/%' GROUP BY c.image_digest
 ORDER BY s.digest IS NOT NULL, COALESCE(s.scanned_at,''), c.image_digest`,
-		func(r *sql.Rows, t *ImageTarget) error {
-			return r.Scan(&t.Digest, &t.Ref, &t.Known, &t.OK, &t.DBVersion, &t.ScannedAt, &t.Error)
-		})
+		scanImageTarget)
+}
+
+// scanImageTarget reads the columns digest, ref, known, ok, db_version, scanned_at, error.
+func scanImageTarget(r *sql.Rows, t *ImageTarget) error {
+	return r.Scan(&t.Digest, &t.Ref, &t.Known, &t.OK, &t.DBVersion, &t.ScannedAt, &t.Error)
 }
 
 // ImageScanRefs lists up to limit distinct scan references that containers use
 // for the digest (several hosts may name different repositories for one digest).
 func (s *Store) ImageScanRefs(ctx context.Context, digest string, limit int) ([]string, error) {
-	return queryAll(ctx, s.db, `SELECT DISTINCT scan_ref FROM containers WHERE image_digest=?1 AND scan_ref<>'' ORDER BY scan_ref LIMIT ?2`,
+	return queryAll(ctx, s.db, `SELECT DISTINCT scan_ref FROM (SELECT host, image_digest, scan_ref FROM containers UNION ALL SELECT host, registry_digest, registry_ref FROM containers WHERE registry_digest<>'') WHERE image_digest=?1 AND scan_ref<>'' AND scan_ref NOT LIKE 'local-image/%' ORDER BY scan_ref LIMIT ?2`,
 		func(r *sql.Rows, v *string) error { return r.Scan(v) }, digest, limit)
 }
 
@@ -156,7 +164,7 @@ func (s *Store) ImageScanRefs(ctx context.Context, digest string, limit int) ([]
 // such as an OCI VEX attestation cannot be trusted for such a digest: the
 // result is stored per digest, and the repository was chosen by a host.
 func (s *Store) MultiRepoDigests(ctx context.Context) (map[string]bool, error) {
-	ds, err := queryAll(ctx, s.db, `SELECT image_digest FROM containers WHERE scan_ref<>'' GROUP BY image_digest HAVING COUNT(DISTINCT scan_ref)>1`,
+	ds, err := queryAll(ctx, s.db, `SELECT image_digest FROM (SELECT host, image_digest, scan_ref FROM containers UNION ALL SELECT host, registry_digest, registry_ref FROM containers WHERE registry_digest<>'') WHERE scan_ref<>'' AND scan_ref NOT LIKE 'local-image/%' GROUP BY image_digest HAVING COUNT(DISTINCT scan_ref)>1`,
 		func(r *sql.Rows, v *string) error { return r.Scan(v) })
 	m := make(map[string]bool, len(ds))
 	for _, d := range ds {
@@ -186,8 +194,8 @@ type HostImageTarget struct {
 func (s *Store) ImageQueue(ctx context.Context) ([]HostImageTarget, error) {
 	return queryAll(ctx, s.db, `
 SELECT c.host, c.image_digest, MIN(c.scan_ref), s.digest IS NOT NULL, COALESCE(s.ok,0), COALESCE(s.db_version,''), COALESCE(s.scanned_at,''), CASE WHEN COALESCE(s.ok,0)=1 THEN '' ELSE COALESCE(s.error,'') END
-FROM containers c LEFT JOIN image_scans s ON s.digest=c.image_digest
-WHERE c.scan_ref<>'' GROUP BY c.host, c.image_digest`,
+FROM (SELECT host, image_digest, scan_ref FROM containers UNION ALL SELECT host, registry_digest, registry_ref FROM containers WHERE registry_digest<>'') c LEFT JOIN image_scans s ON s.digest=c.image_digest
+WHERE c.scan_ref<>'' AND c.scan_ref NOT LIKE 'local-image/%' GROUP BY c.host, c.image_digest`,
 		func(r *sql.Rows, t *HostImageTarget) error {
 			return r.Scan(&t.Host, &t.Digest, &t.Ref, &t.Known, &t.OK, &t.DBVersion, &t.ScannedAt, &t.Error)
 		})
@@ -382,6 +390,7 @@ func (s *Store) applyDigestFactsTo(ctx context.Context, tx *sql.Tx, b *aggBatch,
 type imageRow struct {
 	severity, fixed, status, title, url, av, pr, ui, impact, vexStatus, vexStatement, vexSource, vexURL string
 	remote                                                                                              int
+	eco, path                                                                                           string
 }
 
 type imageKey struct{ vuln, pkg, installed string }
@@ -390,7 +399,7 @@ type imageKey struct{ vuln, pkg, installed string }
 // returns how many rows it inserted, updated or deleted. Unchanged rows are not
 // written (they keep their rowid). A duplicate key in fs keeps its first row.
 func diffImageFindings(ctx context.Context, tx *sql.Tx, b *aggBatch, digest string, fs []Finding) (int, *digestFacts, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT vuln_id,pkg,installed,severity,fixed_version,status,title,url,attack_vector,priv_required,user_interaction,impact,remote_unauth,vex_status,vex_statement,vex_source,vex_url,kev
+	rows, err := tx.QueryContext(ctx, `SELECT vuln_id,pkg,installed,severity,fixed_version,status,title,url,attack_vector,priv_required,user_interaction,impact,remote_unauth,vex_status,vex_statement,vex_source,vex_url,kev,ecosystem,path
 FROM image_findings WHERE digest=?1`, digest)
 	if err != nil {
 		return 0, nil, err
@@ -413,7 +422,7 @@ FROM image_findings WHERE digest=?1`, digest)
 		var r imageRow
 		var kv int
 		if err := rows.Scan(&k.vuln, &k.pkg, &k.installed, &r.severity, &r.fixed, &r.status, &r.title, &r.url, &r.av, &r.pr, &r.ui, &r.impact, &r.remote,
-			&r.vexStatus, &r.vexStatement, &r.vexSource, &r.vexURL, &kv); err != nil {
+			&r.vexStatus, &r.vexStatement, &r.vexSource, &r.vexURL, &kv, &r.eco, &r.path); err != nil {
 			_ = rows.Close()
 			return 0, nil, err
 		}
@@ -425,13 +434,13 @@ FROM image_findings WHERE digest=?1`, digest)
 		return 0, nil, err
 	}
 	_ = rows.Close()
-	ins, err := tx.PrepareContext(ctx, `INSERT INTO image_findings(digest,pkg,installed,vuln_id,severity,fixed_version,status,title,url,attack_vector,priv_required,user_interaction,impact,remote_unauth,vex_status,vex_statement,vex_source,vex_url,kev)
-VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,EXISTS(SELECT 1 FROM kev WHERE cve=?4))`)
+	ins, err := tx.PrepareContext(ctx, `INSERT INTO image_findings(digest,pkg,installed,vuln_id,severity,fixed_version,status,title,url,attack_vector,priv_required,user_interaction,impact,remote_unauth,vex_status,vex_statement,vex_source,vex_url,kev,ecosystem,path)
+VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,EXISTS(SELECT 1 FROM kev WHERE cve=?4),?19,?20)`)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer ins.Close()
-	upd, err := tx.PrepareContext(ctx, `UPDATE image_findings SET severity=?4,fixed_version=?5,status=?6,title=?7,url=?8,attack_vector=?9,priv_required=?10,user_interaction=?11,impact=?12,remote_unauth=?13,vex_status=?14,vex_statement=?15,vex_source=?16,vex_url=?17
+	upd, err := tx.PrepareContext(ctx, `UPDATE image_findings SET severity=?4,fixed_version=?5,status=?6,title=?7,url=?8,attack_vector=?9,priv_required=?10,user_interaction=?11,impact=?12,remote_unauth=?13,vex_status=?14,vex_statement=?15,vex_source=?16,vex_url=?17,ecosystem=?19,path=?20
 WHERE digest=?1 AND vuln_id=?2 AND pkg=?3 AND installed=?18`)
 	if err != nil {
 		return 0, nil, err
@@ -455,6 +464,9 @@ WHERE digest=?1 AND vuln_id=?2 AND pkg=?3 AND installed=?18`)
 	}
 	for _, f := range fs {
 		f = f.withDefaults()
+		if f.Ecosystem == "" {
+			f.Ecosystem = EcoDeb
+		}
 		k := imageKey{f.VulnID, f.Pkg, f.Installed}
 		if seen[k] {
 			continue
@@ -465,7 +477,7 @@ WHERE digest=?1 AND vuln_id=?2 AND pkg=?3 AND installed=?18`)
 			rem = 1
 		}
 		nr := imageRow{f.Severity, f.FixedVersion, f.Status, f.Title, f.URL, f.AttackVector, f.PrivRequired, f.UserInteraction, f.Impact,
-			vexStatusOrEmpty(f.VexStatus), CleanVexStatement(f.VexStatement), CleanVexSource(f.VexSource), CleanVexURL(f.VexURL), rem}
+			vexStatusOrEmpty(f.VexStatus), CleanVexStatement(f.VexStatement), CleanVexSource(f.VexSource), CleanVexURL(f.VexURL), rem, f.Ecosystem, f.Path}
 		o, exists := old[k]
 		switch {
 		case !exists:
@@ -478,7 +490,7 @@ WHERE digest=?1 AND vuln_id=?2 AND pkg=?3 AND installed=?18`)
 			}
 			addRowFact(delta, k.vuln, nr, 1, kv)
 			if _, err := ins.ExecContext(ctx, digest, f.Pkg, f.Installed, f.VulnID, f.Severity, f.FixedVersion, f.Status, f.Title, f.URL,
-				f.AttackVector, f.PrivRequired, f.UserInteraction, f.Impact, f.RemoteUnauth, nr.vexStatus, nr.vexStatement, nr.vexSource, nr.vexURL); err != nil {
+				f.AttackVector, f.PrivRequired, f.UserInteraction, f.Impact, f.RemoteUnauth, nr.vexStatus, nr.vexStatement, nr.vexSource, nr.vexURL, f.Ecosystem, f.Path); err != nil {
 				return 0, nil, err
 			}
 		case o != nr:
@@ -490,7 +502,7 @@ WHERE digest=?1 AND vuln_id=?2 AND pkg=?3 AND installed=?18`)
 			addRowFact(delta, k.vuln, o, -1, oldKEV[k])
 			addRowFact(delta, k.vuln, nr, 1, oldKEV[k])
 			if _, err := upd.ExecContext(ctx, digest, f.VulnID, f.Pkg, f.Severity, f.FixedVersion, f.Status, f.Title, f.URL,
-				f.AttackVector, f.PrivRequired, f.UserInteraction, f.Impact, f.RemoteUnauth, nr.vexStatus, nr.vexStatement, nr.vexSource, nr.vexURL, f.Installed); err != nil {
+				f.AttackVector, f.PrivRequired, f.UserInteraction, f.Impact, f.RemoteUnauth, nr.vexStatus, nr.vexStatement, nr.vexSource, nr.vexURL, f.Installed, f.Ecosystem, f.Path); err != nil {
 				return 0, nil, err
 			}
 		}
@@ -573,8 +585,11 @@ func (s *Store) SaveImageScanFailure(ctx context.Context, digest, ref, msg strin
 // PruneImages removes scans of digests no container uses any more.
 func (s *Store) PruneImages(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx,
-		`DELETE FROM image_scans WHERE digest NOT IN (SELECT image_digest FROM containers WHERE scan_ref<>'')`)
+		`DELETE FROM image_scans WHERE digest NOT IN (SELECT image_digest FROM containers WHERE scan_ref<>'' UNION SELECT registry_digest FROM containers WHERE registry_digest<>'')`)
 	if err != nil {
+		return err
+	}
+	if _, err = s.db.ExecContext(ctx, `DELETE FROM local_image_pkgs WHERE digest NOT IN (SELECT image_digest FROM containers WHERE scan_ref<>'')`); err != nil {
 		return err
 	}
 	if _, err = s.db.ExecContext(ctx, `DELETE FROM funnel_images WHERE digest NOT IN (SELECT digest FROM image_scans)`); err != nil {

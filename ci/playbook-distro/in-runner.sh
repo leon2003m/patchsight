@@ -56,16 +56,17 @@ expect_refusal security-only-bad-value "security_only must be true or false" os-
 # A container shares the kernel of the docker host, so dnf and zypper may say "needed"; only
 # apt (marker file) and Alpine (/lib/modules) must say "clean" here.
 case "$family" in
-  debian|alpine) clean_re="reboot_needed=False" ;;
+  debian|alpine|archlinux) clean_re="reboot_needed=False" ;;
   *) clean_re="reboot_needed=\(True\|False\)" ;;
 esac
 expect_ok reboot-detect-clean "$clean_re" reboot.yml -e "target_hosts=$host" -e test_skip_reboot=true
 case "$family" in
   debian) adhoc ansible.builtin.file -a "path=/var/run/reboot-required state=touch" ;;
   alpine) adhoc ansible.builtin.file -a "path=/lib/modules/99.0.0-test state=directory" ;;
+  archlinux) adhoc ansible.builtin.file -a "path=/usr/lib/modules/99.0.0-test state=directory" ;;
 esac
 case "$family" in
-  debian|alpine) expect_ok reboot-detect-needed "reboot_needed=True" reboot.yml -e "target_hosts=$host" -e test_skip_reboot=true
+  debian|alpine|archlinux) expect_ok reboot-detect-needed "reboot_needed=True" reboot.yml -e "target_hosts=$host" -e test_skip_reboot=true
                  expect_ok reboot-skipped "reboot skipped by test_skip_reboot" reboot.yml -e "target_hosts=$host" -e test_skip_reboot=true ;;
 esac
 expect_refusal reboot-bad-timeout "reboot_timeout must be 60 to 3600" reboot.yml -e "target_hosts=$host" -e reboot_timeout=5
@@ -85,6 +86,7 @@ pkg_installed() { # the package manager is the judge (busybox on Alpine has a "t
   case "$family" in
     debian) adhoc ansible.builtin.command -a "dpkg -s tree" ;;
     alpine) adhoc ansible.builtin.command -a "apk info -e tree" ;;
+    archlinux) adhoc ansible.builtin.command -a "pacman -Qi tree" ;;
     *) adhoc ansible.builtin.command -a "rpm -q tree" ;;
   esac
 }
@@ -96,10 +98,10 @@ if [ $? -eq 0 ]; then res tree-gone FAIL; show 5; else res tree-gone ok; fi
 expect_ok package-remove-rerun "not installed, skipped" package-remove.yml -e "target_hosts=$host" -e '{"remove_packages": ["tree"]}'
 
 # 5. unsupported distribution: fake an unknown distribution, must fail clearly (last, it breaks facts)
-for f in alpine-release debian_version redhat-release oracle-release centos-release almalinux-release rocky-release fedora-release enterprise-release SuSE-release system-release lsb-release; do
+for f in arch-release alpine-release debian_version redhat-release oracle-release centos-release almalinux-release rocky-release fedora-release enterprise-release SuSE-release system-release lsb-release; do
   adhoc ansible.builtin.file -a "path=/etc/$f state=absent"
 done
-adhoc ansible.builtin.copy -a 'dest=/etc/os-release content="NAME=\"Arch Linux\"\nID=arch\nPRETTY_NAME=\"Arch Linux\"\n" mode=0644'
+adhoc ansible.builtin.copy -a 'dest=/etc/os-release content="NAME=\"Gentoo\"\nID=gentoo\nPRETTY_NAME=\"Gentoo Linux\"\n" mode=0644'
 expect_refusal unsupported-distro "refusing: unsupported system" os-update.yml -e "target_hosts=$host"
 expect_refusal unsupported-distro-remove "refusing: unsupported system" package-remove.yml -e "target_hosts=$host" -e '{"remove_packages": ["tree"]}'
 

@@ -10,12 +10,12 @@ import (
 	"patchsight/internal/cryptolibs"
 )
 
-// The crypto library inventory: which hosts and container images run which
+// The cryptography library inventory: which hosts and container images run which
 // cryptographic library in which version. It reads the package lists that the
 // collector already stores (packages, lang_packages) and the package names of
 // the image findings; nothing is written and no table of its own exists.
 
-// Bounds of the crypto library inventory.
+// Bounds of the cryptography library inventory.
 const (
 	MaxCryptoPage     = 50
 	MaxCryptoPageSize = 500
@@ -87,7 +87,7 @@ type cryptoHit struct {
 // cryptoImageDigests is the CTE of the image digests that containers in scope run (?3 = scope).
 const cryptoImageDigests = `d(dg) AS (SELECT DISTINCT image_digest FROM containers WHERE image_digest<>'' AND ` + `(?3='` + allJSON + `' OR host IN (SELECT name FROM hosts WHERE tenant_id IN (SELECT value FROM json_each(?3)))))`
 
-// CryptoLibrariesScoped lists the crypto library versions on the hosts and images in sc that match the
+// CryptoLibrariesScoped lists the cryptography library versions on the hosts and images in sc that match the
 // query, sorted over all matches and then paged. Hosts without a current list are counted, not read.
 func (s *Store) CryptoLibrariesScoped(ctx context.Context, sc Scope, set *cryptolibs.Set, f CryptoLibFilter) (CryptoLibPage, error) {
 	var pg CryptoLibPage
@@ -119,9 +119,9 @@ func (s *Store) CryptoLibrariesScoped(ctx context.Context, sc Scope, set *crypto
 	if err != nil {
 		return pg, err
 	}
-	lang, err := queryAll(ctx, s.db, `WITH `+cryptoRangeCTE+` SELECT p.ecosystem, p.name, p.version, COUNT(DISTINCT p.host) FROM r CROSS JOIN lang_packages p INDEXED BY lang_packages_by_name ON p.name>=r.lo AND p.name<r.hi
- WHERE p.host IN (SELECT value FROM json_each(?2)) GROUP BY p.ecosystem, p.name, p.version`, scanCryptoHit,
-		cryptoRanges(set.Ranges(cryptolibs.EcoPyPI, cryptolibs.EcoNPM, cryptolibs.EcoComposer)), jsonNames(langHosts))
+	lang, err := queryAll(ctx, s.db, `WITH `+cryptoRangeCTE+` SELECT CASE p.ecosystem WHEN 'maven' THEN 'java' ELSE p.ecosystem END, p.name, p.version, COUNT(DISTINCT p.host) FROM r CROSS JOIN lang_packages p INDEXED BY lang_packages_by_name ON p.name>=r.lo AND p.name<r.hi
+ WHERE p.host IN (SELECT value FROM json_each(?2)) AND NOT `+unparsedRow+` GROUP BY p.ecosystem, p.name, p.version`, scanCryptoHit,
+		cryptoRanges(set.Ranges(cryptolibs.EcoPyPI, cryptolibs.EcoNPM, cryptolibs.EcoComposer, cryptolibs.EcoCargo, cryptolibs.EcoGo, cryptolibs.EcoJava)), jsonNames(langHosts))
 	if err != nil {
 		return pg, err
 	}
@@ -291,7 +291,7 @@ type CryptoUsersFilter struct {
 
 // CryptoUsersPage is the answer of CryptoLibraryUsersScoped.
 type CryptoUsersPage struct {
-	Family        string // "" = the name is no crypto library of the list
+	Family        string // "" = the name is no cryptography library of the list
 	Rows          []CryptoUser
 	Total         int
 	HostN, ImageN int
@@ -300,7 +300,7 @@ type CryptoUsersPage struct {
 }
 
 // CryptoLibraryUsersScoped lists the hosts and images in sc that run one library version, sorted over
-// all of them and then paged. Only a name of the crypto library list is answered (Family is "" otherwise
+// all of them and then paged. Only a name of the cryptography library list is answered (Family is "" otherwise
 // and the page is empty), so the page cannot be used as a general package lookup.
 func (s *Store) CryptoLibraryUsersScoped(ctx context.Context, sc Scope, set *cryptolibs.Set, lib CryptoLibKey, f CryptoUsersFilter) (CryptoUsersPage, error) {
 	var pg CryptoUsersPage
@@ -324,9 +324,13 @@ func (s *Store) CryptoLibraryUsersScoped(ctx context.Context, sc Scope, set *cry
 	case cryptolibs.EcoOS:
 		hostNames, err = queryAll(ctx, s.db, `SELECT DISTINCT host FROM packages WHERE name=?1 AND version=?2 AND host IN (SELECT value FROM json_each(?3)) ORDER BY host`,
 			func(r *sql.Rows, h *string) error { return r.Scan(h) }, lib.Name, lib.Version, jsonNames(dpkgHosts))
-	case cryptolibs.EcoPyPI, cryptolibs.EcoNPM, cryptolibs.EcoComposer:
-		hostNames, err = queryAll(ctx, s.db, `SELECT DISTINCT host FROM lang_packages WHERE ecosystem=?1 AND name=?2 AND version=?3 AND host IN (SELECT value FROM json_each(?4)) ORDER BY host`,
-			func(r *sql.Rows, h *string) error { return r.Scan(h) }, lib.Kind, lib.Name, lib.Version, jsonNames(langHosts))
+	case cryptolibs.EcoPyPI, cryptolibs.EcoNPM, cryptolibs.EcoComposer, cryptolibs.EcoCargo, cryptolibs.EcoGo, cryptolibs.EcoJava:
+		eco := lib.Kind
+		if eco == cryptolibs.EcoJava {
+			eco = EcoMaven // the host inventory calls the Java ecosystem "maven"
+		}
+		hostNames, err = queryAll(ctx, s.db, `SELECT DISTINCT host FROM lang_packages WHERE ecosystem=?1 AND name=?2 AND version=?3 AND NOT `+unparsedRow+` AND host IN (SELECT value FROM json_each(?4)) ORDER BY host`,
+			func(r *sql.Rows, h *string) error { return r.Scan(h) }, eco, lib.Name, lib.Version, jsonNames(langHosts))
 	}
 	if err != nil {
 		return pg, err

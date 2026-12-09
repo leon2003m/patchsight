@@ -1,0 +1,153 @@
+[
+  {
+    "name": "AVG-2901",
+    "packages": [
+      "pam"
+    ],
+    "status": "Vulnerable",
+    "severity": "High",
+    "type": "arbitrary filesystem access",
+    "affected": "1.7.0-2",
+    "fixed": null,
+    "ticket": null,
+    "issues": [
+      "CVE-2025-6020"
+    ],
+    "advisories": []
+  },
+  {
+    "name": "AVG-2898",
+    "packages": [
+      "libxml2"
+    ],
+    "status": "Vulnerable",
+    "severity": "High",
+    "type": "denial of service",
+    "affected": "2.14.4-1",
+    "fixed": null,
+    "ticket": null,
+    "issues": [
+      "CVE-2025-6170",
+      "CVE-2025-49796",
+      "CVE-2025-49795",
+      "CVE-2025-49794"
+    ],
+    "advisories": []
+  },
+  {
+    "name": "AVG-2843",
+    "packages": [
+      "vim"
+    ],
+    "status": "Unknown",
+    "severity": "Unknown",
+    "type": "unknown",
+    "affected": "9.0.1224-1",
+    "fixed": "9.0.1225-1",
+    "ticket": null,
+    "issues": [
+      "CVE-2023-0433",
+      "CVE-2023-0288",
+      "CVE-2023-0054",
+      "CVE-2023-0049",
+      "CVE-2022-47024",
+      "CVE-2022-3591",
+      "CVE-2022-3324",
+      "CVE-2022-3256",
+      "CVE-2022-3099",
+      "CVE-2022-2581",
+      "CVE-2022-2345",
+      "CVE-2022-0417",
+      "CVE-2022-0392"
+    ],
+    "advisories": []
+  },
+  {
+    "name": "AVG-2812",
+    "packages": [
+      "poppler-qt6",
+      "poppler-qt5",
+      "poppler",
+      "poppler-glib"
+    ],
+    "status": "Fixed",
+    "severity": "Unknown",
+    "type": "unknown",
+    "affected": "22.08.0-1",
+    "fixed": "22.08.0-2",
+    "ticket": null,
+    "issues": [
+      "CVE-2022-38784",
+      "CVE-2022-27337"
+    ],
+    "advisories": []
+  },
+  {
+    "name": "AVG-2847",
+    "packages": [
+      "minizip"
+    ],
+    "status": "Fixed",
+    "severity": "Critical",
+    "type": "arbitrary code execution",
+    "affected": "1:1.3-1",
+    "fixed": "1:1.3.1-1",
+    "ticket": null,
+    "issues": [
+      "CVE-2023-45853"
+    ],
+    "advisories": []
+  },
+  {
+    "name": "AVG-2756",
+    "packages": [
+      "freerdp"
+    ],
+    "status": "Fixed",
+    "severity": "Critical",
+    "type": "authentication bypass",
+    "affected": "2:2.6.1-3",
+    "fixed": "2:2.7.0-1",
+    "ticket": null,
+    "issues": [
+      "CVE-2022-24883",
+      "CVE-2022-24882"
+    ],
+    "advisories": []
+  },
+  {
+    "name": "AVG-2737",
+    "packages": [
+      "gnome-remote-desktop"
+    ],
+    "status": "Not affected",
+    "severity": "Unknown",
+    "type": "unknown",
+    "affected": "42.1-1",
+    "fixed": "42.1.1-1",
+    "ticket": null,
+    "issues": [
+      "CVE-2022-1736"
+    ],
+    "advisories": []
+  },
+  {
+    "name": "AVG-2910",
+    "packages": [
+      "php-legacy"
+    ],
+    "status": "Fixed",
+    "severity": "Critical",
+    "type": "arbitrary code execution",
+    "affected": "8.1.13-1",
+    "fixed": "8.3.36-1",
+    "ticket": null,
+    "issues": [
+      "CVE-2026-109619",
+      "CVE-2026-109618"
+    ],
+    "advisories": [
+      "ASA-202610-2"
+    ]
+  }
+]

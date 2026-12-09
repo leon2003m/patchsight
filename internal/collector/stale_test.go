@@ -138,6 +138,7 @@ func TestStaleDpkgStillApplied(t *testing.T) {
 func TestStaleUnsupportedDpkg(t *testing.T) {
 	e := newStaleEnv(t)
 	e.src.unsupported = map[string]bool{"1-" + KeyDpkg: true}
+	e.src.clocks["1-"+KeyDpkg] = e.now.Add(-UnsupportedGrace - time.Minute)
 	h, s := e.run()
 	// The history value is still used, but the item is unsupported: not covered.
 	if h.Packages != 1 || !slices.Equal(s.StaleItems, []string{KeyDpkg}) || s.CoverageState != store.StateUnknown {
@@ -160,6 +161,7 @@ func TestStaleCoverageItemNotUsed(t *testing.T) {
 	// Unsupported coverage item: listed too.
 	delete(e.src.clocks, "1-"+KeyOrigin)
 	e.src.unsupported = map[string]bool{"1-" + KeyDocker: true}
+	e.src.clocks["1-"+KeyDocker] = e.now.Add(-UnsupportedGrace - time.Minute)
 	_, s = e.run()
 	if !slices.Equal(s.StaleItems, []string{KeyDocker}) {
 		t.Fatalf("%+v", s.StaleItems)
@@ -228,5 +230,37 @@ func TestStaleRebootNotApplied(t *testing.T) {
 				t.Fatalf("no build may be marked not booted: %v %v", m, err)
 			}
 		})
+	}
+}
+
+// An item that is unsupported for a short time (agent timeout under storage
+// load) keeps its last good value as long as it is younger than UnsupportedGrace.
+func TestUnsupportedGrace(t *testing.T) {
+	for _, key := range []string{KeyDocker, KeyUnmanagedFiles, KeyUnmanagedProcs, KeyLang, KeyOrigin, KeyDpkg, KeyUpgradable} {
+		t.Run(key, func(t *testing.T) {
+			e := newStaleEnv(t)
+			e.src.unsupported = map[string]bool{"1-" + key: true}
+			e.src.clocks["1-"+key] = e.now.Add(-time.Hour)
+			h, s := e.run()
+			if len(s.StaleItems) != 0 || s.CoverageState != store.StateOK || h.Packages != 1 {
+				t.Fatalf("1h unsupported with a recent value must stay covered: %+v %+v", h.Coverage, s)
+			}
+			e.src.clocks["1-"+key] = e.now.Add(-UnsupportedGrace - time.Minute)
+			_, s = e.run()
+			if !slices.Equal(s.StaleItems, []string{key}) || s.CoverageState != store.StateUnknown {
+				t.Fatalf("beyond the grace must be unknown: %+v", s)
+			}
+		})
+	}
+}
+
+// No value at all, or an unsupported reboot flag with a fresh value: still unknown.
+func TestUnsupportedGraceNoValue(t *testing.T) {
+	e := newStaleEnv(t)
+	e.src.unsupported = map[string]bool{"1-" + KeyDocker: true}
+	delete(e.src.values, "1-"+KeyDocker)
+	_, s := e.run()
+	if s.CoverageState != store.StateUnknown {
+		t.Fatalf("unsupported without any value must be unknown: %+v", s)
 	}
 }

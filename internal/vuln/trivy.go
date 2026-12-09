@@ -50,13 +50,19 @@ const (
 var (
 	reVulnID  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
 	rePkgName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+._:-]*$`)
-	reVersion = regexp.MustCompile(`^[A-Za-z0-9.+:~_-]+$`)
+	reVersion = regexp.MustCompile(`^[A-Za-z0-9.+:~_^-]+$`)
 	reStatus  = regexp.MustCompile(`^[a-z_]{1,32}$`)
 	// Language packages (pypi, npm, composer): scoped npm names carry '@' and '/', pypi
 	// versions may carry an epoch '!'.
 	// Composer packages are vendor/name.
 	reLangPkg = regexp.MustCompile(`^(@?[A-Za-z0-9][A-Za-z0-9._~-]*/)?[A-Za-z0-9][A-Za-z0-9._~-]*$`)
 	reLangVer = regexp.MustCompile(`^[A-Za-z0-9.+_~!-]+$`)
+	// Other language ecosystems in images (maven group:artifact, go modules, cargo, nuget, gem ...).
+	reLangPkgAny = regexp.MustCompile(`^[A-Za-z0-9@][A-Za-z0-9._~:/@+-]*$`)
+	reEcoName    = regexp.MustCompile(`^[a-z0-9][a-z0-9.+-]{0,31}$`)
+	// Go module paths (many "/" segments) and Maven group:artifact
+	reGoPkg    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~/-]*$`)
+	reMavenPkg = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*:[A-Za-z0-9_][A-Za-z0-9._-]*$`)
 )
 
 // Trivy runs the trivy binary against an SBOM. Fields are set once.
@@ -209,7 +215,7 @@ var commonFlags = []string{
 func scanEnv(dir string, extra []string) []string {
 	env := []string{"HOME=" + dir, "TMPDIR=" + dir}
 	for _, name := range []string{"SSL_CERT_FILE", "SSL_CERT_DIR"} {
-		if v := os.Getenv(name); v != "" {
+		if v := os.Getenv(name); v != "" && !hasEnv(extra, name) {
 			env = append(env, name+"="+v)
 		}
 	}
@@ -221,6 +227,16 @@ func scanEnv(dir string, extra []string) []string {
 		env = append(env, kv)
 	}
 	return env
+}
+
+// hasEnv reports whether kv holds a variable called name.
+func hasEnv(kv []string, name string) bool {
+	for _, e := range kv {
+		if n, _, _ := strings.Cut(e, "="); n == name {
+			return true
+		}
+	}
+	return false
 }
 
 func isProxyVar(name string) bool {
@@ -442,14 +458,30 @@ func parseResults(dec *json.Decoder, rePkg *regexp.Regexp, rep *Report, vex bool
 		if err := expectDelim(dec, '{'); err != nil {
 			return err
 		}
+		var res resultInfo
 		for dec.More() {
 			key, err := dec.Token()
 			if err != nil {
 				return err
 			}
 			if vex && (key == "ExperimentalModifiedFindings" || key == "ModifiedFindings") {
-				if err := parseModified(dec, rePkg, rep); err != nil {
+				if err := parseModified(dec, rePkg, rep, res); err != nil {
 					return err
+				}
+				continue
+			}
+			if k, _ := key.(string); k == "Target" || k == "Class" || k == "Type" {
+				var v string
+				if err := dec.Decode(&v); err != nil {
+					return err
+				}
+				switch k {
+				case "Target":
+					res.target = cleanTarget(v)
+				case "Class":
+					res.class = v
+				default:
+					res.typ = v
 				}
 				continue
 			}
@@ -474,7 +506,7 @@ func parseResults(dec *json.Decoder, rePkg *regexp.Regexp, rep *Report, vex bool
 				if err := dec.Decode(&v); err != nil {
 					return err
 				}
-				addVuln(rep, &v, rePkg)
+				addVuln(rep, &v, rePkg, res)
 			}
 			if err := expectDelim(dec, ']'); err != nil {
 				return err
@@ -488,15 +520,25 @@ func parseResults(dec *json.Decoder, rePkg *regexp.Regexp, rep *Report, vex bool
 }
 
 // addVuln validates one entry and appends the finding to rep.
-func addVuln(rep *Report, v *trivyVuln, rePkg *regexp.Regexp) {
+func addVuln(rep *Report, v *trivyVuln, rePkg *regexp.Regexp, res resultInfo) {
 	if len(rep.Findings) >= MaxFindings {
 		rep.Capped = true
 		return
 	}
-	eco := ecosystemOf(v.PkgIdentifier.PURL)
+	eco := ecosystemOf(v.PkgIdentifier.PURL, res)
 	nameRe, verRe := rePkg, reVersion
 	if eco != store.EcoDeb {
 		nameRe, verRe = reLangPkg, reLangVer
+		switch eco {
+		case store.EcoGolang:
+			nameRe = reGoPkg
+		case store.EcoMaven:
+			nameRe = reMavenPkg
+		case store.EcoPyPI, store.EcoNPM, store.EcoComposer, store.EcoCargo:
+			// keep reLangPkg
+		default:
+			nameRe = reLangPkgAny
+		}
 	}
 	if !reVulnID.MatchString(v.VulnerabilityID) || !field(nameRe, v.PkgName) || !field(verRe, v.InstalledVersion) ||
 		(v.FixedVersion != "" && !fixedVersions(v.FixedVersion, verRe)) || !reStatus.MatchString(v.Status) {
@@ -514,7 +556,7 @@ func addVuln(rep *Report, v *trivyVuln, rePkg *regexp.Regexp) {
 	}
 	axes, remote := attackSurface(vectors)
 	rep.Findings = append(rep.Findings, store.Finding{
-		Ecosystem: eco, VulnID: v.VulnerabilityID, Pkg: v.PkgName, Installed: v.InstalledVersion, FixedVersion: v.FixedVersion,
+		Ecosystem: eco, Path: pathOf(eco, res.target), VulnID: v.VulnerabilityID, Pkg: v.PkgName, Installed: v.InstalledVersion, FixedVersion: v.FixedVersion,
 		Severity: sev, Status: v.Status, Title: title, Description: rep.keepDescription(v.VulnerabilityID, v.Description), URL: cleanURL(v.PrimaryURL),
 		AttackVector: axes.av, PrivRequired: axes.pr, UserInteraction: axes.ui,
 		Impact: classifyImpact(cleanCWEs(v.CweIDs), title), RemoteUnauth: remote,
@@ -570,9 +612,15 @@ func fixedVersions(s string, re *regexp.Regexp) bool {
 	return true
 }
 
-// ecosystemOf maps the purl Trivy echoes back to the finding ecosystem;
-// anything that is not pypi, npm or composer is an OS (deb) package.
-func ecosystemOf(purl string) string {
+// resultInfo is what a Trivy result section says about its findings.
+type resultInfo struct{ target, class, typ string }
+
+// ecosystemOf maps a finding to its ecosystem. The purl Trivy echoes back names
+// pypi, npm, composer, cargo, golang and maven. A finding of a language result (class lang-pkgs: jar,
+// gobinary, rust-binary, nuget, gemspec ...) gets the purl type (or the result type)
+// as its ecosystem, so it is never taken for an OS package. Everything else is an
+// OS (deb) package.
+func ecosystemOf(purl string, res resultInfo) string {
 	switch {
 	case strings.HasPrefix(purl, "pkg:pypi/"):
 		return store.EcoPyPI
@@ -580,8 +628,54 @@ func ecosystemOf(purl string) string {
 		return store.EcoNPM
 	case strings.HasPrefix(purl, "pkg:composer/"):
 		return store.EcoComposer
+	case strings.HasPrefix(purl, "pkg:cargo/"):
+		return store.EcoCargo
+	case strings.HasPrefix(purl, "pkg:golang/"):
+		return store.EcoGolang
+	case strings.HasPrefix(purl, "pkg:maven/"):
+		return store.EcoMaven
 	}
-	return store.EcoDeb
+	if res.class != "lang-pkgs" {
+		return store.EcoDeb
+	}
+	eco := ""
+	if t, ok := strings.CutPrefix(purl, "pkg:"); ok {
+		eco, _, _ = strings.Cut(t, "/")
+	}
+	if eco == "" {
+		eco = strings.ToLower(res.typ)
+	}
+	if eco == store.EcoDeb {
+		return store.EcoDeb // a deb purl keeps the strict OS name checks, whatever the section says
+	}
+	if !reEcoName.MatchString(eco) {
+		eco = "lang"
+	}
+	return eco
+}
+
+// cleanTarget bounds a result target (the file or location Trivy found packages in).
+func cleanTarget(s string) string {
+	s = strings.ToValidUTF8(s, " ")
+	if len(s) > maxPathBytes {
+		s = strings.ToValidUTF8(s[:maxPathBytes], "")
+	}
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+const maxPathBytes = 300
+
+// pathOf is the location shown for a language finding ("" for OS packages).
+func pathOf(eco, target string) string {
+	if eco == store.EcoDeb {
+		return ""
+	}
+	return target
 }
 
 // cleanTitle drops control characters and invalid UTF-8 and truncates.

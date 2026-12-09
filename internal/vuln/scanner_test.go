@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,5 +154,62 @@ func TestScannerFailureIsolated(t *testing.T) {
 	}
 	if s, _, _ := st.GetScanState(ctx, "a"); !s.OK {
 		t.Error("state not recovered")
+	}
+}
+
+// A host without OS data (agent off, items missing) is skipped without an
+// engine call and an ERROR log, but stays recorded as not scanned.
+func TestScannerNoOSDataSkipped(t *testing.T) {
+	sc, eng, st, _ := newScanner(t)
+	ctx := context.Background()
+	var logs strings.Builder
+	sc.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	_ = st.ReplaceSnapshot(ctx, []store.HostSnapshot{host("off", inventory.OS{}, "5")})
+	sc.Once(ctx)
+	if eng.n != 0 {
+		t.Fatalf("engine called for a host without OS data (%d)", eng.n)
+	}
+	s, _, _ := st.GetScanState(ctx, "off")
+	if s.OK || !strings.Contains(s.Error, "no OS data") {
+		t.Errorf("not recorded as not scanned: %+v", s)
+	}
+	if strings.Contains(logs.String(), "level=ERROR") {
+		t.Errorf("logged as error: %s", logs.String())
+	}
+}
+
+// A host that reports an OS PatchSight has no advisory data for is not sent to the engine. Its scan
+// state says "OS not supported", never ok, never clean.
+func TestScannerUnsupportedOSSkipped(t *testing.T) {
+	for _, pretty := range []string{"Gentoo Linux", "openSUSE Tumbleweed", "Amazon Linux 2023", "FreeBSD 14.1-RELEASE", "Alpine Linux edge"} {
+		sc, eng, st, _ := newScanner(t)
+		ctx := context.Background()
+		var logs strings.Builder
+		sc.Log = slog.New(slog.NewTextHandler(&logs, nil))
+		_ = st.ReplaceSnapshot(ctx, []store.HostSnapshot{host("odd", inventory.OSFromPretty(pretty), "5")})
+		sc.Once(ctx)
+		if eng.n != 0 {
+			t.Fatalf("%s: engine called for an unsupported OS (%d)", pretty, eng.n)
+		}
+		s, _, _ := st.GetScanState(ctx, "odd")
+		if s.OK || !strings.Contains(s.Error, "OS not supported ("+pretty+")") || !strings.Contains(s.Error, "not clean") {
+			t.Errorf("%s: not recorded as not covered: %+v", pretty, s)
+		}
+		if strings.Contains(logs.String(), "level=ERROR") {
+			t.Errorf("%s: logged as error: %s", pretty, logs.String())
+		}
+	}
+}
+
+// An Alpine host is built into an apk SBOM like an Alpine image: pkg:apk purls with the origin as the source.
+func TestAlpineHostSBOM(t *testing.T) {
+	os_ := inventory.OSFromPretty("Alpine Linux v3.21")
+	pkgs := []inventory.Package{{Name: "libcrypto3", Version: "3.3.2-r1", Arch: "x86_64", SourceName: "openssl", SourceVersion: "3.3.2-r1"}}
+	b, err := BuildSBOM(os_, pkgs, nil)
+	if err != nil || !strings.Contains(string(b), "pkg:apk/alpine/libcrypto3@3.3.2-r1?arch=x86_64\\u0026distro=3.21") && !strings.Contains(string(b), "pkg:apk/alpine/libcrypto3@3.3.2-r1?arch=x86_64&distro=3.21") {
+		t.Fatalf("%v %s", err, b)
+	}
+	if _, err := BuildSBOM(inventory.OSFromPretty("Alpine Linux edge"), pkgs, nil); err != ErrUnsupportedOS {
+		t.Errorf("Alpine edge: %v", err)
 	}
 }

@@ -89,6 +89,26 @@ func (s splitStore) AssetReviewHistoryScoped(ctx context.Context, sc store.Scope
 	return s.r.AssetReviewHistoryScoped(ctx, sc, assetID, limit)
 }
 
+func (s splitStore) HostUnmanagedConfirmationsScoped(ctx context.Context, sc store.Scope, host string) ([]store.UnmanagedConfirmation, error) {
+	return s.r.HostUnmanagedConfirmationsScoped(ctx, sc, host)
+}
+
+func (s splitStore) ListUnmanagedConfirmationsScoped(ctx context.Context, sc store.Scope) ([]store.UnmanagedConfirmation, error) {
+	return s.r.ListUnmanagedConfirmationsScoped(ctx, sc)
+}
+
+func (s splitStore) GetUnmanagedConfirmationScoped(ctx context.Context, sc store.Scope, id int64) (store.UnmanagedConfirmation, bool, error) {
+	return s.r.GetUnmanagedConfirmationScoped(ctx, sc, id)
+}
+
+func (s splitStore) ConfirmationCollisionsOfScoped(ctx context.Context, sc store.Scope, c store.UnmanagedConfirmation) ([]string, error) {
+	return s.r.ConfirmationCollisionsOfScoped(ctx, sc, c)
+}
+
+func (s splitStore) FindingsOfAssetScoped(ctx context.Context, sc store.Scope, assetID string) ([]store.AssetFinding, error) {
+	return s.r.FindingsOfAssetScoped(ctx, sc, assetID)
+}
+
 func (s splitStore) GetHostScoped(ctx context.Context, sc store.Scope, name string) (store.HostDetail, bool, error) {
 	return s.r.GetHostScoped(ctx, sc, name)
 }
@@ -370,6 +390,10 @@ func (s splitStore) ListOpenProposalsHostScoped(ctx context.Context, sc store.Sc
 	return s.r.ListOpenProposalsHostScoped(ctx, sc, host)
 }
 
+func (s splitStore) HostPluginsScoped(ctx context.Context, sc store.Scope, host string) ([]store.PluginView, error) {
+	return s.r.HostPluginsScoped(ctx, sc, host)
+}
+
 func (s splitStore) HostAppsScoped(ctx context.Context, sc store.Scope, host string) ([]store.AppView, error) {
 	return s.r.HostAppsScoped(ctx, sc, host)
 }
@@ -388,6 +412,10 @@ func (s splitStore) ListCryptoEndpointsKex(ctx context.Context, sc store.Scope, 
 
 func (s splitStore) CryptoAlgorithmCounts(ctx context.Context, sc store.Scope, f store.CryptoAlgFilter, so store.CryptoSort, pg store.CryptoPage) (store.CryptoAlgPage, error) {
 	return s.r.CryptoAlgorithmCounts(ctx, sc, f, so, pg)
+}
+
+func (s splitStore) HostsOffline(ctx context.Context, sc store.Scope, names []string) (map[string]bool, error) {
+	return s.r.HostsOffline(ctx, sc, names)
 }
 
 func (s splitStore) ListCryptoHosts(ctx context.Context, sc store.Scope, f store.CryptoHostFilter, so store.CryptoSort, pg store.CryptoPage) (store.CryptoHostPage, error) {
@@ -432,4 +460,8 @@ func (s splitStore) FirmwareHostDetail(ctx context.Context, sc store.Scope, host
 
 func (s splitStore) FirmwareInUse(ctx context.Context, sc store.Scope) (bool, error) {
 	return s.r.FirmwareInUse(ctx, sc)
+}
+
+func (s splitStore) HostOutOfDistroScoped(ctx context.Context, sc store.Scope, host string) ([]inventory.OutOfDistro, error) {
+	return s.r.HostOutOfDistroScoped(ctx, sc, host)
 }

@@ -37,6 +37,58 @@ zabbix_export:
           tags:
             - tag: component
               value: patchsight
+        - uuid: c22e3e18ae83429196f51e300d0b919e
+          name: 'PatchSight: pacman inventory'
+          key: patchsight.pacman
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Installed pacman packages of an Arch Linux host, foreign packages marked, ZABBIX-KEYS v1 (#pw-v1 pacman). Answers @absent on hosts without pacman.'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: a97266313b944206ba7bda541137b49a
+          name: 'PatchSight: pacman upgradable'
+          key: patchsight.pacman.upgradable
+          type: ZABBIX_ACTIVE
+          timeout: 120s
+          delay: 6h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Pending upgrades from checkupdates (pacman-contrib) on an Arch Linux host, ZABBIX-KEYS v1 (#pw-v1 pacman-upgradable). Unsupported without checkupdates.'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: ec8cd3e712e34adc88f389c84ec8ac1b
+          name: 'PatchSight: apk inventory'
+          key: patchsight.apk
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Installed apk packages of an Alpine Linux host with their origin (source package), ZABBIX-KEYS v1 (#pw-v1 apk). Answers @absent on hosts without the apk database.'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: d6e8e00da4ee4fe9ad9d5ee8bff48351
+          name: 'PatchSight: apk upgradable'
+          key: patchsight.apk.upgradable
+          type: ZABBIX_ACTIVE
+          timeout: 120s
+          delay: 6h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Pending upgrades from apk list -u on an Alpine Linux host, ZABBIX-KEYS v1 (#pw-v1 apk-upgradable). Unsupported when the apk index of the host is older than 7 days.'
+          tags:
+            - tag: component
+              value: patchsight
         - uuid: e0ef30ee59be4f0e93d4ebb731578c71
           name: 'PatchSight: reboot required'
           key: patchsight.reboot.required
@@ -46,7 +98,7 @@ zabbix_export:
           history: 7d
           value_type: TEXT
           trends: '0'
-          description: '0/1: /var/run/reboot-required exists.'
+          description: '0/1: a reboot is needed (Debian: /var/run/reboot-required or an older running kernel; Red Hat family and SUSE: the running kernel is not the newest installed one, or zypper asks for it).'
           tags:
             - tag: component
               value: patchsight
@@ -76,6 +128,19 @@ zabbix_export:
           tags:
             - tag: component
               value: patchsight
+        - uuid: 168b39cb393740c0b8a3884266cc27de
+          name: 'PatchSight: agent bundle'
+          key: patchsight.agent.bundle
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Fingerprint (pwb1: and a sha256) of the installed agent scripts and patchsight.conf. PatchSight compares it with the bundle of the server and shows another value, or no item, as agent scripts outdated.'
+          tags:
+            - tag: component
+              value: patchsight
         - uuid: b7d51a721b24465489acceecab6bf7cf
           name: 'PatchSight: OS information'
           key: system.sw.os.get
@@ -102,6 +167,19 @@ zabbix_export:
           tags:
             - tag: component
               value: patchsight
+        - uuid: 74321801acca4b9eba1ae24869aff6e6
+          name: 'PatchSight: docker image packages'
+          key: patchsight.docker.image.pkgs
+          type: ZABBIX_ACTIVE
+          timeout: 120s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'OS packages of container images built on the host (no registry digest), ZABBIX-KEYS (#pw-v1 docker-image-pkgs). Read with docker cp, nothing runs inside a container. Without it such a container is not scanned.'
+          tags:
+            - tag: component
+              value: patchsight
         - uuid: 8103910d657f43c39675e2ab95cff496
           name: 'PatchSight: packages outside the distribution'
           key: patchsight.dpkg.origin
@@ -115,6 +193,45 @@ zabbix_export:
           tags:
             - tag: component
               value: patchsight
+        - uuid: 652f909ac2ac413e9afaa6beba27d607
+          name: 'PatchSight: rpm inventory'
+          key: patchsight.rpm
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Installed RPM packages of a Red Hat family or SUSE host, ZABBIX-KEYS v1 (#pw-v1 rpm). A Debian or Ubuntu host answers "@absent".'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: 2f7b7049ee1946bf8cd2fe9bfdd54b8c
+          name: 'PatchSight: rpm updates'
+          key: patchsight.rpm.updates
+          type: ZABBIX_ACTIVE
+          timeout: 120s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Pending upgrades from dnf or zypper (their cached metadata), ZABBIX-KEYS v1 (#pw-v1 rpm-updates). Reflects the host''s last metadata refresh.'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: 44cb6be7e4014728bc873ebca30eb4c1
+          name: 'PatchSight: rpm packages outside the distribution'
+          key: patchsight.rpm.origin
+          type: ZABBIX_ACTIVE
+          timeout: 120s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'RPM packages whose vendor is not the distribution (third-party repositories, EPEL), ZABBIX-KEYS (#pw-v1 rpm-origin). Not covered by the CVE scan.'
+          tags:
+            - tag: component
+              value: patchsight
         - uuid: 8dd1bff26b614df2a73e950837115a17
           name: 'PatchSight: unmanaged files'
           key: patchsight.unmanaged.files
@@ -124,7 +241,7 @@ zabbix_export:
           history: 7d
           value_type: TEXT
           trends: '0'
-          description: 'Software in /opt and /usr/local not owned by dpkg, ZABBIX-KEYS (#pw-v1 unmanaged-files). Not covered by the CVE scan.'
+          description: 'Software in /opt, /usr/local, /home, /root, /tmp, /var/tmp and /dev/shm not owned by a package, ZABBIX-KEYS (#pw-v1 unmanaged-files). Not covered by the CVE scan.'
           tags:
             - tag: component
               value: patchsight
@@ -155,7 +272,7 @@ zabbix_export:
             - tag: component
               value: patchsight
         - uuid: 4c91e7a35d0f4b86a2e1f7d93b06c8a4
-          name: 'PatchSight: crypto inventory'
+          name: 'PatchSight: cryptography inventory'
           key: patchsight.crypto.host
           type: ZABBIX_ACTIVE
           timeout: 30s
@@ -163,7 +280,7 @@ zabbix_export:
           history: 7d
           value_type: TEXT
           trends: '0'
-          description: 'Crypto inventory of the host (SSH settings from sshd -T, TLS tested locally with the host openssl on every listening port, certificate files, openssl.cnf), written daily by pw-crypto-scan.service (root), ZABBIX-KEYS (#pw-v1 crypto). Read-only.'
+          description: 'Cryptography inventory of the host (SSH settings from sshd -T, TLS tested locally with the host openssl on every listening port, certificate files, openssl.cnf), written daily by pw-crypto-scan.service (root), ZABBIX-KEYS (#pw-v1 cryptography). Read-only.'
           tags:
             - tag: component
               value: patchsight
@@ -177,6 +294,19 @@ zabbix_export:
           value_type: TEXT
           trends: '0'
           description: 'Firmware inventory of the host (system BIOS/UEFI, BMC, NICs, NVMe and SATA disks, fwupd devices), written daily by pw-firmware-scan.service (root), ZABBIX-KEYS (#pw-v1 firmware). A virtual machine reports only its type. Read-only.'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: 64f513c3ff014fb49b34302e06e061d4
+          name: 'PatchSight: kernel modules and NIC drivers'
+          key: patchsight.kmod
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 6h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Loaded kernel modules (with the owning package where the distribution can tell), DKMS builds and the driver of each network interface, ZABBIX-KEYS (#pw-v1 kmod). Read-only, no root needed. Read by PatchSight only with [kmod] enabled = true.'
           tags:
             - tag: component
               value: patchsight

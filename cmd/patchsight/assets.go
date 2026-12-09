@@ -17,7 +17,9 @@ import (
 // assets and recomputes their findings. KEV comes from the exploit feed
 // (exploit.kev_url). It does nothing without assets.
 func startAssetFeeds(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) error {
-	if len(cfg.Assets) == 0 {
+	// Confirmed unmanaged software is matched by the same loop, so it runs
+	// whenever the NVD feed is on, also without an assets file.
+	if len(cfg.Assets) == 0 && cfg.NVD.URL == "" {
 		return nil
 	}
 	var key secret.Secret

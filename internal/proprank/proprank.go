@@ -21,7 +21,7 @@
 //     first; no data counts as 0)
 //  6. worst severity (CRITICAL > HIGH > MEDIUM > LOW > unknown)
 //  7. fix certainty: every target has one clear fixed version newer than
-//     the installed one (fixplan.ChooseTarget gives no note) before the rest
+//     the installed one (fixplan.ChooseTargetFor gives no note) before the rest
 //  8. disruption cost: no reboot before restart services before reboot
 //     (fixplan.Disruption, which uses the fixplan hint rules)
 //  9. distinct CVE ids (more first)
@@ -228,13 +228,13 @@ func KeysOf(p store.Proposal, sig Signals) Keys {
 		if worstSev == "" || sevRank(t.Severity) > sevRank(worstSev) {
 			worstSev = t.Severity
 		}
-		v, note := fixplan.ChooseTarget(t.Installed, t.FixedVersion)
+		v, note := fixplan.ChooseTargetForTarget(apt, t)
 		if t.FixedVersion == "" || v == "" || note != "" {
 			k.FixClear = false
 		}
 		act := fixplan.ActionUpgrade
 		if v != "" && t.Pkg != "" {
-			as := fixplan.Assess(t.Pkg, t.Installed, v, apt)
+			as := fixplan.AssessFor(t, t.Pkg, t.Installed, v, apt)
 			act = as.Action
 			if !as.Clear {
 				k.FixClear = false

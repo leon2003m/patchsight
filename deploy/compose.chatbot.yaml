@@ -35,12 +35,15 @@ services:
       chatbot-volume-init: {condition: service_completed_successfully}
       patchsight: {condition: service_started}
     networks: [backend]
+    environment:
+      SSL_CERT_DIR: /etc/ssl/certs:/run/ca   # system roots plus the operator CA
     tmpfs:
       - /tmp:size=16m,mode=1777
     volumes:
       - pw-data:/data:ro                  # read-only: the bot cannot write the database
       - chatbot-state:/state              # [chatbot] state_dir = "/state"
       - ${PW_CONFIG_FILE:?set PW_CONFIG_FILE in .env}:/etc/patchsight/config.toml:ro
+      - ${PW_CA_ROOT_FILE:-/dev/null}:/run/ca/root.crt:ro
     secrets:
       - matrix_token
     mem_limit: 512m                     # temp_store=MEMORY: SQLite sorts in RAM

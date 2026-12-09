@@ -73,8 +73,14 @@ type HostStatus struct {
 	VerifiedFixed7d int
 	RolloutFailed   bool
 	RebootRequired  *bool // nil = unknown
+	// AgentOutdated: the host does not run this server's agent bundle (another fingerprint, or none) and it delivers fresh data.
+	AgentOutdated bool
+	// OSPretty is the OS name the host reports. OSUnsupported is true when the host reports an OS
+	// name but PatchSight has no package list or advisory data for it (CoverageState os-unsupported).
+	OSPretty      string
+	OSUnsupported bool
 	// Coverage holds the per-source states and counts. CoverageState is the
-	// summary: ok | unknown | no-distro.
+	// summary: ok | unknown | no-distro | os-unsupported.
 	Coverage
 	CoverageState string
 	// StaleContainers counts the containers from a last known list (the host does not report one now).
@@ -112,11 +118,11 @@ func (s *Store) hostStatus(ctx context.Context, sc Scope, rolls map[string]*host
 	now := s.now()
 
 	rows, err := s.q().QueryContext(ctx, `
-SELECT h.name, h.zabbix_name, h.reboot_required, h.origin_state, h.files_state, h.procs_state, h.docker_state, h.lang_state, h.truncated_items, h.stale_items, h.packages_at, h.updated_at, `+itemClocksSQL+`, `+scanLimitsSQL+`,
+SELECT h.name, h.zabbix_name, h.reboot_required, h.agent_bundle, h.origin_state, h.files_state, h.procs_state, h.docker_state, h.lang_state, h.truncated_items, h.stale_items, h.packages_at, h.updated_at, `+itemClocksSQL+`, `+scanLimitsSQL+`,
   (SELECT COUNT(*) FROM containers c WHERE c.host=h.name AND `+containerNotScanned+`),
-  (SELECT COUNT(*) FROM lang_packages WHERE host=h.name AND `+appRow+`),
+  (SELECT COUNT(*) FROM lang_packages WHERE host=h.name AND `+notCoveredRow+`),
   (SELECT COUNT(*) FROM containers c WHERE c.host=h.name AND c.stale_since<>''),
-  COALESCE(sc.ok, -1), COALESCE(sc.last_ok_at, '')
+  COALESCE(sc.ok, -1), COALESCE(sc.last_ok_at, ''), h.os_id, h.os_pretty
 FROM hosts h LEFT JOIN scan_state sc ON sc.host = h.name WHERE `+sc.cond("h.name", "?1")+` ORDER BY h.name`, sc.with(sc.json())...) // #nosec G202 -- constant fragments, every value is bound
 	if err != nil {
 		return nil, err
@@ -126,10 +132,11 @@ FROM hosts h LEFT JOIN scan_state sc ON sc.host = h.name WHERE `+sc.cond("h.name
 		var h HostStatus
 		var reboot sql.NullBool
 		var ok int
-		var lastOK, trunc, stale, pkgsAt, updAt, clocks, limits string
-		if err := rows.Scan(&h.Name, &h.ZabbixName, &reboot, &h.OriginState, &h.FilesState, &h.ProcsState, &h.DockerState, &h.LangState, &trunc, &stale, &pkgsAt, &updAt, &clocks, &limits, &h.ContainersNotScanned, &h.Apps, &h.StaleContainers, &ok, &lastOK); err != nil {
+		var lastOK, trunc, stale, pkgsAt, updAt, clocks, limits, bundle, osID string
+		if err := rows.Scan(&h.Name, &h.ZabbixName, &reboot, &bundle, &h.OriginState, &h.FilesState, &h.ProcsState, &h.DockerState, &h.LangState, &trunc, &stale, &pkgsAt, &updAt, &clocks, &limits, &h.ContainersNotScanned, &h.Apps, &h.StaleContainers, &ok, &lastOK, &osID, &h.OSPretty); err != nil {
 			return nil, err
 		}
+		h.AgentOutdated = agentOutdated(bundle, pkgsAt, clocks, now)
 		h.TruncatedItems = splitItems(trunc)
 		h.StaleItems = ageStale(splitItems(stale), pkgsAt, updAt, clocks, now)
 		h.ScanLimits = splitItems(limits)
@@ -150,7 +157,10 @@ FROM hosts h LEFT JOIN scan_state sc ON sc.host = h.name WHERE `+sc.cond("h.name
 			h.Findings = &Severities{} // a scan succeeded: zero is a real zero
 			h.Parked = &Severities{}
 		}
+		h.OSUnsupported = osID == "" && h.OSPretty != ""
 		switch {
+		case h.OSUnsupported: // the OS is known and has no package or advisory support: not covered, whatever else is true
+			h.CoverageState = StateOSUnsupported
 		case len(h.TruncatedItems) > 0 || len(h.StaleItems) > 0 || len(h.ScanLimits) > 0 || h.ScanState == ScanFailed: // a cut value hides what is installed, a failed newest scan what is vulnerable: unknown beats no-distro
 			h.CoverageState = StateUnknown
 		case h.OriginState == StateNoDistro:

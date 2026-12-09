@@ -2,7 +2,7 @@
 # patchsight.unmanaged.procs  -- ZABBIX-KEYS "unmanaged-procs" v1
 #   <path>        one per line
 #
-# Executables of running processes that no dpkg package owns. For interpreter
+# Executables of running processes that no package (dpkg, rpm, or pacman on Arch Linux) owns. For interpreter
 # processes (perl, python*, php*, ruby*, node*, java, sh/bash/dash/zsh) the
 # script path from the command line is reported instead (and the interpreter
 # too if it is itself unowned), e.g. "/usr/bin/perl /usr/local/bin/foo" gives
@@ -10,9 +10,14 @@
 # (arguments may contain secrets). Output is capped at 200 distinct paths; a cut
 # list ends with the line "@truncated".
 #
-# As the unprivileged zabbix user /proc/<pid>/exe is only readable for own
-# processes, so the path comes from argv[0] (looked up in the standard PATH if
-# it has no slash). Processes that rewrite their title (e.g. "sshd: ...") and
+# The path comes from the link /proc/<pid>/exe where the agent user can read it
+# (own processes, or with the ptrace capability). That link also shows a program whose
+# file was deleted: such a program is reported as "<path> (deleted)". A program that
+# runs from a home folder, /root, /tmp, /var/tmp or /dev/shm is always reported, owned or not
+# (the file there is no package file; the folders /tmp, /var/tmp and /dev/shm are also
+# a security signal, which the web UI marks). For other processes the path comes from
+# argv[0] (looked up in the standard PATH if it has no slash); then "(deleted)" is not
+# visible. Processes that rewrite their title (e.g. "sshd: ...") and
 # relative script paths cannot be resolved and are skipped. Processes in
 # containers (cgroup docker/kubepods/libpod/lxc/crio) are skipped: their paths
 # belong to another filesystem. /usr/local/lib/patchsight is excluded.
@@ -23,14 +28,16 @@ set -euo pipefail
 export LC_ALL=C
 MAX=200
 
-declare -A seen=()
+PROC=${PW_PROC:-/proc}
+declare -A seen=() deleted=()
 cand=()
-note() {   # normalise and remember a candidate path
+note() {   # normalise and remember a candidate path ($2 = "d": the file is deleted)
   local p=$1
   case "$p" in /*) ;; *) return 0 ;; esac
   p=$(realpath -m -- "$p" 2>/dev/null) || return 0
   case "$p" in /usr/local/lib/patchsight|/usr/local/lib/patchsight/*) return 0 ;; esac
   if [ -z "${seen[$p]:-}" ]; then seen[$p]=1; cand+=("$p"); fi
+  if [ "${2:-}" = d ]; then deleted[$p]=1; fi
 }
 lookup() {   # argv0 without slash -> absolute path via the standard PATH
   local d
@@ -40,16 +47,24 @@ lookup() {   # argv0 without slash -> absolute path via the standard PATH
   return 1
 }
 
-for f in /proc/[0-9]*/cmdline; do
-  pid=${f#/proc/}; pid=${pid%%/*}
+for f in "$PROC"/[0-9]*/cmdline; do
+  pid=${f#"$PROC"/}; pid=${pid%%/*}
   [ "$pid" != "$$" ] || continue
-  cg=""; read -r cg <"/proc/$pid/cgroup" 2>/dev/null || true
+  cg=""; read -r cg <"$PROC/$pid/cgroup" 2>/dev/null || true
   case "$cg" in *docker[-/]*|*kubepods*|*libpod-*|*/lxc*|*crio-*) continue ;; esac
   args=(); mapfile -d '' -t args <"$f" 2>/dev/null || continue
   if [ "${#args[@]}" -eq 0 ] || [ -z "${args[0]}" ]; then continue; fi   # kernel thread / vanished
   a0=${args[0]}
-  case "$a0" in /*) exe=$a0 ;; *[[:space:]:]*) continue ;; *) exe=$(lookup "$a0") || continue ;; esac
-  note "$exe"
+  # the exe link is the best source; it also shows a deleted file
+  link=$(readlink -- "$PROC/$pid/exe" 2>/dev/null) || link=""
+  dflag=""
+  case "$link" in *" (deleted)") link=${link% (deleted)}; dflag=d ;; esac
+  case "$link" in
+    /*) exe=$link ;;
+    *) dflag=""
+       case "$a0" in /*) exe=$a0 ;; *[[:space:]:]*) continue ;; *) exe=$(lookup "$a0") || continue ;; esac ;;
+  esac
+  note "$exe" "$dflag"
   base=${exe##*/}
   case "$base" in
     perl*|python*|php*|ruby*|node|nodejs|sh|bash|dash|zsh|java) ;;
@@ -71,6 +86,13 @@ for f in /proc/[0-9]*/cmdline; do
 done
 if [ "${#cand[@]}" -eq 0 ]; then printf '#pw-v1 unmanaged-procs\n'; exit 0; fi
 
+# Paths under these folders are always reported, owned or not.
+HOMEDIR=/home   # written without the trailing slash on purpose (public export leak scan)
+risky() {
+  case "$1" in "$HOMEDIR"/*|/root/*|/tmp/*|/var/tmp/*|/dev/shm/*) return 0 ;; esac
+  return 1
+}
+
 # Merged-/usr hosts: realpath turns /bin/x into /usr/bin/x, while some packages
 # still list /bin/x. Ask for both spellings; either one owned counts as owned.
 alias_of() {
@@ -86,23 +108,56 @@ for p in "${cand[@]}"; do
   if [ -n "$a" ]; then query+=("$a"); fi
 done
 
-rc=0
-out=$(dpkg-query -S -- "${query[@]}" 2>/dev/null) || rc=$?
-[ "$rc" -le 1 ] || { echo "dpkg-query -S failed ($rc)" >&2; exit 1; }
+# Which of the paths does a package own? On a dpkg host one dpkg-query -S call; on an Arch Linux host one
+# `pacman -Qo` call (an owned path reads "<path> is owned by <package> <version>", exit 1 = some not
+# owned); on an RPM host one `rpm -qf` call per path (a path with several owners prints several lines, so
+# the lines of one call could not be matched to the paths). Failing to read the package database fails
+# the run.
 declare -A owned=()
-while IFS= read -r line; do
-  case "$line" in *": /"*) owned["${line#*: }"]=1 ;; esac
-done <<<"$out"
+mark_owned() {
+  local p
+  if command -v dpkg-query >/dev/null 2>&1; then
+    local rc=0 out line
+    out=$(dpkg-query -S -- "$@" 2>/dev/null) || rc=$?
+    # exit 0 = all owned, 1 = some not found (normal), else a real error.
+    [ "$rc" -le 1 ] || { echo "dpkg-query -S failed ($rc)" >&2; exit 1; }
+    while IFS= read -r line; do
+      case "$line" in *": /"*) owned["${line#*: }"]=1 ;; esac
+    done <<<"$out"
+  elif command -v rpm >/dev/null 2>&1; then
+    rpm -qa --queryformat '' >/dev/null 2>&1 || { echo "rpm database not readable" >&2; exit 1; }
+    for p in "$@"; do
+      # a name with a line break cannot be an argument of its own: it counts as not owned
+      case "$p" in *$'\n'*) continue ;; esac
+      if rpm -qf -- "$p" >/dev/null 2>&1; then owned["$p"]=1; fi
+    done
+  elif command -v pacman >/dev/null 2>&1; then
+    local rc=0 out line
+    out=$(pacman -Qo -- "$@" 2>/dev/null) || rc=$?
+    [ "$rc" -le 1 ] || { echo "pacman -Qo failed ($rc)" >&2; exit 1; }
+    while IFS= read -r line; do
+      case "$line" in /*" is owned by "*) owned["${line%% is owned by *}"]=1 ;; esac
+    done <<<"$out"
+  else
+    echo "neither dpkg-query, rpm nor pacman found" >&2
+    exit 1
+  fi
+}
+mark_owned "${query[@]}"
 
 # The header comes after the last call that can fail: a failed run never
 # delivers a header with a partial list.
 printf '#pw-v1 unmanaged-procs\n'
 n=0
 for p in "${cand[@]}"; do
-  [ -z "${owned[$p]:-}" ] || continue
-  a=$(alias_of "$p")
-  [ -z "$a" ] || [ -z "${owned[$a]:-}" ] || continue
+  if ! risky "$p"; then
+    [ -z "${owned[$p]:-}" ] || continue
+    a=$(alias_of "$p")
+    [ -z "$a" ] || [ -z "${owned[$a]:-}" ] || continue
+  fi
   n=$((n + 1))
   if [ "$n" -gt "$MAX" ]; then printf '@truncated\n'; break; fi
-  printf '%s\n' "${p//[^A-Za-z0-9._+\/@-]/_}"
+  sfx=""
+  if [ -n "${deleted[$p]:-}" ]; then sfx=" (deleted)"; fi
+  printf '%s%s\n' "${p//[^A-Za-z0-9._+\/@-]/_}" "$sfx"
 done

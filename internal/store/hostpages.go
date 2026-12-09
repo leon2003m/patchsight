@@ -477,12 +477,15 @@ type HostSoftwareFilter struct {
 
 // SoftwareRow is one item of the inventory of a host.
 type SoftwareRow struct {
-	Kind    string // dist | outside | file | proc | pypi | npm | composer | php
+	Kind    string // dist | outside | file | proc | pypi | npm | composer | php | plugin
 	Name    string
 	Version string
-	Origin  string // label: Distribution, Other repository x, File outside dpkg, ...
-	Update  string // candidate version, or the fix of a language package ("" = none known)
-	Path    string
+	Origin  string // label: Distribution, Other repository x, File outside the package manager, ...
+	// Known is "known source: <name>, tracked" when the repository of an outside package is in the
+	// known-repository list. A label only: Scanned is not changed by it.
+	Known  string
+	Update string // candidate version, or the fix of a language package ("" = none known)
+	Path   string
 	// Scanned: the CVE scan covers the item. When false, Open is meaningless
 	// ("not scanned", never 0).
 	Scanned bool
@@ -500,6 +503,25 @@ type SoftwareRow struct {
 	// ChangedAt is the Unix time of the last install or version change of the package on this
 	// host in the package change log (0 = none observed: unknown, not "never updated").
 	ChangedAt int64
+}
+
+// Coverage states of a software item. "not scanned" is never "clean".
+const (
+	CoverNotScanned = "not scanned"
+	CoverClean      = "covered, no findings"
+	CoverFindings   = "findings"
+)
+
+// Coverage returns the coverage state of the item: not scanned (no data
+// source could check it), covered with no findings, or findings present.
+func (r SoftwareRow) Coverage() string {
+	switch {
+	case !r.Scanned:
+		return CoverNotScanned
+	case r.Open > 0:
+		return CoverFindings
+	}
+	return CoverClean
 }
 
 // BuildLabel is the kernel build of the row as "linux 6.8.0-87.88" ("" for another item).
@@ -538,6 +560,9 @@ type HostSoftwarePage struct {
 
 // hostSoftCTE is the union of the inventory of one host. ?1 host, ?2 now,
 // ?3 JSON array of the covered application names, ?4 github-repo ecosystem.
+// homeDir is the parent of the user home folders (no trailing slash: the public export leak scan).
+const homeDir = "/home"
+
 const hostSoftCTE = `WITH cur AS MATERIALIZED (
  SELECT a.vuln_id AS v FROM assessments a WHERE a.host=?1 AND a.image='' AND a.state='not_affected' AND a.expires_at>?2
   AND a.id=(SELECT MAX(x.id) FROM assessments x WHERE x.host=a.host AND x.image=a.image AND x.vuln_id=a.vuln_id)
@@ -578,8 +603,28 @@ const hostSoftCTE = `WITH cur AS MATERIALIZED (
  SELECT 'outside', o.name, o.version, 'Other repository ' || o.origin, '', '', '', 0, 0, 5, '', '', '', 0
  FROM out_of_distro o WHERE o.host=?1 AND (SELECT origin_state FROM hh)='ok' AND NOT EXISTS (SELECT 1 FROM packages p WHERE p.host=?1 AND p.name=o.name)
  UNION ALL
- SELECT CASE u.kind WHEN 'file' THEN 'file' ELSE 'proc' END, u.path, '', CASE u.kind WHEN 'file' THEN 'File outside dpkg' ELSE 'Program outside dpkg' END, '', u.path, '', 0, 0, 5, '', '', '', 0
- FROM unmanaged u WHERE u.host=?1 AND ((u.kind='file' AND (SELECT files_state FROM hh)='ok') OR (u.kind='process' AND (SELECT procs_state FROM hh)='ok'))
+ SELECT CASE u.kind WHEN 'file' THEN 'file' ELSE 'proc' END, u.path, COALESCE(uc.version,''), CASE
+   WHEN u.path GLOB '/tmp/*' OR u.path GLOB '/var/tmp/*' OR u.path GLOB '/dev/shm/*' THEN CASE u.kind WHEN 'file' THEN 'File in a temporary folder - check it' ELSE 'Program from a temporary folder - security signal' END
+   WHEN u.path LIKE '% (deleted)' THEN 'Deleted program that still runs - security signal'
+   WHEN u.path GLOB '` + homeDir + `/*' OR u.path GLOB '/root/*' THEN CASE u.kind WHEN 'file' THEN 'File in a user folder, outside the package manager' ELSE 'Program from a user folder, outside the package manager' END
+   ELSE CASE u.kind WHEN 'file' THEN 'File outside the package manager' ELSE 'Program outside the package manager' END END, '', u.path, '',
+  -- an admin confirmed the product: the NVD data of its CPE was fetched at least once, so the scan covers it (findings come from the asset match)
+  uc.id IS NOT NULL AND EXISTS (SELECT 1 FROM feed_state fs WHERE fs.name='nvd:'||uc.cpe_part||':'||uc.cpe_vendor||':'||uc.cpe_product AND fs.last_ok<>''),
+  CASE WHEN uc.id IS NULL THEN 0 ELSE (SELECT COUNT(*) FROM asset_findings f WHERE f.asset_id='unmanaged:'||uc.id AND f.state IN ('affected','assess')) END,
+  CASE WHEN uc.id IS NULL THEN 5 ELSE (SELECT COALESCE(MIN(CASE f.severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END),5) FROM asset_findings f WHERE f.asset_id='unmanaged:'||uc.id AND f.state IN ('affected','assess')) END,
+  'conf', '', '', 0
+ FROM unmanaged u
+ LEFT JOIN unmanaged_confirmations uc ON uc.id=(` + confPickSQL + `)
+ WHERE u.host=?1 AND ((u.kind='file' AND (SELECT files_state FROM hh)='ok') OR (u.kind='process' AND (SELECT procs_state FROM hh)='ok'))
+ UNION ALL
+ SELECT 'kmod', u.path, COALESCE(uc.version, u.version), 'Kernel module outside the package manager', '', u.file, '',
+  uc.id IS NOT NULL AND EXISTS (SELECT 1 FROM feed_state fs WHERE fs.name='nvd:'||uc.cpe_part||':'||uc.cpe_vendor||':'||uc.cpe_product AND fs.last_ok<>''),
+  CASE WHEN uc.id IS NULL THEN 0 ELSE (SELECT COUNT(*) FROM asset_findings f WHERE f.asset_id='unmanaged:'||uc.id AND f.state IN ('affected','assess')) END,
+  CASE WHEN uc.id IS NULL THEN 5 ELSE (SELECT COALESCE(MIN(CASE f.severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END),5) FROM asset_findings f WHERE f.asset_id='unmanaged:'||uc.id AND f.state IN ('affected','assess')) END,
+  'conf', '', '', 0
+ FROM (SELECT m.host AS host, 'kmod' AS kind, m.name AS path, m.version AS version, m.path AS file FROM kmod_modules m JOIN kmod_hosts kh ON kh.host=m.host AND kh.reason='' WHERE m.out_of_tree=1) u
+ LEFT JOIN unmanaged_confirmations uc ON uc.id=(` + confPickSQL + `)
+ WHERE u.host=?1
  UNION ALL
  SELECT CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN 'php' ELSE l.ecosystem END, l.name, l.version,
   CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN 'PHP application'
@@ -591,6 +636,10 @@ const hostSoftCTE = `WITH cur AS MATERIALIZED (
   CASE WHEN l.ecosystem='composer' AND l.path LIKE '%/vendor/composer/installed.php' THEN 'php' ELSE 'lang' END, '', '', COALESCE(lc.t,0)
  FROM lang_packages l LEFT JOIN pc lc ON lc.kind=l.ecosystem AND lc.name=l.name LEFT JOIN fc lf ON lf.eco=l.ecosystem AND lf.pkg=l.name LEFT JOIN fc ga ON ga.eco=?4 AND ga.pkg=l.name
  WHERE l.host=?1 AND (SELECT lang_state FROM hh)='ok'
+ UNION ALL
+ -- plugins, themes and modules of web applications: no advisory source exists, so never scanned
+ SELECT 'plugin', p.slug, p.version, 'Plugin of ' || p.app, '', p.path, '', 0, 0, 5, 'php', '', '', 0
+ FROM app_plugins p WHERE p.host=?1 AND (SELECT lang_state FROM hh)='ok'
 ), s1 AS (
  SELECT s0.*, CASE WHEN kg<>'' THEN ROW_NUMBER() OVER (PARTITION BY kg ORDER BY (name GLOB 'linux-image-[0-9]*' OR name GLOB 'linux-image-unsigned-[0-9]*' OR name GLOB 'proxmox-kernel-[0-9]*' OR name GLOB 'pve-kernel-[0-9]*') DESC, name) ELSE 1 END AS rn,
   CASE WHEN kg<>'' THEN COUNT(*) OVER (PARTITION BY kg) ELSE 1 END AS nb,
@@ -611,11 +660,11 @@ func (f HostSoftwareFilter) where(args []any) (string, []any) {
 	case OriginOutside:
 		c = append(c, `kind='outside'`)
 	case OriginUnmanaged:
-		c = append(c, `kind IN ('file','proc')`)
+		c = append(c, `kind IN ('file','proc','kmod')`)
 	case OriginLanguage:
 		c = append(c, `kind IN ('pypi','npm','composer')`)
 	case OriginPHP:
-		c = append(c, `kind='php'`)
+		c = append(c, `kind IN ('php','plugin')`)
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		if r := []rune(q); len(r) > maxQueryRunes {
@@ -685,8 +734,8 @@ func (s *Store) HostSoftwareCountsScoped(ctx context.Context, sc Scope, host str
 		return nil, err
 	}
 	var all, upg, out, unm, lang, php sql.NullInt64
-	err := s.q().QueryRowContext(ctx, hostSoftCTE+` SELECT COUNT(*), SUM(kind IN ('dist','outside') AND upd<>''), SUM(kind='outside'), SUM(kind IN ('file','proc')),
- SUM(kind IN ('pypi','npm','composer')), SUM(kind='php') FROM s`, s.hostSoftArgs(host, covered)...).Scan(&all, &upg, &out, &unm, &lang, &php) // #nosec G202 -- constant fragments
+	err := s.q().QueryRowContext(ctx, hostSoftCTE+` SELECT COUNT(*), SUM(kind IN ('dist','outside') AND upd<>''), SUM(kind='outside'), SUM(kind IN ('file','proc','kmod')),
+ SUM(kind IN ('pypi','npm','composer')), SUM(kind IN ('php','plugin')) FROM s`, s.hostSoftArgs(host, covered)...).Scan(&all, &upg, &out, &unm, &lang, &php) // #nosec G202 -- constant fragments
 	if err != nil {
 		return nil, err
 	}
