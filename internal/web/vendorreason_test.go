@@ -62,6 +62,7 @@ func rowOf(t *testing.T, body, id string) string {
 }
 
 func TestVendorReasonCVEViewSingle(t *testing.T) {
+	t.Parallel()
 	e := vendorReasonEnv(t)
 	body := do(e, "GET", "/vulns?fix=none", hdr("a@x", "pw-a-viewer"), nil).Body.String()
 	if !strings.Contains(plainHeads(body), "<th>Vendor says</th>") {
@@ -83,6 +84,7 @@ func TestVendorReasonCVEViewSingle(t *testing.T) {
 }
 
 func TestVendorReasonCVEViewMixed(t *testing.T) {
+	t.Parallel()
 	e := vendorReasonEnv(t)
 	gl, err := e.st.ListCVEGroupsScoped(context.Background(), store.Scope{Tenants: []string{"a"}}, store.CombinedFilter{Park: true}, 50)
 	if err != nil {
@@ -110,6 +112,7 @@ func TestVendorReasonCVEViewMixed(t *testing.T) {
 }
 
 func TestVendorReasonFindingNoFixCell(t *testing.T) {
+	t.Parallel()
 	e := vendorReasonEnv(t)
 	body := plainHeads(do(e, "GET", "/vulns?view=findings&cve=CVE-2026-1000", hdr("a@x", "pw-a-viewer"), nil).Body.String())
 	for _, want := range []string{`class="nofix">NO FIX</span><small class="why">`, "Debian: will not fix", "(open, ignored)", "<th>Fixed in</th>"} {
@@ -120,6 +123,7 @@ func TestVendorReasonFindingNoFixCell(t *testing.T) {
 }
 
 func TestVendorReasonHostPage(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	var pkgs []inventory.Package
@@ -153,6 +157,7 @@ func TestVendorReasonHostPage(t *testing.T) {
 }
 
 func TestVendorReasonTenantScope(t *testing.T) {
+	t.Parallel()
 	e := vendorReasonEnv(t)
 	for _, path := range []string{"/vulns", "/vulns?view=findings", "/vulns?fix=none", "/hosts/alpha-web"} {
 		a := do(e, "GET", path, hdr("a@x", "pw-a-viewer"), nil).Body.String()

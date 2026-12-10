@@ -322,6 +322,19 @@ func identifiers(name string, ips []string) []string {
 	return out
 }
 
+// domainOf is the lower case domain of an FQDN host name ("" for a short name
+// or an IP address).
+func domainOf(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if _, err := netip.ParseAddr(name); err == nil {
+		return ""
+	}
+	if i := strings.Index(name, "."); i > 0 && i < len(name)-1 {
+		return name[i+1:]
+	}
+	return ""
+}
+
 // Verdict answers for one host from the last refresh. It never does I/O.
 func (c *Checker) Verdict(h HostID) Verdict {
 	c.mu.RLock()
@@ -338,6 +351,12 @@ func (c *Checker) Verdict(h HostID) Verdict {
 	}
 	matched := map[string]bool{}
 	ids := identifiers(h.Name, h.IPs)
+	domains := map[string]bool{} // the domains of our FQDN names
+	for _, n := range []string{h.Name, h.ZabbixName} {
+		if d := domainOf(n); d != "" {
+			domains[d] = true
+		}
+	}
 	if h.ZabbixName != "" {
 		ids = append(ids, identifiers(h.ZabbixName, nil)...)
 	}
@@ -354,9 +373,13 @@ func (c *Checker) Verdict(h HostID) Verdict {
 				matched[inv] = true
 			}
 		case strings.HasPrefix(id, "n:") && !strings.Contains(id, "."):
-			// short name of ours vs. an FQDN in the inventory
+			// short name of ours vs. an FQDN in the inventory. When our other name
+			// (Name or ZabbixName) has a domain, the domain must be the same:
+			// "db" known in Zabbix as "db.other.example" is not "db.example".
 			for _, inv := range s.idx["s:"+id[2:]] {
-				matched[inv] = true
+				if len(domains) == 0 || domains[domainOf(inv)] {
+					matched[inv] = true
+				}
 			}
 		}
 	}

@@ -54,6 +54,7 @@ func mustSnap(t *testing.T, s *Store, hosts ...HostSnapshot) {
 }
 
 func TestHistoryPkgDisabledWritesNothing(t *testing.T) {
+	t.Parallel()
 	s, clock := histPkgStore(t, false)
 	h := HostSnapshot{Name: "a", ZabbixID: "1", Packages: debs("x", "1", "y", "1")}
 	mustSnap(t, s, h)
@@ -70,6 +71,7 @@ func TestHistoryPkgDisabledWritesNothing(t *testing.T) {
 }
 
 func TestHistoryPkgBaselineUnchangedAndChange(t *testing.T) {
+	t.Parallel()
 	s, clock := histPkgStore(t, true)
 	h := HostSnapshot{Name: "a", ZabbixID: "1", PackagesAt: clock.Add(-time.Minute), Packages: debs("x", "1", "y", "1")}
 	mustSnap(t, s, h)
@@ -121,6 +123,7 @@ func TestHistoryPkgBaselineUnchangedAndChange(t *testing.T) {
 }
 
 func TestHistoryPkgGapAndRecovery(t *testing.T) {
+	t.Parallel()
 	s, clock := histPkgStore(t, true)
 	base := debs("a", "1", "b", "1", "c", "1")
 	mustSnap(t, s, HostSnapshot{Name: "h", ZabbixID: "1", Packages: base})
@@ -178,6 +181,7 @@ func TestHistoryPkgGapAndRecovery(t *testing.T) {
 }
 
 func TestHistoryPkgHostEvents(t *testing.T) {
+	t.Parallel()
 	s, clock := histPkgStore(t, true)
 	yes, no := true, false
 	mk := func(name, tenant string, reboot *bool, os string, pk ...string) HostSnapshot {
@@ -220,6 +224,7 @@ func TestHistoryPkgHostEvents(t *testing.T) {
 }
 
 func TestHistoryPkgRunLink(t *testing.T) {
+	t.Parallel()
 	s, clock := histPkgStore(t, true)
 	ctx := context.Background()
 	mk := func(v string) HostSnapshot {
@@ -363,6 +368,7 @@ func histDBSet(t *testing.T, s *Store, host, stream string) map[histPkgKey]strin
 }
 
 func TestHistoryPkgReplayOracle(t *testing.T) {
+	t.Parallel()
 	s, clock := histPkgStore(t, true)
 	rng := rand.New(rand.NewSource(7))
 	type hostModel struct {

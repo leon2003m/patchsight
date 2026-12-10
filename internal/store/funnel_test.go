@@ -33,6 +33,7 @@ func funnelOf(t *testing.T, s *Store, f CombinedFilter) Funnel {
 }
 
 func TestFunnelCountsUpdatesNotFindings(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	var a, b []Finding
@@ -101,6 +102,7 @@ func TestFunnelCountsUpdatesNotFindings(t *testing.T) {
 }
 
 func TestFunnelAssessedGroupIsOut(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	e.scan(t, "a",
@@ -121,6 +123,7 @@ func TestFunnelAssessedGroupIsOut(t *testing.T) {
 }
 
 func TestFunnelContainerFindings(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	c1, c2 := ctr("web", digA, "r/web", ""), ctr("web2", digA, "r/web", "")
@@ -147,6 +150,7 @@ func TestFunnelContainerFindings(t *testing.T) {
 }
 
 func TestKernelFamilySQLMatchesGo(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	for _, n := range []string{"linux-image-6.1.0-18-amd64", "linux-image-unsigned-6.8.0-1-generic", "linux-headers-6.1.0-18-amd64", "linux-modules-extra-6.8.0-87-generic",
 		"linux-tools-6.8.0-87", "linux-image-amd64", "linux-libc-dev", "linux-base", "proxmox-kernel-6.8.12-4-pve-signed", "proxmox-kernel-6.8", "pve-headers-6.2.16-3-pve",
@@ -165,6 +169,7 @@ func TestKernelFamilySQLMatchesGo(t *testing.T) {
 // one): for every location its levels 2 and 3 hold exactly the findings of the
 // list with the same filter, and container findings give no package update.
 func TestFunnelFollowsLocation(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	for _, sc := range []Scope{AllScope, TenantScope("a")} {
@@ -211,6 +216,7 @@ func TestFunnelFollowsLocation(t *testing.T) {
 // The "show" link of a kernel update searches for a text that its findings
 // hold: "linux" finds no Proxmox kernel package.
 func TestFunnelKernelSearchFindsItsFindings(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	e.scan(t, "deb", df("CVE-1", "linux-image-6.1.0-18-amd64", "linux", "6.1.76", "6.1.90"))
@@ -239,6 +245,7 @@ func TestFunnelKernelSearchFindsItsFindings(t *testing.T) {
 // The priority, fix and sort of the page do not change the funnel: the exception
 // rows of the page are reused for it, and they must not depend on these filters.
 func TestFunnelIgnoresPriorityAndFix(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	for _, loc := range []string{"", LocHost, LocContainer} {

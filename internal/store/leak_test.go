@@ -40,6 +40,7 @@ func histHostRow(t *testing.T, s *Store, name string) (id int64, tenant string, 
 }
 
 func TestHistoryDimensions(t *testing.T) {
+	t.Parallel()
 	for _, on := range []bool{false, true} {
 		s := open(t)
 		s.SetHistory(HistoryOptions{Enabled: on})
@@ -131,6 +132,7 @@ func TestHistoryDimensions(t *testing.T) {
 }
 
 func TestHistoryRepo(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"reg.example:5000/app:1.2":    "reg.example:5000/app",
 		"reg.example/app@sha256:aa":   "reg.example/app",
@@ -146,6 +148,7 @@ func TestHistoryRepo(t *testing.T) {
 }
 
 func TestBumpActivity(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	tx, err := s.db.BeginTx(ctx, nil)

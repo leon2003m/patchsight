@@ -49,7 +49,12 @@ func TestListProposalsAllWithManyClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// some hosts leave the inventory: their proposals are dismissed
+	// some hosts leave the inventory: their proposals are dismissed. The kept
+	// hosts keep their Zabbix ids (newFixtureWith): a new id is a new host.
+	zid := map[string]string{"alpha-web": "1", "alpha-db": "2", "bravo-web": "3", "orphan-x": "4"}
+	for i, x := range extra {
+		zid[x.snap.Name] = fmt.Sprint(100 + i)
+	}
 	var keep []store.HostSnapshot
 	hs, err := f.st.ListHosts(ctx)
 	if err != nil {
@@ -59,7 +64,7 @@ func TestListProposalsAllWithManyClosed(t *testing.T) {
 		if len(h.Name) > 5 && h.Name[:5] == "mass-" && (h.Name[len(h.Name)-1]-'0')%2 == 1 {
 			continue // gone
 		}
-		keep = append(keep, store.HostSnapshot{Name: h.Name, ZabbixID: "z" + h.Name, TenantID: "a", IPs: []string{"10.1.1.1"},
+		keep = append(keep, store.HostSnapshot{Name: h.Name, ZabbixID: zid[h.Name], TenantID: "a", IPs: []string{"10.1.1.1"},
 			Packages: []inventory.Package{{Name: "x", Version: "1", Arch: "amd64"}}})
 	}
 	if err := f.st.ReplaceSnapshot(ctx, keep); err != nil {

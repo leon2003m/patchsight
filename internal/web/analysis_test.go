@@ -15,6 +15,7 @@ var assessForm = regexp.MustCompile(`(?s)<form[^>]*action="[^"]*/(facts|assess)"
 
 // V1 default (semaphore.enabled = false): no approve or start path exists.
 func TestAnalysisOnlyHasNoApproveRoutes(t *testing.T) {
+	t.Parallel()
 	e := setupAnalysis(t, "")
 	p := withProposal(t, e)
 	c, csrf := login(t, e)
@@ -46,6 +47,7 @@ func TestAnalysisOnlyHasNoApproveRoutes(t *testing.T) {
 }
 
 func TestAnalysisOnlyRendersNoApproveUI(t *testing.T) {
+	t.Parallel()
 	e := setupAnalysis(t, "https://sem.example/project/1")
 	p := withProposal(t, e)
 	for _, path := range []string{"/hosts", "/hosts/web1", "/vulns", "/proposals", store.ProposalPath(p.ID)} {
@@ -78,6 +80,7 @@ func TestAnalysisOnlyRendersNoApproveUI(t *testing.T) {
 
 // With enabled approvals the UI is unchanged.
 func TestApprovalsEnabledStillApproves(t *testing.T) {
+	t.Parallel()
 	e := setup(t, true)
 	p := withProposal(t, e)
 	c, csrf := login(t, e)

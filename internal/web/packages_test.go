@@ -16,6 +16,7 @@ func pk(name, ver, src string) inventory.Package {
 }
 
 func TestPackagesPageSearchKindAndCoverage(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	gen := time.Now().UTC()
 	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{
@@ -71,6 +72,7 @@ func TestPackagesPageSearchKindAndCoverage(t *testing.T) {
 }
 
 func TestPackagesPageEscapesHostileNames(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	evil := `<img src=x onerror=alert(1)>"'&`
 	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{
@@ -94,6 +96,7 @@ func TestPackagesPageEscapesHostileNames(t *testing.T) {
 }
 
 func TestPackagesPagePagingAndBounds(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	var ps []inventory.Package
 	for i := 0; i < 250; i++ {

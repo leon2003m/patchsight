@@ -103,12 +103,23 @@ func TestExampleConfigChatbotDefaults(t *testing.T) {
 }
 
 func TestChatRoomsAmbiguousIsSilent(t *testing.T) {
-	// a tenant target in the global room, and a tenant target on another token
-	c, err := Load(write(t, strings.Replace(chatBase, `room_id = "!acme:m.example"`, `room_id = "!g:m.example"`, 1)+
-		"[chatbot]\nenabled = true\nallowed_senders = [\"@owner:m.example\"]\nstate_dir = \"/s\"\n"))
+	// a tenant target in the global room is a config error now; ChatRooms still
+	// keeps such a room silent (defence in depth for a Config built in code)
+	if _, err := Load(write(t, strings.Replace(chatBase, `room_id = "!acme:m.example"`, `room_id = "!g:m.example"`, 1)+
+		"[chatbot]\nenabled = true\nallowed_senders = [\"@owner:m.example\"]\nstate_dir = \"/s\"\n")); err == nil ||
+		!strings.Contains(err.Error(), "global [notify.matrix]") {
+		t.Fatalf("tenant target in the global room: err = %v", err)
+	}
+	c, err := Load(write(t, chatBase+"[chatbot]\nenabled = true\nallowed_senders = [\"@owner:m.example\"]\nstate_dir = \"/s\"\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	for i := range c.Notify.Targets {
+		if c.Notify.Targets[i].RoomID == "!acme:m.example" {
+			c.Notify.Targets[i].RoomID = "!g:m.example"
+		}
+	}
+	// the global room is also a tenant room: ambiguous
 	rooms, amb, _ := c.ChatRooms()
 	if len(rooms) != 0 || len(amb) != 1 || amb[0] != "!g:m.example" {
 		t.Fatalf("rooms %+v ambiguous %v", rooms, amb)

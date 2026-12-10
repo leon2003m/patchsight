@@ -8,6 +8,7 @@ import (
 // TestHistoryMigrationUpgrade: a database at 0047 with hosts, containers and
 // image scans gets 0048, and the dimension tables start equal to them.
 func TestHistoryMigrationUpgrade(t *testing.T) {
+	t.Parallel()
 	path := oldSchema(t, "0047_proposal_rank.sql")
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
@@ -49,6 +50,7 @@ func TestHistoryMigrationUpgrade(t *testing.T) {
 // TestHistoryDisabledHooksWriteNothing: with history off the hooks leave every
 // capture table empty after the write paths.
 func TestHistoryDisabledHooksWriteNothing(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	if s.HistoryEnabled() {
 		t.Fatal("history must be off by default")

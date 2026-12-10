@@ -57,6 +57,7 @@ func cryptoKey(p CryptoLibPage) map[string]CryptoLibRow {
 }
 
 func TestCryptoLibrariesMatchingAndCounts(t *testing.T) {
+	t.Parallel()
 	s := cryptoFixture(t)
 	set := cryptolibs.Default()
 	pg, err := s.CryptoLibrariesScoped(context.Background(), AllScope, set, CryptoLibFilter{Limit: 500})
@@ -110,6 +111,7 @@ func TestCryptoLibrariesMatchingAndCounts(t *testing.T) {
 }
 
 func TestCryptoLibrariesVersionFilterSortPaging(t *testing.T) {
+	t.Parallel()
 	s := cryptoFixture(t)
 	set := cryptolibs.Default()
 	ctx := context.Background()
@@ -176,6 +178,7 @@ func TestCryptoLibrariesVersionFilterSortPaging(t *testing.T) {
 }
 
 func TestCryptoLibraryUsers(t *testing.T) {
+	t.Parallel()
 	s := cryptoFixture(t)
 	set := cryptolibs.Default()
 	ctx := context.Background()
@@ -206,6 +209,7 @@ func TestCryptoLibraryUsers(t *testing.T) {
 }
 
 func TestCryptoVersionMatches(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		kind, have, op, want string
 		ok                   bool
@@ -229,6 +233,7 @@ func TestCryptoVersionMatches(t *testing.T) {
 
 // Crypto libraries of the lockfile ecosystems come from the host lists; the marker row never matches.
 func TestCryptoLibrariesLockfileEcosystems(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	lp := func(eco, name, ver string) inventory.LangPackage {

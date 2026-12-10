@@ -28,6 +28,7 @@ func knownFixture(t *testing.T) *env {
 }
 
 func TestKnownSourceLabelOnly(t *testing.T) {
+	t.Parallel()
 	e := knownFixture(t)
 	const label = "known source: Docker, tracked"
 
@@ -67,6 +68,7 @@ func TestKnownSourceLabelOnly(t *testing.T) {
 }
 
 func TestKnownSourceLocalList(t *testing.T) {
+	t.Parallel()
 	e := knownFixture(t)
 	set, err := knownrepo.Build([]knownrepo.Source{{ID: "acme", Name: "Acme Corp", RepoHosts: []string{"apt.acme.example/deb"}}})
 	if err != nil {

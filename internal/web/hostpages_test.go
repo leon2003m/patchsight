@@ -86,6 +86,7 @@ func getBody(t *testing.T, e *env, h http.Header, path string) string {
 // Every sub-page uses the guard of the old host page: a tenant viewer gets 404 for a host of
 // another tenant (and of no tenant), a global viewer sees all, nobody sees an unknown host.
 func TestHostSubPagesTenantScope(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	for _, sub := range hostSubPages {
 		for _, c := range []struct {
@@ -131,6 +132,7 @@ func TestHostSubPagesTenantScope(t *testing.T) {
 
 // The header is the same on every sub-page and the active tab is announced.
 func TestHostSubNavigation(t *testing.T) {
+	t.Parallel()
 	e := bigHostEnv(t)
 	names := map[string]string{"": "Overview", "/vulns": "Vulnerabilities", "/software": "Software", "/containers": "Containers", "/facts": "Facts &amp; assessments", "/history": "History"}
 	for _, sub := range hostSubPages {
@@ -168,6 +170,7 @@ func TestHostSubNavigation(t *testing.T) {
 }
 
 func TestHostOverview(t *testing.T) {
+	t.Parallel()
 	e := bigHostEnv(t)
 	b := getBody(t, e, viewer, "/hosts/big")
 	for _, want := range []string{"Open CVEs", `<a href="/hosts/big/vulns">53</a>`, "Not scanned by the CVE scan", `href="/hosts/big/software#not-covered"`,
@@ -201,6 +204,7 @@ func TestHostOverview(t *testing.T) {
 
 // pkg00 has no scanner fix but an apt candidate (an inferred fix): it counts as fixable.
 func TestHostVulnsTable(t *testing.T) {
+	t.Parallel()
 	e := bigHostEnv(t)
 	b := getBody(t, e, viewer, "/hosts/big/vulns")
 	if n := len(cveRows(b)); n != 25 {
@@ -275,6 +279,7 @@ func TestHostVulnsTable(t *testing.T) {
 }
 
 func TestHostSoftwareTable(t *testing.T) {
+	t.Parallel()
 	e := bigHostEnv(t)
 	rowRE := regexp.MustCompile(`<td class="lead full wr mono" data-label="Name"><strong>([^<]+)</strong>`)
 	names := func(path string) []string {
@@ -334,6 +339,7 @@ func TestHostSoftwareTable(t *testing.T) {
 }
 
 func TestHostContainersTable(t *testing.T) {
+	t.Parallel()
 	e := bigHostEnv(t)
 	b := getBody(t, e, viewer, "/hosts/big/containers")
 	for _, want := range []string{`href="/hosts/big/vulns?source=container:app"`, `<b>1</b> critical`, `<b>1</b> low`, "not scanned", "no registry digest", `data-serversort`} {
@@ -352,6 +358,7 @@ func TestHostContainersTable(t *testing.T) {
 }
 
 func TestHostFactsPage(t *testing.T) {
+	t.Parallel()
 	e := bigHostEnv(t)
 	ctx := context.Background()
 	if _, err := e.st.SetFactScoped(ctx, store.AllScope, "admin@x", "big", "a.first", "x", 0); err != nil {
@@ -382,6 +389,7 @@ func TestHostFactsPage(t *testing.T) {
 
 // Old links into the host page land on the right sub-page.
 func TestHostOldLinksLandOnSubPages(t *testing.T) {
+	t.Parallel()
 	e := bigHostEnv(t)
 	hosts := getBody(t, e, viewer, "/hosts")
 	if strings.Contains(hosts, `/hosts/big#`) || !strings.Contains(hosts, `/hosts/big/software#not-covered`) {
@@ -394,6 +402,7 @@ func TestHostOldLinksLandOnSubPages(t *testing.T) {
 
 // The pager says which rows the page shows.
 func TestHostPagerShowsRange(t *testing.T) {
+	t.Parallel()
 	e := bigHostEnv(t)
 	if b := getBody(t, e, viewer, "/hosts/big/vulns"); !strings.Contains(b, "1&ndash;25 of 53 &middot; Page 1 of 3") {
 		t.Error("pager lacks the row range on page 1")
@@ -406,6 +415,7 @@ func TestHostPagerShowsRange(t *testing.T) {
 // A host with a pending reboot and a kernel fix that is installed: the finding has its
 // own status, and the overview card links to it. Without reboot information the card says so.
 func TestHostRebootPending(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	build := func(reboot *bool) *env {
 		e := setup(t, false)

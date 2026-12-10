@@ -7,6 +7,7 @@ import (
 )
 
 func TestDigestFixed(t *testing.T) {
+	t.Parallel()
 	s := newPropEnv(t).s
 	ctx := context.Background()
 	from := time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC)

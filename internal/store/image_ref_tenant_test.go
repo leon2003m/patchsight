@@ -99,6 +99,7 @@ func (e *imgEnv) verifyAgg(step string) {
 // repository of its own must not see A's scan result: the image is "not
 // covered" for it until a scan through its own reference succeeds.
 func TestImageRefCrossTenantNotCovered(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d := imgDig(41)
 	const cve = "CVE-2026-4101"
@@ -174,6 +175,7 @@ func TestImageRefCrossTenantNotCovered(t *testing.T) {
 // Two hosts of one tenant with the same real reference both see the result
 // after one successful scan; a host that comes later sees it at once.
 func TestImageRefSameTenantShared(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d := imgDig(42)
 	const cve = "CVE-2026-4201"

@@ -26,6 +26,7 @@ func memoVerOf(t *testing.T, s *Store, kind, key string) int64 {
 // each write moves the right counter. A missing or wrong trigger keeps a stale result after a write, so this
 // fails when an invalidation is removed.
 func TestMemoVerTriggersCoverTables(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	rows, err := s.db.Query(`SELECT name,tbl_name FROM sqlite_master WHERE type='trigger' AND (name LIKE 'mvt\_%' ESCAPE '\' OR name LIKE 'mvh\_%' ESCAPE '\')`)
 	if err != nil {
@@ -65,6 +66,7 @@ func TestMemoVerTriggersCoverTables(t *testing.T) {
 
 // TestMemoVerCountersMove: a write to a tracked table raises its counter (the host's counter for a host table).
 func TestMemoVerCountersMove(t *testing.T) {
+	t.Parallel()
 	s := cveWorld(t)
 	exec := func(q string, args ...any) {
 		t.Helper()
@@ -133,6 +135,7 @@ func TestMemoVerCountersMove(t *testing.T) {
 // TestMemoDepsOf: the tables of a SQL text are found by its words, views are opened, a table without a
 // counter makes the read untracked, and hosts counts only in the tenant scope text.
 func TestMemoDepsOf(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	sc, err := loadMvSchema(context.Background(), s.db)
 	if err != nil {
@@ -164,6 +167,7 @@ func memoCount(t *testing.T, s *Store, key string, sqls []string, n *int) {
 // TestMemoTablesSurviveOtherCommits: a kept read of the image tables stays after a scan of a host (a commit
 // that wrote other tables), and runs again after a write of a table it names, at once.
 func TestMemoTablesSurviveOtherCommits(t *testing.T) {
+	t.Parallel()
 	s := cveWorld(t)
 	ctx := context.Background()
 	img := []string{`SELECT c.host FROM containers c JOIN image_scans s ON s.digest=c.image_digest`}
@@ -289,6 +293,9 @@ func TestHostRowsPatchEqualsTheTable(t *testing.T) {
 // (the table counters of the image side) and a feed write. Every step reads with the kept results first, so the
 // next step patches or keeps what that read left.
 func TestKeptReadsAfterCommitEqualTheTables(t *testing.T) {
+	if !runInOwnProcess(t) {
+		return
+	}
 	s := cveWorld(t)
 	ctx := context.Background()
 	s.SetParkDays(1)

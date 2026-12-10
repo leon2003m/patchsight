@@ -2,16 +2,6 @@
 # UserParameters. Runs under sysbox-runc (no --privileged).
 ARG BASE_IMAGE
 
-# --- PatchSight Docker info service (cmd/pw-docker-info), the same binary as production -----
-# The named build context "src" is the repository root (lab/compose.yaml: additional_contexts).
-# The command uses only the standard library, so go.mod and vendor/modules.txt are enough.
-FROM golang:1.27.4-bookworm AS docker-info
-WORKDIR /src
-COPY --from=src go.mod go.sum ./
-COPY --from=src vendor/modules.txt vendor/modules.txt
-COPY --from=src cmd/pw-docker-info/ cmd/pw-docker-info/
-RUN CGO_ENABLED=0 go build -mod=vendor -trimpath -o /pw-docker-info ./cmd/pw-docker-info
-
 FROM ${BASE_IMAGE}
 ARG ZBX_RELEASE_URL
 ARG WITH_DOCKER=0
@@ -26,7 +16,7 @@ RUN apt-get update \
  && apt-get update \
  && apt-get install -y --no-install-recommends zabbix-agent2 \
  && if [ "${WITH_DOCKER}" = 1 ]; then \
-      apt-get install -y --no-install-recommends docker.io docker-cli docker-compose iptables; \
+      apt-get install -y --no-install-recommends docker.io docker-cli docker-compose iptables jq; \
     fi \
  # Offline & deterministic: from here on only the lab apt repo is configured.
  && rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
@@ -46,7 +36,6 @@ COPY targets/ssh-prep.conf /etc/systemd/system/ssh.service.d/10-pwlab.conf
 
 # --- Zabbix agent 2 + patchsight user parameters -----------------------------
 COPY agent/ /usr/local/lib/patchsight/
-COPY --from=docker-info /pw-docker-info /usr/local/lib/patchsight/pw-docker-info
 RUN mv /usr/local/lib/patchsight/patchsight.conf /etc/zabbix/zabbix_agent2.d/patchsight.conf \
  && chown -R root:root /usr/local/lib/patchsight && chmod 0755 /usr/local/lib/patchsight/*.sh \
  && test -x /usr/local/lib/patchsight/pw-compress.sh \
@@ -103,12 +92,16 @@ RUN chmod 0755 /usr/local/sbin/pw-lab-* /usr/local/sbin/pw-stacks-up \
  && if [ "${WITH_DOCKER}" = 1 ]; then \
       mkdir -p /etc/docker /etc/patchsight \
       && echo '{"insecure-registries":["registry:5000"],"dns":["10.77.42.1"]}' > /etc/docker/daemon.json \
-      # Docker items through the PatchSight Docker info service (unix socket, zabbix only), as in production.
-      # No generic Docker socket proxy and no /etc/patchsight/docker-host.
-      && chmod 0755 /usr/local/lib/patchsight/pw-docker-info \
-      && mv /usr/local/lib/patchsight/pw-docker-info.socket /usr/local/lib/patchsight/pw-docker-info.service /etc/systemd/system/ \
-      && systemctl enable docker pw-docker-info.socket pw-stacks-up.service; \
-    else rm -rf /opt/docker /usr/local/lib/patchsight/pw-docker-info; fi
+      # Docker items through the socket proxy (wollomatic/socket-proxy, GET of the two list calls only, unix socket
+      # for the zabbix group), as in production (playbooks/agent-install.yml). No /etc/patchsight/docker-host.
+      # The lab is offline: the image comes from the lab registry (scripts/push-demo-images.sh copies the pinned image).
+      && useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin pw-docker-proxy \
+      && printf 'PW_DOCKER_PROXY_IMAGE=registry:5000/socket-proxy:1.14.0\nPW_DOCKER_PROXY_USER=%s:%s\nPW_DOCKER_PROXY_DOCKER_GID=%s\n' \
+           "$(id -u pw-docker-proxy)" "$(getent group zabbix | cut -d: -f3)" "$(getent group docker | cut -d: -f3)" \
+           > /etc/patchsight/docker-proxy.env \
+      && mv /usr/local/lib/patchsight/pw-docker-proxy.service /etc/systemd/system/ \
+      && systemctl enable docker pw-docker-proxy.service pw-stacks-up.service; \
+    else rm -rf /opt/docker /usr/local/lib/patchsight/pw-docker-proxy.service; fi
 
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]

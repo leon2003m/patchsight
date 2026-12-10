@@ -3,6 +3,7 @@ package store
 import "testing"
 
 func TestPriority(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name                   string
 		sev, vec, priv, impact string
@@ -47,6 +48,7 @@ func TestPriority(t *testing.T) {
 }
 
 func TestWorstTier(t *testing.T) {
+	t.Parallel()
 	if (Proposal{}).WorstTier() != "" {
 		t.Error("empty proposal has a tier")
 	}

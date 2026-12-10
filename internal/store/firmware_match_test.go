@@ -44,6 +44,7 @@ func fwModel(t *testing.T, s *Store, sc Scope, kind string) []FirmwareModel {
 }
 
 func TestFirmwareMatchGuessAndNotCovered(t *testing.T) {
+	t.Parallel()
 	s := fwMatchEnv(t)
 	ctx := context.Background()
 	if err := s.SyncFirmwareMatches(ctx, true); err != nil {
@@ -115,6 +116,7 @@ func TestFirmwareMatchGuessAndNotCovered(t *testing.T) {
 }
 
 func TestFirmwareConfirmCorrectsAndScopes(t *testing.T) {
+	t.Parallel()
 	s := fwMatchEnv(t)
 	ctx := context.Background()
 	if err := s.SyncFirmwareMatches(ctx, true); err != nil {
@@ -178,6 +180,7 @@ func TestFirmwareConfirmCorrectsAndScopes(t *testing.T) {
 }
 
 func TestFirmwareMatchFindingsOnHost(t *testing.T) {
+	t.Parallel()
 	s := fwMatchEnv(t)
 	ctx := context.Background()
 	if err := s.SyncFirmwareMatches(ctx, true); err != nil {

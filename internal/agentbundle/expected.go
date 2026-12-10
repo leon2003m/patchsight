@@ -3,4 +3,4 @@
 package agentbundle
 
 // Expected is the fingerprint of the agent bundle in lab/agent (see pw-bundle.sh).
-const Expected = "pwb1:e34991991007c2768ca098871cefccd2f49ce90b8e3764fa4a5dbbb1c3e2c131"
+const Expected = "pwb1:94cf0484b79d74855ad372ec549a546c6c68c0dbda703ddda0a5ad37a3381245"

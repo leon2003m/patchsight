@@ -9,6 +9,7 @@ import (
 )
 
 func TestBuildPieZeroTotal(t *testing.T) {
+	t.Parallel()
 	c := buildPie(Chart{Slices: []Slice{{Label: "a"}, {Label: "b"}}})
 	if c.Total != 0 {
 		t.Fatalf("total %d", c.Total)
@@ -21,6 +22,7 @@ func TestBuildPieZeroTotal(t *testing.T) {
 }
 
 func TestBuildPieSingleFullSlice(t *testing.T) {
+	t.Parallel()
 	c := buildPie(Chart{Slices: []Slice{{Label: "a", Count: 7}, {Label: "b"}}})
 	if !c.Slices[0].Full || c.Slices[0].Path != "" || c.Slices[0].Pct != "100.0%" {
 		t.Errorf("a 100%% slice is a circle, not an arc: %+v", c.Slices[0])
@@ -31,6 +33,7 @@ func TestBuildPieSingleFullSlice(t *testing.T) {
 }
 
 func TestBuildPieWedges(t *testing.T) {
+	t.Parallel()
 	c := buildPie(Chart{Slices: []Slice{{Label: "a", Count: 3}, {Label: "b", Count: 1}}})
 	if !strings.Contains(c.Slices[0].Path, " 0 1 1 ") || c.Slices[0].Pct != "75.0%" {
 		t.Errorf("75%% wedge needs the large-arc flag: %+v", c.Slices[0])
@@ -47,6 +50,7 @@ func TestBuildPieWedges(t *testing.T) {
 }
 
 func TestOverviewChartsRender(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	render := func(o store.Overview) string {
 		var buf bytes.Buffer

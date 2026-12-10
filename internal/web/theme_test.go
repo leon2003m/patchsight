@@ -7,6 +7,7 @@ import (
 )
 
 func TestThemeCookieSet(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	e.srv.cookieSecure = true
 	e.h = e.srv.Handler()
@@ -36,6 +37,7 @@ func TestThemeCookieSet(t *testing.T) {
 }
 
 func TestThemeInvalidValueIgnored(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	for _, v := range []string{"", "Dark", "purple", "dark;x=1", "light%0d%0a"} {
 		w := do(e, "GET", "/theme?set="+v, viewer, nil)
@@ -51,6 +53,7 @@ func TestThemeInvalidValueIgnored(t *testing.T) {
 }
 
 func TestThemeRenderedFromCookie(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	for _, tc := range []struct {
 		val  string
@@ -77,6 +80,7 @@ func TestThemeRenderedFromCookie(t *testing.T) {
 }
 
 func TestThemeRedirectSafe(t *testing.T) {
+	t.Parallel()
 	for next, want := range map[string]string{
 		"/hosts/web1":            "/hosts/web1",
 		"/vulns?a=b":             "/vulns?a=b",
@@ -102,6 +106,7 @@ func TestThemeRedirectSafe(t *testing.T) {
 }
 
 func TestThemeRouteRegistered(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	found := false
 	for _, rt := range e.srv.Routes() {
@@ -118,6 +123,7 @@ func TestThemeRouteRegistered(t *testing.T) {
 }
 
 func TestThemeGreySetAndOldValues(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	w := do(e, "GET", "/theme?set=grey", viewer, nil)
 	var got *http.Cookie

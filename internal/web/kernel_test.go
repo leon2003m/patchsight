@@ -36,6 +36,7 @@ func kernelWebEnv(t *testing.T, reboot *bool) *env {
 }
 
 func TestKernelNotBootedPages(t *testing.T) {
+	t.Parallel()
 	no := false
 	e := kernelWebEnv(t, &no)
 	body := do(e, "GET", "/vulns?view=findings", viewer, nil).Body.String()
@@ -77,6 +78,7 @@ func TestKernelNotBootedPages(t *testing.T) {
 }
 
 func TestKernelNothingMarkedWithPendingReboot(t *testing.T) {
+	t.Parallel()
 	yes := true
 	for _, flag := range []*bool{&yes, nil} {
 		e := kernelWebEnv(t, flag)

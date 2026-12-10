@@ -58,6 +58,7 @@ func firmwareHostOrder(body string) []string {
 }
 
 func TestFirmwarePage(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	hosts := []store.HostSnapshot{{Name: "host-a", ZabbixID: "1"}, {Name: "host-b", ZabbixID: "2"}, {Name: "host-c", ZabbixID: "3"}, {Name: "host-d", ZabbixID: "4"}, {Name: "host-e", ZabbixID: "5"}}
 	if err := e.st.ReplaceSnapshot(context.Background(), hosts); err != nil {
@@ -144,6 +145,7 @@ func TestFirmwarePage(t *testing.T) {
 }
 
 func TestHostPageFirmwareCard(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	hosts := []store.HostSnapshot{{Name: "host-a", ZabbixID: "1"}, {Name: "host-b", ZabbixID: "2"}, {Name: "host-c", ZabbixID: "3"}, {Name: "host-d", ZabbixID: "4"}, {Name: "host-e", ZabbixID: "5"}}
 	if err := e.st.ReplaceSnapshot(context.Background(), hosts); err != nil {

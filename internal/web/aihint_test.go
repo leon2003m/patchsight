@@ -65,6 +65,7 @@ func setFact(t *testing.T, e *leakEnv, host, key, value string) {
 const aPage = "/hosts/alpha-web/assess?cve=CVE-2026-1000"
 
 func TestAIQuestionOnAssessPage(t *testing.T) {
+	t.Parallel()
 	e := aiEnv(t, true)
 	code, body := e.get(t, uAAdmin, aPage)
 	if code != 200 || !strings.Contains(body, "AI question") || !strings.Contains(body, "AI-generated") {
@@ -94,6 +95,7 @@ func TestAIQuestionOnAssessPage(t *testing.T) {
 }
 
 func TestAIProbablyNotAffectedAdminForm(t *testing.T) {
+	t.Parallel()
 	e := aiEnv(t, true)
 	setFact(t, e, "alpha-web", "gitlab.public_repos", "False")
 	_, body := e.get(t, uAAdmin, aPage)
@@ -121,6 +123,7 @@ func TestAIProbablyNotAffectedAdminForm(t *testing.T) {
 }
 
 func TestAIConfirmGoesThroughTheExistingRoute(t *testing.T) {
+	t.Parallel()
 	e := aiEnv(t, true)
 	setFact(t, e, "alpha-web", "gitlab.public_repos", "false")
 	// what the confirm form submits (its hidden fields, the pre-filled note, a chosen justification)
@@ -149,6 +152,7 @@ func TestAIConfirmGoesThroughTheExistingRoute(t *testing.T) {
 }
 
 func TestAIViewerSeesHintWithoutButtons(t *testing.T) {
+	t.Parallel()
 	e := aiEnv(t, true)
 	setFact(t, e, "alpha-web", "gitlab.public_repos", "false")
 	// the host's findings only mark the hint; its text and forms are on the assessment page
@@ -176,6 +180,7 @@ func TestAIViewerSeesHintWithoutButtons(t *testing.T) {
 }
 
 func TestAIHostPage(t *testing.T) {
+	t.Parallel()
 	e := aiEnv(t, true)
 	// the findings tab lists the hint as a value of the Status filter, with a mark that links to the assessment page
 	_, body := e.get(t, uAAdmin, "/hosts/alpha-web/vulns?status=ai")
@@ -210,6 +215,7 @@ func TestAIHostPage(t *testing.T) {
 }
 
 func TestAIOtherTenantIs404AndLeaksNothing(t *testing.T) {
+	t.Parallel()
 	e := aiEnv(t, true)
 	setFact(t, e, "bravo-web", "bravo.secret_feature", "off")
 	for _, path := range []string{"/hosts/bravo-web/assess?cve=CVE-2026-2000", "/hosts/bravo-web", "/hosts/orphan-x/assess?cve=CVE-2026-2000", "/hosts/orphan-x"} {
@@ -232,6 +238,7 @@ func TestAIOtherTenantIs404AndLeaksNothing(t *testing.T) {
 }
 
 func TestAIOffPagesAreUnchanged(t *testing.T) {
+	t.Parallel()
 	// [llm] disabled: cached results and matching facts exist, the pages show nothing of it
 	e := aiEnv(t, false)
 	setFact(t, e, "alpha-web", "gitlab.public_repos", "false")
@@ -246,6 +253,7 @@ func TestAIOffPagesAreUnchanged(t *testing.T) {
 }
 
 func TestAINoPreconditionsNoHint(t *testing.T) {
+	t.Parallel()
 	// a CVE without a cached result (extraction not done or failed) shows exactly part 1
 	e := newLeakEnv(t)
 	e.srv.aiSuggest = true

@@ -19,6 +19,7 @@ func (e *imgEnv) deployGap() int {
 }
 
 func TestDeployGapScenarios(t *testing.T) {
+	t.Parallel()
 	const h = "host001.example.org"
 	cases := []struct {
 		name string

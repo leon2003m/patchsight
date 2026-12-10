@@ -274,7 +274,7 @@ func newEnv(t *testing.T) *env {
 	must(t, os.WriteFile(inv, []byte("zabbix_export:\n  version: '8.0'\n  templates:\n    - uuid: x\n      template: PatchSight\n"), 0o600))
 	must(t, os.WriteFile(st, []byte("zabbix_export:\n  version: '8.0'\n  templates:\n    - uuid: y\n      template: 'PatchSight status'\n"), 0o600))
 	return &env{f: f, srv: srv, dir: dir, o: Options{
-		URL: srv.URL, AdminToken: secret.New(adminTok), HostGroups: []string{"Servers"},
+		URL: srv.URL, AllowHTTP: true, AdminToken: secret.New(adminTok), HostGroups: []string{"Servers"},
 		PatchSightURL: "https://patchsight.example.com/", StatusPassword: secret.New(statusPW),
 		TokenOut: filepath.Join(dir, "zabbix_token"), InventoryTemplate: inv, StatusTemplate: st,
 		StatusHost: "patchsight-app", StatusUser: "pw-status",
@@ -468,4 +468,18 @@ func allowedUI(rules map[string]any) int {
 		}
 	}
 	return n
+}
+
+// The Super admin token must not go over http unless the operator says so.
+func TestHTTPURLNeedsAllowHTTP(t *testing.T) {
+	e := newEnv(t)
+	e.o.AllowHTTP = false
+	if err := Run(context.Background(), e.o, &strings.Builder{}); err == nil || !strings.Contains(err.Error(), "-allow-http") {
+		t.Errorf("err = %v", err)
+	}
+	if n := len(e.f.calls); n != 0 {
+		t.Errorf("%d API calls before the refusal", n)
+	}
+	e.o.AllowHTTP = true
+	e.run(t)
 }

@@ -9,6 +9,7 @@ import (
 
 // Agent drift needs a bundle that is not current AND fresh data from the host.
 func TestAgentOutdatedRule(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	at := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339Nano) }
 	fresh, old := at(-time.Hour), at(-MaxItemAge-time.Hour)

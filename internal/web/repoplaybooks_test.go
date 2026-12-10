@@ -45,6 +45,7 @@ func (f *fakeRepo) Recommend(n playbookrepo.Need) []playbookrepo.Rec {
 var repoOK = playbookrepo.Status{Attempted: true}
 
 func TestRepoPlaybooksOffShowsNothing(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	p := e.proposal["bravo-web"]
 	for _, path := range []string{"/hosts/bravo-web", "/hosts/alpha-web", store.ProposalPath(p), "/hosts", "/proposals"} {
@@ -58,6 +59,7 @@ func TestRepoPlaybooksOffShowsNothing(t *testing.T) {
 }
 
 func TestRepoPlaybooksHostPage(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	f := &fakeRepo{st: repoOK, state: playbookrepo.TemplateFound}
 	e.srv.playbookRepo = f
@@ -91,6 +93,7 @@ func TestRepoPlaybooksHostPage(t *testing.T) {
 }
 
 func TestRepoPlaybooksTemplateLines(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	for state, want := range map[playbookrepo.TemplateState]string{
 		playbookrepo.TemplateNone:      "no Semaphore template yet",
@@ -105,6 +108,7 @@ func TestRepoPlaybooksTemplateLines(t *testing.T) {
 }
 
 func TestRepoPlaybooksNothingMatches(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	e.srv.playbookRepo = &fakeRepo{st: repoOK, empty: true}
 	b := do(e.env, "GET", "/hosts/bravo-web", uGViewer, nil).Body.String()
@@ -114,6 +118,7 @@ func TestRepoPlaybooksNothingMatches(t *testing.T) {
 }
 
 func TestRepoPlaybooksStateNotes(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	e.srv.playbookRepo = &fakeRepo{st: playbookrepo.Status{}}
 	if b := do(e.env, "GET", "/hosts/bravo-web", uGViewer, nil).Body.String(); !strings.Contains(b, "has not been read yet") {
@@ -126,6 +131,7 @@ func TestRepoPlaybooksStateNotes(t *testing.T) {
 }
 
 func TestRepoPlaybooksProposalPage(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	e.srv.playbookRepo = &fakeRepo{st: repoOK, state: playbookrepo.TemplateNone}
 	pb := playbook.New(playbook.Options{
@@ -162,6 +168,7 @@ func TestRepoPlaybooksProposalPage(t *testing.T) {
 // gets a suggestion for a problem that only the other side has, and no page
 // of any route shows the other side's names.
 func TestLeakRepoPlaybooks(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	e.srv.playbookRepo = &fakeRepo{st: repoOK, state: playbookrepo.TemplateNone}
 	onlyB := []string{"for-os_update", "for-disable_service", "for-ip_limit", "for-stack_update-zz-img-b"}
@@ -194,6 +201,7 @@ func TestLeakRepoPlaybooks(t *testing.T) {
 }
 
 func TestHostRepoNeeds(t *testing.T) {
+	t.Parallel()
 	h := &store.HostDetail{}
 	if len(hostRepoNeeds(h)) != 0 {
 		t.Error("needs without findings")

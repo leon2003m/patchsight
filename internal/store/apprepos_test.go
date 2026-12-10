@@ -16,6 +16,7 @@ func suggest(t *testing.T, s *Store, name, repo string) {
 }
 
 func TestConfirmedMappingCoversLikeConfig(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newAdvEnv(t, true)
 	e.s.SetAdvisoryPolicy(AdvisoryPolicy{Enabled: true, Interval: time.Hour, DetectRepos: true}) // no config mapping
@@ -70,6 +71,7 @@ func TestConfirmedMappingCoversLikeConfig(t *testing.T) {
 }
 
 func TestEffectiveMappingConfigWins(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newAdvEnv(t, true) // config: glpi/glpi -> glpi-project/glpi
 	// a confirmed mapping for a name that the config maps too (config added later)
@@ -96,6 +98,7 @@ func TestEffectiveMappingConfigWins(t *testing.T) {
 }
 
 func TestDecisionsNeedAVisibleHostAndAPendingSuggestion(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newAdvEnv(t, true)
 	e.s.SetAdvisoryPolicy(AdvisoryPolicy{Enabled: true, Interval: time.Hour, DetectRepos: true})
@@ -132,6 +135,7 @@ func TestDecisionsNeedAVisibleHostAndAPendingSuggestion(t *testing.T) {
 }
 
 func TestSuggestionsAreOnlyShownWithDetectionOn(t *testing.T) {
+	t.Parallel()
 	e := newAdvEnv(t, true)
 	e.s.SetAdvisoryPolicy(AdvisoryPolicy{Enabled: true, Interval: time.Hour})
 	suggest(t, e.s, "glpi/glpi", "glpi-project/glpi")
@@ -141,6 +145,7 @@ func TestSuggestionsAreOnlyShownWithDetectionOn(t *testing.T) {
 }
 
 func TestReleaseStateDoesNotTouchFindingsOrCoverage(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newAdvEnv(t, true)
 	e.s.SetAdvisoryPolicy(AdvisoryPolicy{Enabled: true, Interval: time.Hour, UpdateCheck: true, Apps: map[string]string{"glpi/glpi": "glpi-project/glpi"}})

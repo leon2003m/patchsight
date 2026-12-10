@@ -287,7 +287,17 @@ func notifyTargetConfig(t *testing.T, tenantBlocks, targetBlocks string) (*Confi
 	if err := os.WriteFile(tok, []byte("syt_x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := strings.NewReplacer("HOOK", hook, "TOK", tok)
+	// THOOK and THOOK2: webhook files of tenant targets, each with its own URL; SAMEHOOK: another
+	// file with the global URL in it
+	// COPYHOOK: another file with the URL of THOOK
+	thook, thook2, same, cp := filepath.Join(d, "thook"), filepath.Join(d, "thook2"), filepath.Join(d, "samehook"), filepath.Join(d, "copyhook")
+	for f, u := range map[string]string{thook: "https://chat.example/hooks/T/1\n", thook2: "https://chat.example/hooks/T/2\n",
+		same: "https://chat.example/hooks/A/B\n", cp: "https://chat.example/hooks/T/1\n"} {
+		if err := os.WriteFile(f, []byte(u), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := strings.NewReplacer("THOOK2", thook2, "THOOK", thook, "SAMEHOOK", same, "COPYHOOK", cp, "HOOK", hook, "TOK", tok)
 	return Load(write(t, r.Replace("kill_switch_path = \"/k\"\npublic_url = \"https://pw.example\"\n"+tenantBlocks+
 		"[notify]\nenabled = true\n"+
 		"[notify.rocketchat]\nwebhook_file = \"HOOK\"\n"+targetBlocks)))
@@ -296,7 +306,7 @@ func notifyTargetConfig(t *testing.T, tenantBlocks, targetBlocks string) (*Confi
 const (
 	twoTenants = "[[tenant]]\nid = \"acme\"\nhost_groups = [\"A\"]\nnotify = [\"rocketchat:acme\", \"matrix:acme\"]\n" +
 		"[[tenant]]\nid = \"beta\"\nhost_groups = [\"B\"]\n"
-	twoTargets = "[[notify.target]]\nname = \"rocketchat:acme\"\nkind = \"rocketchat\"\nwebhook_file = \"HOOK\"\n" +
+	twoTargets = "[[notify.target]]\nname = \"rocketchat:acme\"\nkind = \"rocketchat\"\nwebhook_file = \"THOOK\"\n" +
 		"[[notify.target]]\nname = \"matrix:acme\"\nkind = \"matrix\"\nhomeserver = \"https://m.example\"\nroom_id = \"!r:m.example\"\ntoken_file = \"TOK\"\n"
 )
 
@@ -343,7 +353,10 @@ func TestNotifyTargetsOnlyTenant(t *testing.T) {
 
 func TestNotifyTargetsRejects(t *testing.T) {
 	rc := func(name string) string {
-		return "[[notify.target]]\nname = \"" + name + "\"\nkind = \"rocketchat\"\nwebhook_file = \"HOOK\"\n"
+		return "[[notify.target]]\nname = \"" + name + "\"\nkind = \"rocketchat\"\nwebhook_file = \"THOOK\"\n"
+	}
+	rc2 := func(name string) string {
+		return "[[notify.target]]\nname = \"" + name + "\"\nkind = \"rocketchat\"\nwebhook_file = \"THOOK2\"\n"
 	}
 	tenant := func(names string) string {
 		return "[[tenant]]\nid = \"acme\"\nhost_groups = [\"A\"]\nnotify = [" + names + "]\n"
@@ -351,17 +364,70 @@ func TestNotifyTargetsRejects(t *testing.T) {
 	for name, in := range map[string][2]string{
 		"unknown target name":        {tenant(`"nope"`), rc("x")},
 		"duplicate target name":      {tenant(`"x"`), rc("x") + rc("x")},
-		"unused target":              {tenant(`"x"`), rc("x") + rc("y")},
+		"unused target":              {tenant(`"x"`), rc("x") + rc2("y")},
 		"target without any tenant":  {"", rc("x")},
 		"bad name":                   {tenant(`"X"`), rc("X")},
 		"reserved name":              {tenant(`"matrix"`), rc("matrix")},
 		"target shared by 2 tenants": {tenant(`"x"`) + "[[tenant]]\nid = \"beta\"\nhost_groups = [\"B\"]\nnotify = [\"x\"]\n", rc("x")},
 		"bad kind":                   {tenant(`"x"`), "[[notify.target]]\nname = \"x\"\nkind = \"mail\"\n"},
 		"matrix missing room":        {tenant(`"x"`), "[[notify.target]]\nname = \"x\"\nkind = \"matrix\"\nhomeserver = \"https://m.example\"\ntoken_file = \"TOK\"\n"},
-		"rocketchat plain http":      {tenant(`"x"`), "[[notify.target]]\nname = \"x\"\nkind = \"rocketchat\"\nwebhook_file = \"HOOK\"\nhomeserver = \"https://m\"\n"},
+		"rocketchat plain http":      {tenant(`"x"`), "[[notify.target]]\nname = \"x\"\nkind = \"rocketchat\"\nwebhook_file = \"THOOK\"\nhomeserver = \"https://m\"\n"},
 	} {
 		if _, err := notifyTargetConfig(t, in[0], in[1]); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// A tenant target must not send to the global room or webhook, or to the one of
+// another tenant: the findings of one tenant would reach other tenants.
+func TestNotifyTargetsMustBeDistinct(t *testing.T) {
+	tenant := func(names string) string {
+		return "[[tenant]]\nid = \"acme\"\nhost_groups = [\"A\"]\nnotify = [" + names + "]\n"
+	}
+	two := func(a, b string) string {
+		return tenant(`"`+a+`"`) + "[[tenant]]\nid = \"beta\"\nhost_groups = [\"B\"]\nnotify = [\"" + b + "\"]\n"
+	}
+	rcFile := func(name, file string) string {
+		return "[[notify.target]]\nname = \"" + name + "\"\nkind = \"rocketchat\"\nwebhook_file = \"" + file + "\"\n"
+	}
+	mx := func(name, room string) string {
+		return "[[notify.target]]\nname = \"" + name + "\"\nkind = \"matrix\"\nhomeserver = \"https://m.example\"\nroom_id = \"" + room + "\"\ntoken_file = \"TOK\"\n"
+	}
+	const globalMx = "[notify.matrix]\nhomeserver = \"https://m.example\"\nroom_id = \"!g:m.example\"\ntoken_file = \"TOK\"\n"
+	for name, in := range map[string]struct{ tenants, targets, want string }{
+		"room of the global matrix":  {tenant(`"x"`), globalMx + mx("x", "!g:m.example"), "global [notify.matrix]"},
+		"room of another tenant":     {two("x", "y"), mx("x", "!r:m.example") + mx("y", "!r:m.example"), `notify.target "x"`},
+		"webhook file of the global": {tenant(`"x"`), rcFile("x", "HOOK"), "global [notify.rocketchat]"},
+		"webhook file of a tenant":   {two("x", "y"), rcFile("x", "THOOK") + rcFile("y", "THOOK"), `notify.target "x"`},
+	} {
+		_, err := notifyTargetConfig(t, in.tenants, in.targets)
+		if err == nil || !strings.Contains(err.Error(), in.want) {
+			t.Errorf("%s: err = %v, want it to name %s", name, err, in.want)
+		}
+	}
+	// the same URL in two different files: refused when the files are read
+	for name, in := range map[string]struct{ tenants, targets, want string }{
+		"webhook URL of the global": {tenant(`"x"`), rcFile("x", "SAMEHOOK"), "global [notify.rocketchat]"},
+		"webhook URL of a tenant":   {two("x", "y"), rcFile("x", "THOOK") + rcFile("y", "COPYHOOK"), `notify.target "x"`},
+		"distinct webhook URLs":     {two("x", "y"), rcFile("x", "THOOK") + rcFile("y", "THOOK2"), ""},
+	} {
+		c, err := notifyTargetConfig(t, in.tenants, in.targets)
+		if err != nil {
+			t.Fatalf("%s: load: %v", name, err)
+		}
+		_, err = c.TenantNotifiers()
+		if in.want == "" {
+			if err != nil {
+				t.Errorf("%s: distinct URLs refused: %v", name, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), in.want) {
+			t.Errorf("%s: err = %v, want it to name %s", name, err, in.want)
+		}
+		if _, err := c.TenantRouter(); err == nil {
+			t.Errorf("%s: TenantRouter accepted the shared webhook", name)
 		}
 	}
 }

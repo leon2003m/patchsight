@@ -7,6 +7,7 @@ import (
 )
 
 func TestOpenRefusesNewerSchema(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "n.db")
 	s, err := Open(p)
 	if err != nil {
@@ -26,6 +27,7 @@ func TestOpenRefusesNewerSchema(t *testing.T) {
 }
 
 func TestOpenReopensOwnSchema(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "o.db")
 	for i := 0; i < 2; i++ {
 		s, err := Open(p)

@@ -12,6 +12,7 @@ import (
 // (written by a build before the container hook existed) is healed by the next
 // snapshot: baseline rows, no event, and VerifyHistory passes.
 func TestHistoryDeployHealsHostWithHashButNoRows(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d1, d2 := imgDig(0), imgDig(1)
 	c1 := inventory.Container{Name: "web-01", ImageRef: "r/a:1", ImageDigest: d1, State: "running"}
@@ -48,6 +49,7 @@ func TestHistoryDeployHealsHostWithHashButNoRows(t *testing.T) {
 // The repair migration writes the baseline rows for such a host from the
 // current containers.
 func TestRepairMigrationWritesContainerDeploy(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	c1 := inventory.Container{Name: "web-01", ImageRef: "r/a:1", ImageDigest: imgDig(0), State: "running"}
 	e.snap(host("host001.example.org", c1))

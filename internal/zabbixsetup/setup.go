@@ -78,6 +78,7 @@ var ReadOnlyMethods = []string{"host.get", "item.get", "history.get"}
 // Options are the inputs of Run.
 type Options struct {
 	URL             string        // Zabbix API endpoint (…/api_jsonrpc.php)
+	AllowHTTP       bool          // accept an http:// URL (the admin token then goes in clear text)
 	AdminToken      secret.Secret // one-time admin API token
 	HostGroups      []string      // read access, and inventory template link
 	NoTemplateLink  bool          // do not link the inventory template to hosts
@@ -127,6 +128,8 @@ func Run(ctx context.Context, o Options, w io.Writer) error {
 func (o *Options) validate() error {
 	if u, err := url.Parse(o.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return errors.New("zabbix URL must be an http(s) URL, for example https://zabbix.example.com/api_jsonrpc.php")
+	} else if u.Scheme == "http" && !o.AllowHTTP {
+		return errors.New("zabbix URL uses http: the Super admin token would go over the network in clear text. Use https, or add -allow-http for a lab")
 	}
 	if !o.AdminToken.IsSet() {
 		return errors.New("admin token is empty")

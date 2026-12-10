@@ -12,6 +12,7 @@ import (
 // The host list, the host page and the host report show the Zabbix time of the
 // host data, not the sync time; no clock reads "unknown".
 func TestHostLastReportIsZabbixTime(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	old := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
 	snaps := []store.HostSnapshot{

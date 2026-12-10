@@ -316,6 +316,7 @@ func stripEcho(body, path string) string {
 }
 
 func TestLeakTenantAUsersNeverSeeOtherSide(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	for name, h := range map[string]http.Header{"a-viewer": uAViewer, "a-admin": uAAdmin} {
 		for _, rq := range e.walk(t) {
@@ -366,6 +367,7 @@ func TestLeakTenantAUsersNeverSeeOtherSide(t *testing.T) {
 }
 
 func TestLeakBannersAreGlobalOnly(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	ctx := context.Background()
 	if err := e.st.RecordSkippedHosts(ctx, []string{"4242"}); err != nil {
@@ -401,6 +403,7 @@ func (w withCounters) RefreshState(ctx context.Context) (store.RefreshState, err
 }
 
 func TestLeakGlobalUsersSeeEverything(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	for name, h := range map[string]http.Header{"g-viewer": uGViewer, "g-admin": uGAdmin} {
 		for _, p := range []string{"/hosts", "/vulns", "/approvals", "/proposals"} {
@@ -434,6 +437,7 @@ func TestLeakGlobalUsersSeeEverything(t *testing.T) {
 }
 
 func TestLeakNoGroupUserIs403Everywhere(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	for _, rq := range e.walk(t) {
 		w := do(e.env, rq.method, rq.path, withOrigin(uNobody), url.Values{"csrf_token": {"x"}})
@@ -461,6 +465,7 @@ func TestLeakNoGroupUserIs403Everywhere(t *testing.T) {
 }
 
 func TestLeakApproveRules(t *testing.T) {
+	t.Parallel()
 	approve := func(host string) string { return "/hosts/" + host + "/approve" }
 	t.Run("tenant admin on the other side is 404", func(t *testing.T) {
 		e := newLeakEnv(t)
@@ -560,6 +565,7 @@ func TestLeakApproveRules(t *testing.T) {
 }
 
 func TestLeakApproveButtonsFollowTheHostsTenant(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	mixed := hdr("mixed@x", "pw-a-viewer,pw-b-admin")
 	has := func(h http.Header, path string) bool {
@@ -642,6 +648,7 @@ func leakContainers(host, tenant string) []inventory.Container {
 }
 
 func TestLeakContainersPage(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	for name, h := range map[string]http.Header{"a-viewer": uAViewer, "a-admin": uAAdmin} {
 		b := do(e.env, "GET", "/containers?q=ctr-alpha", h, nil).Body.String()
@@ -658,6 +665,7 @@ func TestLeakContainersPage(t *testing.T) {
 }
 
 func TestLeakPackagesPage(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	for name, h := range map[string]http.Header{"a-viewer": uAViewer, "a-admin": uAAdmin} {
 		b := do(e.env, "GET", "/packages?q=openssl", h, nil).Body.String()
@@ -683,6 +691,7 @@ func TestLeakPackagesPage(t *testing.T) {
 // The pies on /hosts count through the scoped store query: a tenant A viewer
 // sees only its own two hosts, not the other side's critical findings.
 func TestLeakOverviewCharts(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	for name, h := range map[string]http.Header{"a-viewer": uAViewer, "a-admin": uAAdmin} {
 		b := do(e.env, "GET", "/hosts", h, nil).Body.String()
@@ -711,6 +720,7 @@ func TestLeakOverviewCharts(t *testing.T) {
 // the four hosts outside tenant a. Tenant a has nothing parked and must not see
 // the others' count or findings; the global user sees all four.
 func TestLeakParkedBucketIsScoped(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	for name, h := range map[string]http.Header{"a-viewer": uAViewer, "a-admin": uAAdmin} {
 		for _, p := range []string{"/vulns", "/vulns?fix=parked", "/vulns?fix=none", "/hosts"} {

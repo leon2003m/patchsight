@@ -12,6 +12,7 @@ import (
 )
 
 func TestLangSection(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	// Nothing delivered: unknown, never "none found".
@@ -58,6 +59,7 @@ func TestLangSection(t *testing.T) {
 }
 
 func TestComposerApps(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	snap := []store.HostSnapshot{{Name: "web1", ZabbixID: "1", Lang: &inventory.LangScan{

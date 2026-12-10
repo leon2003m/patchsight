@@ -8,6 +8,7 @@ import (
 // The headers that have a stored value to order by are sort links in both tables;
 // an unknown key is the default order.
 func TestVulnsSortKeyHeaders(t *testing.T) {
+	t.Parallel()
 	e := locationEnv(t)
 	for _, tc := range []struct {
 		path string

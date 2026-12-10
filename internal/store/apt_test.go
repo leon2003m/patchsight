@@ -8,6 +8,7 @@ import (
 )
 
 func TestHostAptsUsableAndCandidates(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	up := []inventory.Upgradable{
@@ -53,6 +54,7 @@ func TestHostAptsUsableAndCandidates(t *testing.T) {
 }
 
 func TestHostAptScopedHidesOtherTenants(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{

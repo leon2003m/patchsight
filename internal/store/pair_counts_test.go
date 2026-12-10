@@ -10,6 +10,7 @@ import (
 // containerPairCounts reads the (CVE, digest) combinations that the pairs reach: the same counts as
 // the sum over the containers of each host of the findings of the CVE in the image.
 func TestContainerPairCountsEqualsRows(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{

@@ -30,6 +30,7 @@ func langScan(clock time.Time, truncated bool, eco ...string) *inventory.LangSca
 // A lang gap copies every ecosystem to pkg_last_good; the recovery must delete
 // them all (composer is neither pypi nor npm).
 func TestHistoryLangGapRecoveryLeavesNoLastGood(t *testing.T) {
+	t.Parallel()
 	s, clock := histPkgStore(t, true)
 	all := []string{"pypi", "a", "npm", "b", "composer", "c"}
 	mustSnap(t, s, HostSnapshot{Name: "h", ZabbixID: "1", Packages: debs("x", "1"), Lang: langScan(*clock, false, all...)})
@@ -49,6 +50,7 @@ func TestHistoryLangGapRecoveryLeavesNoLastGood(t *testing.T) {
 // A composer package that did not change over a lang gap is no change at the
 // recovery (the copy of the last good list holds it).
 func TestHistoryLangGapNoPhantomComposerChange(t *testing.T) {
+	t.Parallel()
 	s, clock := histPkgStore(t, true)
 	all := []string{"pypi", "a", "composer", "c"}
 	mustSnap(t, s, HostSnapshot{Name: "h", ZabbixID: "1", Packages: debs("x", "1"), Lang: langScan(*clock, false, all...)})
@@ -64,6 +66,7 @@ func TestHistoryLangGapNoPhantomComposerChange(t *testing.T) {
 
 // The migration removes orphan rows that an older build left behind.
 func TestMigrationDropsOrphanLastGood(t *testing.T) {
+	t.Parallel()
 	s, _ := histPkgStore(t, true)
 	mustSnap(t, s, HostSnapshot{Name: "h", ZabbixID: "1", Packages: debs("x", "1")})
 	var id int64

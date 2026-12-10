@@ -6,6 +6,7 @@ import "testing"
 // older build) is healed by the next snapshot of the host even when the container
 // hash did not change. The healing row is a baseline: no event, no transition.
 func TestDeployGapDigestMismatchHealsOnSnapshot(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	c := gapCtr("web-01", 0)
 	e.snap(host("host001.example.org", c))
@@ -32,6 +33,7 @@ func TestDeployGapDigestMismatchHealsOnSnapshot(t *testing.T) {
 // HistoryHealDeploys (migration 0100's text) repairs every shape of drift, keeps
 // rows that match, writes no event, and a second run writes nothing.
 func TestHistoryHealDeploys(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	const h = "host001.example.org"
 	e.snap(host(h, gapCtr("web-01", 0), gapCtr("web-02", 1), gapCtr("web-03", 2)), host("host002.example.org", gapCtr("web-09", 3)))
@@ -91,6 +93,7 @@ func TestHistoryHealDeploys(t *testing.T) {
 
 // A history that is switched off does nothing.
 func TestHistoryHealDeploysDisabled(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, false)
 	if n, err := e.s.HistoryHealDeploys(e.ctx); err != nil || n != 0 {
 		t.Fatalf("n=%d err=%v", n, err)

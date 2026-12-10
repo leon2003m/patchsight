@@ -3,28 +3,32 @@
 #   <container_name>\t<image_ref>\t<image_digest>\t<compose_project>\t<state>\t<compose_working_dir>\t<compose_config_files>\t<image_id>
 # compose_working_dir and compose_config_files are the Docker labels
 # com.docker.compose.project.working_dir and com.docker.compose.project.config_files
-# (empty for a container without them). image_id is the local image ID (sha256:...):
-# it links a container to its block in patchsight.docker.image.pkgs.
+# (empty for a container without them). image_id is the local image ID (sha256:...).
 # PatchSight also accepts the older five-, six- and seven-field lines.
 #
-# Where the data comes from (first match wins):
-#   1. the PatchSight Docker info service: the unix socket /run/patchsight/docker.sock (units
-#      pw-docker-info.socket and pw-docker-info.service, binary cmd/pw-docker-info). It answers with
-#      fixed fields only (container list, compose labels, RepoDigests). It never returns container
-#      environment variables, mounts or other inspect data. This is the secure way.
-#      PW_DOCKER_INFO_SOCK moves the socket path (for tests). The script needs curl for it.
-#   2. INSECURE, legacy: a Docker API proxy in /etc/patchsight/docker-host (one line, e.g.
-#      tcp://127.0.0.1:2375) or the PW_DOCKER_HOST env var. A generic proxy lets every local user
-#      read the environment variables of all containers (secrets) with container inspect. The
-#      script prints a warning on stderr. Move to the info service.
-#   3. the docker CLI default (the zabbix user then needs docker access = root: do not do that).
+# Where the data comes from (first match wins). Only two read-only list calls reach Docker:
+# GET /containers/json?all=1 and GET /images/json. The script needs curl and jq for both paths.
+#   1. the Docker socket proxy: the unix socket /run/patchsight-docker/docker.sock. The playbook
+#      runs the maintained container wollomatic/socket-proxy there (unit pw-docker-proxy.service).
+#      The proxy lets only GET of the two list endpoints through; every other call gets 403 or 405
+#      (no container inspect, no archive, no exec, no POST). Only the group of the zabbix user can
+#      open the socket. PW_DOCKER_SOCK moves the socket path (for tests).
+#   2. legacy: a Docker API proxy in /etc/patchsight/docker-host (one line, tcp://host:port or
+#      unix:///path) or the PW_DOCKER_HOST env var. The script sends the same two list calls. A
+#      generic proxy that allows container inspect lets every local user read the environment
+#      variables of all containers (secrets), so the script prints a warning on stderr.
+# The list answers hold more than the script needs (Command, Labels, Mounts, network settings). jq
+# keeps only these fields and drops the rest at once: container name, image reference, image ID,
+# state, the three compose labels below and the RepoDigests of the image. Nothing else is printed.
+# No source: a host with a container runtime (also the docker CLI or docker.sock alone) fails,
+# so it is "not covered" (see below). The script never reads docker.sock directly.
 # Do NOT give the zabbix user docker-group membership (= root).
 #
 # Hosts without any container runtime get just the header (empty inventory). A
-# docker host whose daemon cannot be reached makes the script fail rather than
-# report an empty list, which would hide drift. So does a host WITHOUT the
-# docker CLI that has another container runtime (podman, containerd/nerdctl,
-# CRI-O, k3s/crictl, LXD/incus, or a docker daemon or socket without the CLI):
+# proxy or daemon that cannot be reached makes the script fail rather than
+# report an empty list, which would hide drift. So does a host WITHOUT a proxy
+# that has a container runtime (docker CLI, docker daemon or socket, podman,
+# containerd/nerdctl, CRI-O, k3s/crictl, LXD/incus):
 # this script cannot list those containers, and an empty list would read as
 # "no containers". Failing prints no "#pw-v1" header, so PatchSight marks the
 # host as not covered. Signals (any one is enough): a binary in the usual bin
@@ -41,7 +45,11 @@
 # (lab/scripts/test-pw-docker-runtimes.sh).
 #
 # image_digest = the RepoDigest (sha256:...) of the *running* image, preferring
-# the digest whose repository matches the image_ref; empty if built locally.
+# the digest whose repository matches the image_ref; empty if built locally (then PatchSight
+# shows the container as not covered: the image is in no registry, so it is not scanned).
+# When the tag of a container has moved to a newer image, Docker lists the image ID as the
+# image of the container. The script then takes the repository of a RepoDigest of the
+# running image as image_ref, so the scan still checks what runs.
 set -euo pipefail
 export LC_ALL=C
 
@@ -73,7 +81,7 @@ guest_proc() {
 
 other_runtime() {
   local root=${PW_ROOT:-} proc=${PW_PROC_DIR:-/proc} b d s c p
-  for b in podman nerdctl ctr crictl k3s k0s microk8s lxd incus runc crun dockerd docker-containerd; do
+  for b in docker podman nerdctl ctr crictl k3s k0s microk8s lxd incus runc crun dockerd docker-containerd; do
     if p=$(command -v "$b" 2>/dev/null) && ! { [ "$b" = lxd ] && lxd_stub "$p"; }; then echo "binary $b"; return 0; fi
     for d in /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin /bin /sbin /snap/bin /opt/bin; do
       if [ -x "$root$d/$b" ] && ! { [ "$b" = lxd ] && lxd_stub "$root$d/$b"; }; then echo "binary $d/$b"; return 0; fi
@@ -99,86 +107,109 @@ other_runtime() {
 }
 
 
-info_sock=${PW_DOCKER_INFO_SOCK:-/run/patchsight/docker.sock}
+proxy_sock=${PW_DOCKER_SOCK:-/run/patchsight-docker/docker.sock}
 clean() { printf '%s' "$1" | tr -d '\000-\037\177'; }   # strip control chars (incl. tab/newline)
 
 # emit <name> <ref> <imgid> <project> <state> <workdir> <cfgfiles> <repodigests>: one output row.
-# repodigests: the RepoDigests of the image, one per line.
+# repodigests: the RepoDigests of the image, separated by spaces.
 emit() {
-  local name=$1 ref=$2 imgid=$3 project=$4 state=$5 workdir=$6 cfgfiles=$7 rds=$8 imgid2 repo digest rd
+  local name=$1 ref=$2 imgid=$3 project=$4 state=$5 workdir=$6 cfgfiles=$7 imgid2 repo digest rd rds=()
+  read -r -a rds <<<"$8"   # no glob expansion, unlike an unquoted $8
   name=$(clean "${name#/}"); ref=$(clean "$ref"); project=$(clean "$project"); state=$(clean "$state")
   workdir=$(clean "$workdir"); cfgfiles=$(clean "$cfgfiles"); imgid2=$(clean "$imgid")
   case "$imgid2" in sha256:[0-9a-f]*) ;; *) imgid2="" ;; esac
+  # The tag moved to a newer image: Docker lists the image ID. Use the repository of a RepoDigest.
+  if [[ $ref =~ ^(sha256:)?[0-9a-f]{64}$ ]]; then
+    for rd in "${rds[@]}"; do
+      case "$rd" in *@sha256:*) ref=${rd%@*}; break ;; esac
+    done
+  fi
   # repository part of the reference: drop @digest, then a :tag after the last '/'
   repo=${ref%%@*}
   case "${repo##*/}" in *:*) repo=${repo%:*} ;; esac
   digest=""
-  while IFS= read -r rd; do
-    [ -n "$rd" ] || continue
+  for rd in "${rds[@]}"; do
     [ -n "$digest" ] || digest=${rd#*@}            # fallback: first digest
     case "$rd" in "$repo"@*) digest=${rd#*@}; break ;; esac
-  done <<<"$rds"
+  done
   case "$digest" in sha256:[0-9a-f]*) ;; *) digest="" ;; esac
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ref" "$digest" "$project" "$state" "$workdir" "$cfgfiles" "$imgid2"
 }
 
-# The info service: a unix socket with fixed answers (see the header). The list is read before
-# anything is printed, so a failed call gives no header and never an empty list.
-if [ -S "$info_sock" ]; then
-  command -v curl >/dev/null 2>&1 || { echo "curl is needed for the PatchSight Docker info service" >&2; exit 1; }
-  info() { curl --silent --show-error --fail --max-time 60 --unix-socket "$info_sock" "http://pw$1"; }
-  list=$(info "/v1/containers?format=tsv")
-  body=""
-  # service fields: id name image image_id state project working_dir config_files (US separated)
-  while IFS=$'\x1f' read -r _ name ref imgid state project workdir cfgfiles; do
-    [ -n "$name" ] || continue
-    rds=""
-    case "$imgid" in sha256:[0-9a-f]*) rds=$(info "/v1/images/$imgid/repodigests?format=text" 2>/dev/null || true) ;; esac
-    body+=$(emit "$name" "$ref" "$imgid" "$project" "$state" "$workdir" "$cfgfiles" "$rds")$'\n'
-  done <<<"$list"
-  printf '#pw-v1 docker\n'
-  [ -z "$body" ] || printf '%s' "$body"
-  exit 0
+# The jq filter keeps only the needed fields of the two list answers (input 1: images, input 2:
+# containers) and drops everything else (Command, Labels except compose, Mounts, ...). Output: one
+# line per container, fields separated by US (0x1f): name image image_id state project working_dir
+# config_files repodigests (space separated). Tab is IFS whitespace, so `read` would collapse an
+# empty compose project. An answer that is not a list stops jq with an error.
+# shellcheck disable=SC2016 # $imgs, $cs and $rd are jq variables
+filter='[inputs] as [$imgs, $cs]
+| if ($imgs | type) != "array" or ($cs | type) != "array" then error("Docker answer is not a list") else . end
+| ($imgs | map({key: (.Id // "" | tostring),
+                value: ((.RepoDigests // []) | map(select(type == "string" and test("^[^\\s@]{1,255}@sha256:[0-9a-f]{64}$"))) | join(" "))})
+         | from_entries) as $rd
+| $cs[]
+| (.Labels // {}) as $l
+| [((.Names // [])[0] // "" | tostring | ltrimstr("/")), .Image, .ImageID, .State,
+   $l["com.docker.compose.project"], $l["com.docker.compose.project.working_dir"],
+   $l["com.docker.compose.project.config_files"], $rd[.ImageID // "" | tostring]]
+| map(. // "" | tostring | explode | map(select(. >= 32 and . != 127)) | implode) | join("\u001f")'
+
+# Pick the source. Decide before anything is printed: a failure must not carry the header.
+base="" sock=""
+if [ -S "$proxy_sock" ]; then
+  sock=$proxy_sock base=http://docker
+else
+  legacy="" from=""
+  if [ -n "${PW_DOCKER_HOST:-}" ]; then
+    legacy=$PW_DOCKER_HOST from=PW_DOCKER_HOST
+  elif [ -r /etc/patchsight/docker-host ]; then
+    legacy=$(head -n1 /etc/patchsight/docker-host) from=/etc/patchsight/docker-host
+  elif [ -r /etc/patchwarden/docker-host ]; then
+    echo "/etc/patchwarden/docker-host is no longer read: move it to /etc/patchsight/docker-host" >&2
+    exit 1
+  fi
+  if [ -n "$from" ]; then
+    echo "WARNING: legacy Docker access through $from: a generic Docker API proxy can let its users read container environment variables. Use the PatchSight Docker socket proxy (playbooks/agent-install.yml) instead." >&2
+    case "$legacy" in
+      tcp://?*) base=http://${legacy#tcp://} ;;
+      unix:///?*) sock=${legacy#unix://} base=http://docker ;;
+      *) echo "$from: only tcp://host:port and unix:///path are supported" >&2; exit 1 ;;
+    esac
+  fi
 fi
 
-# Decide before anything is printed: a failure must not carry the header.
-if ! command -v docker >/dev/null 2>&1; then
+if [ -z "$base" ]; then
   if found=$(other_runtime); then
-    echo "container runtime present but no docker CLI ($found): containers cannot be inventoried" >&2
+    echo "container runtime present ($found) but no PatchSight Docker socket proxy at $proxy_sock: containers cannot be inventoried" >&2
     exit 3
   fi
   printf '#pw-v1 docker\n'
   exit 0
 fi
 
-if [ -n "${PW_DOCKER_HOST:-}" ]; then
-  export DOCKER_HOST="$PW_DOCKER_HOST"
-  echo "WARNING: insecure Docker access: PW_DOCKER_HOST lets its users read container environment variables. Install pw-docker-info instead." >&2
-elif [ -r /etc/patchsight/docker-host ]; then
-  DOCKER_HOST=$(head -n1 /etc/patchsight/docker-host)
-  export DOCKER_HOST
-  echo "WARNING: insecure Docker access: /etc/patchsight/docker-host lets its users read container environment variables. Install pw-docker-info instead." >&2
-elif [ -r /etc/patchwarden/docker-host ]; then
-  echo "/etc/patchwarden/docker-host is no longer read: move it to /etc/patchsight/docker-host" >&2
-  exit 1
-fi
+for t in curl jq; do
+  command -v "$t" >/dev/null 2>&1 || { echo "$t is needed to read the container list" >&2; exit 1; }
+done
+api() {
+  if [ -n "$sock" ]; then
+    curl --silent --show-error --fail --max-time 60 --unix-socket "$sock" "$base$1"
+  else
+    curl --silent --show-error --fail --max-time 60 "$base$1"
+  fi
+}
 
-# Plain assignment so a failing docker call aborts the script (set -e); a
-# process substitution would swallow the error.
-list=$(docker container ls -a -q --no-trunc)
-[ -n "$list" ] || { printf '#pw-v1 docker\n'; exit 0; }
-mapfile -t ids <<<"$list"
+# Plain assignments so a failing call aborts the script (set -e). The container list must work.
+# The image list only adds the digests: without it every container has no digest and is shown as
+# not covered (never clean), so a failure there is a warning only.
+containers=$(api "/containers/json?all=1")
+images=$(api "/images/json") || { echo "WARNING: image list failed: no image digests" >&2; images='[]'; }
+rows=$(printf '%s\n%s\n' "$images" "$containers" | jq -n -r "$filter")
+unset containers images
 
-# Fields are separated by US (0x1f), not tab: tab is IFS whitespace, so `read` would collapse
-# an empty compose project (containers started with plain `docker run`) and shift the state.
-# The header comes after the last call that can fail: the list is captured
-# first, so a failed run never delivers a header with a partial list.
-body=$(docker container inspect \
-  --format '{{.Name}}{{"\x1f"}}{{.Config.Image}}{{"\x1f"}}{{.Image}}{{"\x1f"}}{{index .Config.Labels "com.docker.compose.project"}}{{"\x1f"}}{{.State.Status}}{{"\x1f"}}{{index .Config.Labels "com.docker.compose.project.working_dir"}}{{"\x1f"}}{{index .Config.Labels "com.docker.compose.project.config_files"}}' \
-  "${ids[@]}" |
-while IFS=$'\x1f' read -r name ref imgid project state workdir cfgfiles; do
-  rds=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$imgid" 2>/dev/null || true)
-  emit "$name" "$ref" "$imgid" "$project" "$state" "$workdir" "$cfgfiles" "$rds"
-done)
+body=""
+while IFS=$'\x1f' read -r name ref imgid state project workdir cfgfiles rds; do
+  [ -n "$name" ] || continue
+  body+=$(emit "$name" "$ref" "$imgid" "$project" "$state" "$workdir" "$cfgfiles" "$rds")$'\n'
+done <<<"$rows"
 printf '#pw-v1 docker\n'
-[ -z "$body" ] || printf '%s\n' "$body"
+[ -z "$body" ] || printf '%s' "$body"

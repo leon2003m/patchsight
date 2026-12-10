@@ -14,6 +14,7 @@ import (
 // A container finding shows a first-seen date on /vulns and on the CVE page; one that
 // was already running when recording started says so.
 func TestContainerFirstSeenShown(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	e.st.SetHistory(store.HistoryOptions{Enabled: true})
 	ctx := context.Background()
@@ -46,6 +47,7 @@ func TestContainerFirstSeenShown(t *testing.T) {
 
 // The same date on the container rows of the host's Vulnerabilities tab.
 func TestContainerFirstSeenOnHostFindingsTab(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	e.st.SetHistory(store.HistoryOptions{Enabled: true})
 	ctx := context.Background()

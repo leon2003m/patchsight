@@ -68,6 +68,7 @@ func gotStats(t *testing.T, s *Store) map[string][2]int {
 }
 
 func TestPackageStatsEqualRecomputation(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	gen := time.Now().UTC()
@@ -109,6 +110,7 @@ func TestPackageStatsEqualRecomputation(t *testing.T) {
 }
 
 func TestPackageStatsBackfillAtOpen(t *testing.T) {
+	t.Parallel()
 	s := pkgFixture(t)
 	want := gotStats(t, s)
 	if _, err := s.db.Exec(`DELETE FROM package_stats_meta; DELETE FROM package_stats; DELETE FROM package_search`); err != nil {
@@ -127,6 +129,7 @@ func invString(inv PackageInventory) string { return fmt.Sprintf("%+v", inv) }
 // The indexed path must answer exactly like the grouped scan (same host set via a
 // tenant scope that covers every host) for every sort, direction, kind and query.
 func TestPackageInventoryFastEqualsScan(t *testing.T) {
+	t.Parallel()
 	s := pkgFixture(t)
 	ctx := context.Background()
 	both := TenantScope("a", "b")
@@ -164,6 +167,7 @@ func TestPackageInventoryFastEqualsScan(t *testing.T) {
 // A host list that aged into stale after the snapshot changes the usable set:
 // the indexed path steps aside and the numbers stay correct.
 func TestPackageInventoryFastFallsBackOnChangedHostSet(t *testing.T) {
+	t.Parallel()
 	s := pkgFixture(t)
 	ctx := context.Background()
 	want, _ := s.PackageInventoryScoped(ctx, TenantScope("a", "b"), PackageFilter{Query: "curl"})
@@ -181,6 +185,7 @@ func TestPackageInventoryFastFallsBackOnChangedHostSet(t *testing.T) {
 
 // package_stats is fleet-wide; a restricted scope must never see it.
 func TestPackageStatsDoNotLeakAcrossScopes(t *testing.T) {
+	t.Parallel()
 	s := pkgFixture(t)
 	ctx := context.Background()
 	for _, q := range []string{"", "bonly", "ssl"} {
@@ -214,6 +219,7 @@ func TestPackageStatsDoNotLeakAcrossScopes(t *testing.T) {
 
 // Every sort key walks its index: no temp b-tree for ORDER BY.
 func TestPackageStatsQueryPlansUseIndexOrder(t *testing.T) {
+	t.Parallel()
 	s := pkgFixture(t)
 	for _, key := range append([]string{""}, PackageSortKeys...) {
 		for _, desc := range []bool{false, true} {

@@ -100,6 +100,7 @@ func sortedOracle(gs []CVEGroup, spec CVESpec) []CVEGroup {
 
 // The CVE view of the summary tables equals the grouping of every finding in Go.
 func TestListCVEPageEqualsOracle(t *testing.T) {
+	t.Parallel()
 	s := cveWorld(t)
 	ctx := context.Background()
 	filters := []CombinedFilter{

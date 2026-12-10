@@ -8,6 +8,7 @@ import (
 
 // The container image keys "digest", "scan" and "findings" order all images, both ways.
 func TestContainerInventorySortKeys(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, false)
 	d1, d2, d3, d4 := imgDig(1), imgDig(2), imgDig(3), imgDig(4)
 	e.snap(host("a",

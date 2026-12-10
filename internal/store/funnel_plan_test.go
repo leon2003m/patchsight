@@ -11,6 +11,7 @@ import (
 // the table. The indexes are not covering for SQLite (tier_rank and hasfix are
 // generated columns), so the test does not ask for that.
 func TestFunnelUpdatesPlan(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	p := plan(t, s, funnelUpdatesSQL(), "", "", `["*"]`, `[]`, 0.1)
 	noScan(t, "funnel updates", p, "g", "finding_groups")
@@ -23,6 +24,7 @@ func TestFunnelUpdatesPlan(t *testing.T) {
 
 // The severity counts come from the small count tables.
 func TestFunnelSeverityPlan(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	f := funnelFilter(CombinedFilter{FindingFilter: FindingFilter{scope: AllScope}})
 	_, a9 := f.where(false)
@@ -35,6 +37,7 @@ func TestFunnelSeverityPlan(t *testing.T) {
 // On the mixed world (inactive kernels, container hosts, assessments, images) the
 // funnel holds exactly the findings of the list, for every host filter and scope.
 func TestFunnelHoldsEveryFinding(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	for _, sc := range []Scope{AllScope, TenantScope("a"), TenantScope("a", "b")} {

@@ -9,6 +9,7 @@ import (
 // The severity counts of a funnel of the whole scope come from the rollup; with the host list
 // of the scope given (the path of a subnet filter) they come from the count tables of the hosts.
 func TestFunnelSeveritiesRollupEqualsCountTables(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	for _, sc := range []Scope{AllScope, TenantScope("a"), TenantScope("a", "b"), TenantScope("b")} {

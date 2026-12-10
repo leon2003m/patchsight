@@ -168,6 +168,7 @@ var blockedPrefixes = func() []netip.Prefix {
 		"224.0.0.0/4", "240.0.0.0/4",
 		"::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8", "2001:db8::/32", "100::/64",
 		"fec0::/10", "64:ff9b:1::/48", "2001::/32", "::/96", "192.88.99.0/24",
+		"::ffff:0:0:0/96", // deprecated IPv4-translated form (RFC 2765)
 	} {
 		ps = append(ps, netip.MustParsePrefix(s))
 	}
@@ -176,7 +177,8 @@ var blockedPrefixes = func() []netip.Prefix {
 
 // BlockedIP reports whether an address is not a public unicast address:
 // loopback, private, link-local, ULA, CGNAT, multicast, unspecified, reserved
-// and the IPv6 forms that embed an IPv4 address (mapped, NAT64, 6to4).
+// and the IPv6 forms that embed an IPv4 address (mapped, translated, NAT64,
+// 6to4).
 func BlockedIP(ip net.IP) bool {
 	a, ok := netip.AddrFromSlice(ip)
 	if !ok {
@@ -270,6 +272,13 @@ func (f *Fetcher) dial(ctx context.Context, network, addr string) (net.Conn, err
 	return nil, errors.New("connection failed")
 }
 
+// portOK reports whether the URL uses the default port of its scheme (or no
+// port). Article fetches and every redirector hop use the same rule.
+func (f *Fetcher) portOK(u *url.URL) bool {
+	p := u.Port()
+	return p == "" || f.AnyPort || (u.Scheme == "https" && p == "443") || (u.Scheme == "http" && p == "80")
+}
+
 func (f *Fetcher) check(u *url.URL) error {
 	if u.User != nil {
 		return errors.New("credentials in URL")
@@ -277,7 +286,7 @@ func (f *Fetcher) check(u *url.URL) error {
 	if u.Scheme != "https" && !(u.Scheme == "http" && f.AllowHTTP) {
 		return &NotAllowedError{Domain: u.Hostname(), Reason: "scheme"}
 	}
-	if p := u.Port(); p != "" && !f.AnyPort && !(u.Scheme == "https" && p == "443") && !(u.Scheme == "http" && p == "80") {
+	if !f.portOK(u) {
 		return &NotAllowedError{Domain: u.Hostname(), Reason: "port"}
 	}
 	if !f.Domains.Allows(u) {
@@ -354,6 +363,9 @@ func (f *Fetcher) Resolve(ctx context.Context, u *url.URL) (*url.URL, error) {
 		}
 		if cur.Scheme != "https" && !(cur.Scheme == "http" && f.AllowHTTP) {
 			return nil, &NotAllowedError{Domain: cur.Hostname(), Reason: "scheme", Via: via}
+		}
+		if !f.portOK(cur) {
+			return nil, &NotAllowedError{Domain: cur.Hostname(), Reason: "port", Via: via}
 		}
 		isRedir := f.IsRedirector(cur)
 		if !isRedir {

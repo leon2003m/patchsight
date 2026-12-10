@@ -67,6 +67,7 @@ func srcLinuxFinding(pkg, ver, id string) Finding {
 // keeps its normal tier and stays under kernel=active; a CVE on kernel and user-space binaries of the same
 // build keeps its tier too (the group is the counting unit, false alarm preferred); kernel-only is marked.
 func TestContainerUserSpaceBinariesKeepTier(t *testing.T) {
+	t.Parallel()
 	v := "6.8.0-87.88"
 	pkgs := []inventory.Package{
 		{Name: "linux-image-6.8.0-87-generic", Version: v, Arch: "amd64", SourceName: "linux", SourceVersion: v},
@@ -106,6 +107,7 @@ func TestContainerUserSpaceBinariesKeepTier(t *testing.T) {
 }
 
 func TestIsContainerNoEffectPackage(t *testing.T) {
+	t.Parallel()
 	for n, want := range map[string]bool{
 		"linux-image-6.8.0-87-generic": true, "linux-modules-extra-6.8.0-87-generic": true, "linux-headers-6.8.0-87": true,
 		"proxmox-kernel-6.8.12-4-pve-signed": true, "pve-headers-6.2.16-3-pve": true,
@@ -120,6 +122,7 @@ func TestIsContainerNoEffectPackage(t *testing.T) {
 // A host that reports a container type: every kernel build and its sibling binaries are marked, whatever the
 // reboot flag says (even true or unknown); nothing is hidden; the other packages are untouched.
 func TestContainerKernelMarked(t *testing.T) {
+	t.Parallel()
 	yes, no := true, false
 	for _, reboot := range []*bool{nil, &yes, &no} {
 		s := containerEnv(t, "docker", reboot, kernelPkgs(), withoutTools(kernelFindings(3)))
@@ -168,6 +171,7 @@ func TestContainerKernelMarked(t *testing.T) {
 
 // Not a container, unknown, and an unlisted value keep today's behaviour.
 func TestContainerOnlyWithPositiveReport(t *testing.T) {
+	t.Parallel()
 	no := false
 	for _, virt := range []string{"", "none", "kvm", "LXC", "weird-container"} {
 		s := containerEnv(t, virt, &no, kernelPkgs(), withoutTools(kernelFindings(3)))
@@ -209,6 +213,7 @@ func TestContainerOnlyWithPositiveReport(t *testing.T) {
 }
 
 func TestContainerHeadersAndModulesOnlyHost(t *testing.T) {
+	t.Parallel()
 	// a container with only linux-headers/linux-modules (no image package) and findings from the source
 	pkgs := []inventory.Package{
 		{Name: "linux-headers-6.8.0-87-generic", Version: srcNew, Arch: "amd64", SourceName: "linux", SourceVersion: srcNew},
@@ -229,6 +234,7 @@ func TestContainerHeadersAndModulesOnlyHost(t *testing.T) {
 }
 
 func TestIsKernelPackage(t *testing.T) {
+	t.Parallel()
 	for n, want := range map[string]bool{
 		"linux-image-6.8.0-87-generic": true, "linux-image-unsigned-6.8.0-87-generic": true, "linux-modules-extra-6.8.0-87-generic": true,
 		"linux-headers-6.8.0-87": true, "linux-tools-6.8.0-87-generic": true, "linux-cloud-tools-6.8.0-87": true,
@@ -245,6 +251,7 @@ func TestIsKernelPackage(t *testing.T) {
 
 // Tenant scoping of the new store methods: a host outside the scope is not a container for the caller.
 func TestContainerScoped(t *testing.T) {
+	t.Parallel()
 	s := containerEnv(t, "lxc", nil, kernelPkgs(), kernelFindings(1))
 	ctx := context.Background()
 	for _, c := range []struct {

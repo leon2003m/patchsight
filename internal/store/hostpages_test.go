@@ -48,6 +48,7 @@ func bigHost(t *testing.T, s *Store, n int) {
 }
 
 func TestHostFindingsPageInSQL(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	bigHost(t, s, 3000)
 	ctx := context.Background()
@@ -98,6 +99,7 @@ func TestHostFindingsPageInSQL(t *testing.T) {
 
 // The union queries read one host through its indexes: no scan of a whole table.
 func TestHostPageQueryPlans(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	bigHost(t, s, 500)
 	ctx := context.Background()
@@ -142,6 +144,7 @@ func TestHostPageQueryPlans(t *testing.T) {
 
 // The version columns sort like dpkg orders versions, not as text.
 func TestHostVersionSortIsVersionAware(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	rows, err := s.db.QueryContext(ctx, `SELECT v FROM (SELECT '1.9' AS v UNION ALL SELECT '1.10' UNION ALL SELECT '1:0.5' UNION ALL SELECT '1.0~rc1' UNION ALL SELECT '1.0' UNION ALL SELECT '1.0-1+deb12u2' UNION ALL SELECT '1.0-1+deb12u10') ORDER BY v COLLATE debver`)

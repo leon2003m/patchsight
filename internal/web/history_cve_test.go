@@ -117,6 +117,7 @@ func (e *histEnv) get(t *testing.T, h map[string][]string, path string, want int
 }
 
 func TestHistoryCVEPage(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	b := e.get(t, histA, "/history/cve?id=CVE-2026-5000", 200)
 	for _, s := range []string{"First seen", "alpha-1", "alpha-2", "Data of the chart", `class="hchart"`, "Lives per host", "Lives per container"} {
@@ -158,6 +159,7 @@ func TestHistoryCVEPage(t *testing.T) {
 }
 
 func TestHistoryCVELeak(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	for _, p := range []string{
 		"/history/cve?id=CVE-2026-5001", "/history/cve?id=CVE-2026-5001&mode=exposed", "/history/cve?id=CVE-2026-5001&date=" + e.day(3),
@@ -192,6 +194,7 @@ func TestHistoryCVELeak(t *testing.T) {
 }
 
 func TestHistoryCVEDate(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	// day 4: alpha-3 exists but was never scanned: unknown, never clean
 	b := e.get(t, histA, "/history/cve?id=CVE-2026-5000&date="+e.day(4), 200)
@@ -251,6 +254,7 @@ func histRows(b, from, to string) []string {
 }
 
 func TestHistoryCVESorting(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	date := "&date=" + e.day(4)
 	for _, tc := range []struct {
@@ -313,6 +317,7 @@ func TestHistoryCVESorting(t *testing.T) {
 }
 
 func TestHistoryDayPage(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	b := e.get(t, histA, "/history/day?date="+e.day(4), 200)
 	for _, s := range []string{"alpha-1", "alpha-2", "alpha-3", "unknown", "not scanned yet", "latest earlier snapshot", "Open findings per host"} {
@@ -349,6 +354,7 @@ func TestHistoryDayPage(t *testing.T) {
 // store.HistoryAsOf (proved equal to the true state by TestHistoryOracle in the
 // store tests), and the unknown list is exactly its Unknown entries.
 func TestHistoryCVEPageEqualsStore(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -427,6 +433,7 @@ func sameSet(a, b []string) bool {
 }
 
 func TestHistoryChartShape(t *testing.T) {
+	t.Parallel()
 	c := buildHistChart(nil, 1, 0)
 	if !c.Empty {
 		t.Error("no days: empty chart")
@@ -452,6 +459,7 @@ func TestHistoryChartShape(t *testing.T) {
 // pattern only, no literal colours and nothing that reads as red/orange/green
 // (the series differ by pattern and dash, not hue).
 func TestHistoryChartPalette(t *testing.T) {
+	t.Parallel()
 	css, err := os.ReadFile("static/style.css")
 	if err != nil {
 		t.Fatal(err)

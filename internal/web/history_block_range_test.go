@@ -9,6 +9,7 @@ import (
 // A severity block carries the last total, the last day, the range and the day the change is
 // measured against; an empty series carries none of them.
 func TestTierBlockRangeFields(t *testing.T) {
+	t.Parallel()
 	day := func(n int, tiers ...int) store.HistTrendDay {
 		d := store.HistTrendDay{Day: int64(n) * 86400}
 		copy(d.Tier[:], tiers)

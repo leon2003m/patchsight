@@ -7,6 +7,7 @@ import (
 
 // The migration makes only the "not in registry" failures due again.
 func TestHarborMissingRetryMigration(t *testing.T) {
+	t.Parallel()
 	s, err := Open(t.TempDir() + "/t.db")
 	if err != nil {
 		t.Fatal(err)

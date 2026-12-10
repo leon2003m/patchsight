@@ -58,6 +58,7 @@ func fwMatchWeb(t *testing.T, match bool) *leakEnv {
 }
 
 func TestFirmwareMatchingPageAndHostCard(t *testing.T) {
+	t.Parallel()
 	e := fwMatchWeb(t, true)
 	code, body := e.get(t, uAViewer, "/firmware/matching")
 	if code != http.StatusOK {
@@ -89,6 +90,7 @@ func TestFirmwareMatchingPageAndHostCard(t *testing.T) {
 }
 
 func TestFirmwareMatchingConfirmRoles(t *testing.T) {
+	t.Parallel()
 	e := fwMatchWeb(t, true)
 	form := url.Values{"tenant": {"a"}, "kind": {"bmc"}, "vendor": {"Dell Inc."}, "model": {"IPMI product id 256"}, "part": {"o"}, "cpe_vendor": {"dell"}, "cpe_product": {"idrac9_firmware"}}
 	for name, h := range map[string]http.Header{"a-viewer": uAViewer, "g-viewer": uGViewer} {
@@ -131,6 +133,7 @@ func TestFirmwareMatchingConfirmRoles(t *testing.T) {
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 func TestFirmwareMatchingOffByDefault(t *testing.T) {
+	t.Parallel()
 	e := fwMatchWeb(t, false)
 	if code, _ := e.get(t, uGViewer, "/firmware/matching"); code != http.StatusNotFound {
 		t.Errorf("page with the switch off: %d, want 404", code)

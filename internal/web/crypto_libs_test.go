@@ -11,6 +11,7 @@ import (
 )
 
 func TestCryptoLibrariesPages(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{
 		{Name: "host-a", ZabbixID: "1", Packages: []inventory.Package{pk("libssl3", "3.0.11-1~deb12u2", "openssl"), pk("curl", "7.1", "curl")}},

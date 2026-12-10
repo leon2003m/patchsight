@@ -8,6 +8,7 @@ import (
 
 // A rematch of an advisory finding keeps its first_seen; a new finding gets the time of the match.
 func TestAdvisoryMatchesKeepFirstSeen(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newAdvEnv(t, true)
 	s := e.s

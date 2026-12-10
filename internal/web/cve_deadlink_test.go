@@ -12,6 +12,7 @@ import (
 // installed and rescanned the CVE has no finding left in scope: /cves/{id} must not
 // be a dead end for the CVE ids that the proposal page of the same viewer lists.
 func TestProposalCVELinksAreNotDeadEndsAfterFix(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	p := withProposal(t, e)
 	ctx := context.Background()

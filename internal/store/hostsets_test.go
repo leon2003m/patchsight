@@ -10,6 +10,7 @@ import (
 // side: they must list every (host, name, version) key and every distinct name, honour the host
 // filter and treat a nil filter as "all hosts".
 func TestHostSetKeysAndPkgNames(t *testing.T) {
+	t.Parallel()
 	o := orphanSet{
 		"h1": &orphanHost{names: map[string]bool{"a": true, "b": true}, nv: map[[2]string]bool{{"a", "1"}: true, {"b", "2"}: true}},
 		"h2": &orphanHost{names: map[string]bool{"a": true}, nv: map[[2]string]bool{{"a", "3"}: true}},

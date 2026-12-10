@@ -53,6 +53,7 @@ func rankedFixture(t *testing.T) (*Store, map[string][]int64) {
 // A tenant sees only the proposals of its hosts, and the position and the open
 // total are relative to what it can see.
 func TestRankedProposalsAreScoped(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, ids := rankedFixture(t)
 	all, total, err := s.RankedProposalsPageScoped(ctx, AllScope, RankQuery{IncludeAll: true, Limit: 10})
@@ -101,6 +102,7 @@ func TestRankedProposalsAreScoped(t *testing.T) {
 // Every sort column orders in SQL over all rows, both directions, and the window
 // is cut after sorting.
 func TestRankedProposalsSortAndPage(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, _ := rankedFixture(t)
 	for _, col := range []string{RankSortRank, RankSortState, RankSortHost, RankSortID, RankSortUpdated, RankSortFix, RankSortCVEs, RankSortTier, RankSortTemplate} {
@@ -131,6 +133,7 @@ func TestRankedProposalsSortAndPage(t *testing.T) {
 // The rank row is dropped by the triggers whenever targets or state change, and
 // a rank computed from an older revision is not stored.
 func TestRankRowDroppedOnChangeAndStaleSaveRefused(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, ids := rankedFixture(t)
 	count := func() int {

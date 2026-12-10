@@ -36,6 +36,7 @@ func (e *imgEnv) wantSeen(at time.Time, sinceStart bool) {
 }
 
 func TestContainerFirstSeenBaselineIsLowerBound(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d := imgDig(1)
 	e.snap(host("a", ctr("web", d, "r/web", "")))
@@ -46,6 +47,7 @@ func TestContainerFirstSeenBaselineIsLowerBound(t *testing.T) {
 }
 
 func TestContainerFirstSeenNewDigestKeepsDate(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d1, d2 := imgDig(1), imgDig(2)
 	e.snap(host("a")) // known empty list: later containers are not baseline
@@ -62,6 +64,7 @@ func TestContainerFirstSeenNewDigestKeepsDate(t *testing.T) {
 }
 
 func TestContainerFirstSeenFixedThenBackIsNew(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d1, d2, d3 := imgDig(1), imgDig(2), imgDig(3)
 	e.snap(host("a"))
@@ -79,6 +82,7 @@ func TestContainerFirstSeenFixedThenBackIsNew(t *testing.T) {
 }
 
 func TestContainerFirstSeenRemovedAndReAdded(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d := imgDig(1)
 	e.snap(host("a"))
@@ -101,6 +105,7 @@ func TestContainerFirstSeenRemovedAndReAdded(t *testing.T) {
 }
 
 func TestContainerFirstSeenWithoutHistoryIsUnknown(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, false)
 	d := imgDig(1)
 	e.snap(host("a", ctr("web", d, "r/web", "")))
@@ -115,6 +120,7 @@ func TestContainerFirstSeenWithoutHistoryIsUnknown(t *testing.T) {
 // the page shows, in both directions and on every page; the stored dates follow the
 // writes (a new digest, a removed container, a failed scan).
 func TestFirstSeenSortMergesContainerAndHostDates(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d1, d2 := imgDig(1), imgDig(2)
 	hostFinding := func(h, id string) {
@@ -169,7 +175,7 @@ func TestFirstSeenSortMergesContainerAndHostDates(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					want := expectedPage(base.Findings, SortSeen, desc, pg[0], pg[1])
+					want := expectedPage(base.Findings, nil, SortSeen, desc, pg[0], pg[1])
 					if fmt.Sprint(keysOf(got.Findings)) != fmt.Sprint(keysOf(want)) {
 						t.Fatalf("%s: filter %+v desc %v page %v:\n got  %v\n want %v", step, f, desc, pg, keysOf(got.Findings), keysOf(want))
 					}

@@ -278,6 +278,17 @@ func (r Router) Send(ctx context.Context, tenant string, m Message) error {
 	return errors.Join(errs...)
 }
 
+// PlainLine prepares one line of untrusted text for a plain text mail: control
+// characters and bidi controls dropped, cut at max runes. With links set, the
+// addresses are defanged as in SafeText. Mentions are not broken (a mail has none).
+func PlainLine(s string, max int, links bool) string {
+	s = truncate(strings.Join(strings.Fields(cleanText(s, false)), " "), max)
+	if links {
+		s = defang(s)
+	}
+	return s
+}
+
 // SafeText prepares one line of untrusted text for chat: control characters
 // and bidi overrides dropped, cut at max runes, addresses defanged and
 // mentions broken (the same treatment as the title of a notification).

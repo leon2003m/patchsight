@@ -12,6 +12,7 @@ import (
 )
 
 func TestVulnSearchMatchesRowOracle(t *testing.T) {
+	t.Parallel()
 	s := cveWorld(t)
 	ctx := context.Background()
 	fs := []Finding{
@@ -93,6 +94,7 @@ func TestVulnSearchMatchesRowOracle(t *testing.T) {
 }
 
 func TestSeenDatesAgainstOracle(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	// Several dates per host, overlapping dates across hosts, and parked rows.
@@ -147,6 +149,7 @@ func listedIDs(fs []ListedFinding) []string {
 }
 
 func TestLargePackageWindowAgainstOracle(t *testing.T) {
+	t.Parallel()
 	for _, pkg := range []string{"wide-package", "", "pkg' OR 1=1 --"} {
 		t.Run("pkg="+pkg, func(t *testing.T) {
 			s := perfWorld(t)
@@ -193,6 +196,7 @@ func TestLargePackageWindowAgainstOracle(t *testing.T) {
 }
 
 func TestVulnSearchBoundPhrase(t *testing.T) {
+	t.Parallel()
 	for _, q := range []string{`lib_%'"äbc`, `x' OR 1=1 --`, `"""`, `a*b`, "", "ab", "a\x00b"} {
 		where := searchCandidates("g", q)
 		args := searchArgs([]any{"host"}, q)
@@ -216,6 +220,7 @@ func TestVulnSearchBoundPhrase(t *testing.T) {
 }
 
 func TestVulnSearchPlans(t *testing.T) {
+	t.Parallel()
 	s := cveWorld(t)
 	ctx := context.Background()
 	for _, scope := range []Scope{AllScope, TenantScope("a"), TenantScope("a", "b"), {}} {
@@ -250,6 +255,7 @@ func TestVulnSearchPlans(t *testing.T) {
 // Compare the former constant predicates with bound values on the same schema.
 // Static baseline strings here are deliberate: production never quotes values.
 func TestSeenPackageBoundPlans(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	explain := func(q string, args []any) []string {

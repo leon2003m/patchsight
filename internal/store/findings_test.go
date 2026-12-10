@@ -9,6 +9,7 @@ import (
 )
 
 func TestFindingsLifecycle(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	clock := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)

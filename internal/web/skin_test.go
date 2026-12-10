@@ -8,6 +8,7 @@ import (
 )
 
 func TestSkinCookieSet(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	e.srv.cookieSecure = true
 	e.h = e.srv.Handler()
@@ -42,6 +43,7 @@ func TestSkinCookieSet(t *testing.T) {
 }
 
 func TestSkinControlAndAttribute(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	body := do(e, "GET", "/hosts", viewer, nil).Body.String()
 	if strings.Contains(body, "data-skin") {
@@ -82,6 +84,7 @@ func TestSkinControlAndAttribute(t *testing.T) {
 // An unknown skin value renders the same page as no value, and the default page
 // carries no panel markup beyond the Look switch.
 func TestSkinDefaultRenderUnchanged(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	a := do(e, "GET", "/hosts", viewer, nil).Body.String()
 	b := do(e, "GET", "/hosts", viewer, nil, &http.Cookie{Name: skinCookie, Value: "bogus"}).Body.String()
@@ -94,6 +97,7 @@ func TestSkinDefaultRenderUnchanged(t *testing.T) {
 // look cannot change. The check reads selectors: the text before each "{" that is
 // not inside a @media block header, with comments removed.
 func TestSkinCSSIsScoped(t *testing.T) {
+	t.Parallel()
 	b, err := staticFS.ReadFile("static/skin-panel.css")
 	if err != nil {
 		t.Fatal(err)

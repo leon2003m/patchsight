@@ -13,6 +13,7 @@ import (
 
 // A fixed kernel that is installed but not running is part of "Do now": reboot to activate.
 func TestVulnsDoNowSaysReboot(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	yes := true
@@ -41,6 +42,7 @@ func TestVulnsDoNowSaysReboot(t *testing.T) {
 
 // On a phone the list of updates follows the Do now box before Matters and Background (CSS order).
 func TestPhoneOrderOfDoNowList(t *testing.T) {
+	t.Parallel()
 	css, err := staticFS.ReadFile("static/style.css")
 	if err != nil {
 		t.Fatal(err)
@@ -58,6 +60,7 @@ func TestPhoneOrderOfDoNowList(t *testing.T) {
 
 // "What to do now" on the host overview names a pending reboot, also when no package update is open.
 func TestHostOverviewTodoNamesReboot(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	yes := true
 	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "web1", ZabbixID: "1", RebootRequired: &yes, VirtContainer: "none"}}); err != nil {
@@ -75,6 +78,7 @@ func TestHostOverviewTodoNamesReboot(t *testing.T) {
 // The warning about containers that are not scanned is one folded line (count in the summary, the
 // reason on tap), not a paragraph above every list.
 func TestVulnsContainerCoverageWarningIsFolded(t *testing.T) {
+	t.Parallel()
 	e := locationEnv(t)
 	body := vulnsBody(e, "/vulns?view=findings&severity=LOW")
 	i := strings.Index(body, `class="note warn ctrcov"`)

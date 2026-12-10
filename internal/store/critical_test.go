@@ -10,6 +10,7 @@ import (
 // The critical groups of a host split in actionable (fix, not an inactive
 // kernel), no fix and old-kernel cleanup; the three add up to VulnCritical.
 func TestCriticalSplit(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	no := false
@@ -111,6 +112,7 @@ func TestCriticalSplit(t *testing.T) {
 // A host with a pending reboot whose fix is already installed as a newer kernel
 // build: those criticals are "reboot needed", not "fix available".
 func TestCriticalSplitRebootNeeded(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	yes := true

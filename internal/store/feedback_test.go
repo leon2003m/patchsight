@@ -40,6 +40,7 @@ func feedbackFixture(t *testing.T, s *Store) map[string]int64 {
 }
 
 func TestFeedbackScopeAndValidation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	ids := feedbackFixture(t, s)
@@ -101,6 +102,7 @@ func TestFeedbackScopeAndValidation(t *testing.T) {
 }
 
 func TestFeedbackListScopedAndCounts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	ids := feedbackFixture(t, s)
@@ -140,6 +142,7 @@ func TestFeedbackListScopedAndCounts(t *testing.T) {
 }
 
 func TestFeedbackChangesNothingElse(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	ids := feedbackFixture(t, s)
@@ -168,6 +171,7 @@ func TestFeedbackChangesNothingElse(t *testing.T) {
 }
 
 func TestFeedbackCapPerProposal(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	ids := feedbackFixture(t, s)
@@ -185,6 +189,7 @@ func TestFeedbackCapPerProposal(t *testing.T) {
 }
 
 func TestListProposalsPageScoped(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	ids := feedbackFixture(t, s)
@@ -208,6 +213,7 @@ func TestListProposalsPageScoped(t *testing.T) {
 }
 
 func TestFeedbackCapPerActor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	ids := feedbackFixture(t, s)

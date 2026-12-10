@@ -163,20 +163,7 @@ zabbix_export:
           history: 7d
           value_type: TEXT
           trends: '0'
-          description: 'Containers with running image digest, ZABBIX-KEYS v1 (#pw-v1 docker). Header only on hosts without Docker.'
-          tags:
-            - tag: component
-              value: patchsight
-        - uuid: 74321801acca4b9eba1ae24869aff6e6
-          name: 'PatchSight: docker image packages'
-          key: patchsight.docker.image.pkgs
-          type: ZABBIX_ACTIVE
-          timeout: 120s
-          delay: 1h
-          history: 7d
-          value_type: TEXT
-          trends: '0'
-          description: 'OS packages of container images built on the host (no registry digest), ZABBIX-KEYS (#pw-v1 docker-image-pkgs). Read with docker cp, nothing runs inside a container. Without it such a container is not scanned.'
+          description: 'Containers with running image digest, ZABBIX-KEYS v1 (#pw-v1 docker). Read via the Docker socket proxy (list calls only). Header only on hosts without Docker.'
           tags:
             - tag: component
               value: patchsight

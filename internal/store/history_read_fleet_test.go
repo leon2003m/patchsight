@@ -8,6 +8,7 @@ import (
 )
 
 func TestHistWeekStart(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ in, want string }{
 		{"2026-11-02T00:00:00Z", "2026-11-02"}, // a Monday
 		{"2026-11-08T23:59:59Z", "2026-11-02"}, // the Sunday before the next Monday
@@ -73,6 +74,7 @@ func newFleetEnv(t *testing.T) (*lifeEnv, int64) {
 }
 
 func TestHistoryWeek(t *testing.T) {
+	t.Parallel()
 	e, mon := newFleetEnv(t)
 	w, err := e.s.HistoryWeek(e.ctx, AllScope, mon)
 	if err != nil {
@@ -115,6 +117,7 @@ func TestHistoryWeek(t *testing.T) {
 }
 
 func TestHistoryWeekPackages(t *testing.T) {
+	t.Parallel()
 	e, mon := newFleetEnv(t)
 	get := func(sc Scope, l HistList) HistWeekPkgs {
 		t.Helper()
@@ -154,6 +157,7 @@ func TestHistoryWeekPackages(t *testing.T) {
 }
 
 func TestHistoryTrends(t *testing.T) {
+	t.Parallel()
 	e, mon := newFleetEnv(t)
 	d := mon / 86400
 	ex := func(q string, args ...any) {
@@ -238,6 +242,7 @@ func TestHistoryTrends(t *testing.T) {
 // TestHistoryFleetIndexes: the two reads that look at host_events use the partial
 // indexes of migration 0059, not a scan of the whole table.
 func TestHistoryFleetIndexes(t *testing.T) {
+	t.Parallel()
 	e, mon := newFleetEnv(t)
 	for name, c := range map[string]struct{ q, idx string }{
 		"rollouts": {`SELECT e.host_id, COUNT(*) FROM host_events e WHERE e.kind = 'rollout' AND e.at >= ?1 AND e.at < ?2 GROUP BY e.host_id`, "host_events_rollout"},

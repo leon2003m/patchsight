@@ -16,6 +16,7 @@ import (
 // must land on a list with the same number: the location filter keeps the findings
 // of the container images (which the host page adds to its own number) out.
 func TestHostsListCountLinkMatchesItsTarget(t *testing.T) {
+	t.Parallel()
 	e := locationEnv(t) // web1: one host finding, one container finding
 	hosts := do(e, "GET", "/hosts", viewer, nil).Body.String()
 	m := regexp.MustCompile(`<a href="(/vulns\?host=web1&amp;location=host)"[^>]*>(\d+)</a>`).FindStringSubmatch(hosts)
@@ -40,6 +41,7 @@ func TestHostsListCountLinkMatchesItsTarget(t *testing.T) {
 // The Software badge counts the rows of the Software tab: the binary packages of one
 // kernel build are one row there, so three kernel binaries and one other package are two rows.
 func TestHostSoftwareBadgeEqualsTabTotal(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	pk := func(n, src string) inventory.Package {
 		return inventory.Package{Name: n, Version: "6.8.0-1.1", Arch: "amd64", SourceName: src, SourceVersion: "6.8.0-1.1"}
@@ -60,6 +62,7 @@ func TestHostSoftwareBadgeEqualsTabTotal(t *testing.T) {
 // A kernel row of a system container shows its CVEs as "in the host kernel" and links to
 // that block: a link to the findings filter would land on an empty list.
 func TestSystemContainerKernelRowLinksToHostKernelBlock(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	pk := inventory.Package{Name: "linux-image-6.8.0-1-generic", Version: "6.8.0-1.1", Arch: "amd64", SourceName: "linux", SourceVersion: "6.8.0-1.1"}
 	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "ct1", ZabbixID: "1", VirtContainer: "lxc", Packages: []inventory.Package{pk}}})
@@ -89,6 +92,7 @@ func TestSystemContainerKernelRowLinksToHostKernelBlock(t *testing.T) {
 // The tier Watch is explained where the tiers are explained, and Now no longer says
 // that every finding without a fix is Now.
 func TestVulnsExplainsTierWatch(t *testing.T) {
+	t.Parallel()
 	e := locationEnv(t)
 	body := vulnsBody(e, "/vulns")
 	for _, want := range []string{"<strong>Watch</strong>: the issue would be Now, but no fix exists and it is not on the KEV list", "Without a fix and not on the KEV list it is Watch"} {
@@ -100,6 +104,7 @@ func TestVulnsExplainsTierWatch(t *testing.T) {
 
 // A CVE id in the host findings table stays on one line (a squeezed column broke it into three).
 func TestHostFindingsCVEIdDoesNotWrap(t *testing.T) {
+	t.Parallel()
 	e := locationEnv(t)
 	body := do(e, "GET", "/hosts/web1/vulns", viewer, nil).Body.String()
 	if !strings.Contains(body, `class="mono lead nw" data-label="CVE"`) {
@@ -109,6 +114,7 @@ func TestHostFindingsCVEIdDoesNotWrap(t *testing.T) {
 
 // With the Open filter every row is open: the Status column is left out and the filter line says so.
 func TestHostFindingsFoldStatusColumnOnOpenFilter(t *testing.T) {
+	t.Parallel()
 	e := locationEnv(t)
 	open := do(e, "GET", "/hosts/web1/vulns", viewer, nil).Body.String()
 	if strings.Contains(open, `data-label="Status"`) || strings.Contains(open, ">Status</a>") || !strings.Contains(open, "so the Status column is not shown") {
@@ -122,6 +128,7 @@ func TestHostFindingsFoldStatusColumnOnOpenFilter(t *testing.T) {
 
 // The Versions column of /packages is left out while every package on the page has one version.
 func TestPackagesFoldVersionsColumn(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	pk := func(n, v string) inventory.Package {
 		return inventory.Package{Name: n, Version: v, Arch: "amd64", SourceName: n, SourceVersion: v}
@@ -145,6 +152,7 @@ func TestPackagesFoldVersionsColumn(t *testing.T) {
 }
 
 func TestThousands(t *testing.T) {
+	t.Parallel()
 	for n, want := range map[int]string{0: "0", 545: "545", 4438: "4,438", 1234567: "1,234,567", -4438: "-4,438"} {
 		if got := thousands(n); got != want {
 			t.Errorf("thousands(%d) = %q, want %q", n, got, want)
@@ -154,6 +162,7 @@ func TestThousands(t *testing.T) {
 
 // /containers has one sort control (the table header), not a second "Sort by" bar above it.
 func TestContainersHasNoSecondSortBar(t *testing.T) {
+	t.Parallel()
 	e := locationEnv(t)
 	body := do(e, "GET", "/containers", viewer, nil).Body.String()
 	if strings.Contains(body, "<span>Sort by</span>") {
@@ -166,6 +175,7 @@ func TestContainersHasNoSecondSortBar(t *testing.T) {
 
 // A long CVE description is folded; a short one is shown as it is.
 func TestCVEPageFoldsLongDescription(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	if err := e.st.ReplaceSnapshot(ctx, []store.HostSnapshot{{Name: "web1", ZabbixID: "1"}}); err != nil {

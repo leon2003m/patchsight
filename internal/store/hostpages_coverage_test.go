@@ -3,6 +3,7 @@ package store
 import "testing"
 
 func TestSoftwareRowCoverage(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		r    SoftwareRow
 		want string

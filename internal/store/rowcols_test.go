@@ -24,6 +24,9 @@ func withRowCols(on bool, fn func()) {
 // through the tables: the CVE view and the findings view of a search, for several scopes, fix,
 // priority and location filters, with parking on.
 func TestRowColsEqualTables(t *testing.T) {
+	if !runInOwnProcess(t) {
+		return
+	}
 	s := cveWorld(t)
 	ctx := context.Background()
 	s.SetParkDays(1)
@@ -180,6 +183,7 @@ func TestPackageVulnSortFromStatsEqualsScan(t *testing.T) {
 // TestPackageVulnMapProbeEqualsScan: the vulnerability numbers of a few package names, read by
 // host and name, equal the numbers the whole scan gives for them.
 func TestPackageVulnMapProbeEqualsScan(t *testing.T) {
+	t.Parallel()
 	s := pkgFixture(t)
 	ctx := context.Background()
 	for _, h := range []string{"a1", "a2", "b1"} {
@@ -215,8 +219,11 @@ func TestPackageVulnMapProbeEqualsScan(t *testing.T) {
 // The sorted-page oracle again with the column copy forced on: every search reads the copy, the keyed
 // sorts read their classes from it.
 func TestListCombinedPageEqualsSortedSlowRowCols(t *testing.T) {
+	if !runInOwnProcess(t) {
+		return
+	}
 	before := rowColsReads.Load()
-	withRowCols(true, func() { TestListCombinedPageEqualsSortedSlow(t) })
+	withRowCols(true, func() { listCombinedPageEqualsSortedSlow(t) })
 	if rowColsReads.Load() == before {
 		t.Fatal("no key class was read from the copy: the test compares nothing")
 	}
@@ -225,6 +232,7 @@ func TestListCombinedPageEqualsSortedSlowRowCols(t *testing.T) {
 // TestPackageVulnMapMemoFollowsCommits: the kept map of every package is the map the read gives, also
 // after a write.
 func TestPackageVulnMapMemoFollowsCommits(t *testing.T) {
+	t.Parallel()
 	s := pkgFixture(t)
 	ctx := context.Background()
 	check := func(step string) map[string]pkgVuln {
@@ -483,6 +491,9 @@ func TestRowColsRefreshFallbacks(t *testing.T) {
 // severity, vector, impact, remote, with and without hiding unknown values) give the same answers
 // through the copy as through the tables, with and without a search text.
 func TestRowColsWideShapesEqualTables(t *testing.T) {
+	if !runInOwnProcess(t) {
+		return
+	}
 	s := cveWorld(t)
 	ctx := context.Background()
 	s.SetParkDays(1)

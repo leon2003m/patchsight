@@ -36,6 +36,7 @@ func noScan(t *testing.T, name, p string, tables ...string) {
 
 // hostGroups with a host emits a plain host=? that the per-host indexes serve.
 func TestHostGroupsHostPlan(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	where, args := FindingFilter{Host: "h01", scope: AllScope}.where(true)
 	p := plan(t, s, `SELECT `+findingCols+` FROM findings`+where, args...)
@@ -53,6 +54,7 @@ func TestHostGroupsHostPlan(t *testing.T) {
 // ListFindingsScoped without a host (MCP list_vulns) is the former fold over all
 // findings, served from the group tables.
 func TestListFindingsPageEqualsFold(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	for _, sc := range []Scope{AllScope, TenantScope("a"), TenantScope("a", "b"), TenantScope("zzz")} {
@@ -86,6 +88,7 @@ func TestListFindingsPageEqualsFold(t *testing.T) {
 }
 
 func TestListFindingsPagePlan(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	p := plan(t, s, `SELECT SUM(n) FROM count_rollup c WHERE c.loc=0 AND c.sc IN (SELECT value FROM json_each(?2)) AND (?1='' OR c.severity=?1)`, "", `["*"]`)
 	noScan(t, "total", p, "finding_group_counts", "c") // the rollup has a few rows per scope
@@ -96,6 +99,7 @@ func TestListFindingsPagePlan(t *testing.T) {
 
 // status reads the slim proposal_list through the two new indexes.
 func TestHostStatusProposalPlans(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	p := plan(t, s, `SELECT host, state, COUNT(*) FROM proposal_list
 WHERE (state IN `+activeStates+` OR (state='verified_fixed' AND updated_at >= ?))
@@ -118,6 +122,7 @@ WHERE id = (SELECT MAX(id) FROM proposal_list WHERE host = p.host) AND state = '
 
 // the date-D host-event read uses the partial index on the exact kind list.
 func TestHostEventsGapPlan(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	p := plan(t, s, histGapEventsSQL, "", int64(1<<40), "null", "")
 	noScan(t, "host_events date D", p, "host_events", "e")
@@ -128,6 +133,7 @@ func TestHostEventsGapPlan(t *testing.T) {
 
 // bulk assess reads the groups of the CVE through finding_groups_vulnid.
 func TestBulkAssessGroupPlan(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	p := plan(t, s, `SELECT g.host, CASE g.severity WHEN 'CRITICAL' THEN 0 ELSE 4 END, g.binaries
  FROM finding_groups g INDEXED BY finding_groups_vulnid WHERE g.vuln_id=?1 AND `+hostScopeSQL("g.host", "?2")+` ORDER BY g.host`, "CVE-2026-0001", "null")
@@ -157,6 +163,7 @@ func TestBulkAssessGroupPlan(t *testing.T) {
 
 // the extraction candidates probe the groups of a CVE instead of scanning findings.
 func TestExtractionCandidatesPlan(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	p := plan(t, s, `SELECT d.vuln_id, MAX(g.title), d.description, d.hash, MIN(g.sevrank), MAX(g.first_seen) `+extractionFromSQL+` GROUP BY d.vuln_id LIMIT ?2`, "2026-01-01", 5)
 	noScan(t, "extraction candidates", p, "findings", "finding_groups", "g")
@@ -167,6 +174,7 @@ func TestExtractionCandidatesPlan(t *testing.T) {
 
 // the act-now host cells are read through the primary key of cve_agg.
 func TestActCellHostsPlan(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	p := plan(t, s, `SELECT cells FROM cve_agg WHERE sc=?1 AND ka=1`, "*")
 	noScan(t, "act cells", p, "cve_agg")

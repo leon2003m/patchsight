@@ -29,6 +29,7 @@ func verdictOf(t *testing.T, s *Store, owner string) string {
 }
 
 func TestCryptoVerdicts(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	rec := func(owner string, eps ...CryptoEndpointIn) {
@@ -103,6 +104,7 @@ func TestCryptoVerdicts(t *testing.T) {
 }
 
 func TestCryptoHistoryAndReevaluate(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	rec := func(at time.Time, eps ...CryptoEndpointIn) {
@@ -176,6 +178,7 @@ func TestCryptoHistoryAndReevaluate(t *testing.T) {
 }
 
 func TestCryptoScaleReads(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("scale")
 	}
@@ -224,6 +227,7 @@ VALUES('host',?1,'192.0.2.1',?2,'tls','','ok','2026-12-04T10:00:00Z','2026-12-04
 }
 
 func TestDoctorFactsOfflineAndExcluded(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	now := time.Now()
@@ -263,6 +267,7 @@ func TestDoctorFactsOfflineAndExcluded(t *testing.T) {
 }
 
 func TestDoctorFactsNotCovered(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	for i := 0; i < DoctorNotCoveredMax+2; i++ {

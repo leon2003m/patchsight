@@ -663,7 +663,8 @@ Proof against the real Trivy and database: `lab/scripts/trivy-limits.sh`. Proof 
 
 Why: the scripts fail loudly on purpose. A loud failure shows "not covered". A quiet failure would show "no containers", which is a wrong "clean".
 
-- A host with podman, containerd/nerdctl, k3s or LXD/incus (or a docker socket) but no `docker` command makes `pw-docker-containers.sh` fail. The host then shows "not covered" for the docker item. To fix it, install the docker command and the PatchSight Docker info service (`pw-docker-info`), or accept the gap. Do not use a generic Docker socket proxy: it leaks container environment variables.
+- A host with a container runtime (docker, podman, containerd/nerdctl, k3s or LXD/incus) but without the Docker socket proxy makes `pw-docker-containers.sh` fail (exit code 3). The host then shows "not covered" for the docker item. The script does not use the `docker` command. To fix it on a Docker host, run `playbooks/agent-install.yml` again: it installs the proxy (`pw-docker-proxy.service`, socket `/run/patchsight-docker/docker.sock`). For other runtimes, accept the gap. Check the proxy with `systemctl status pw-docker-proxy.service` and, as the `zabbix` user, `curl -s --unix-socket /run/patchsight-docker/docker.sock http://d/containers/json`. A 403 or 405 answer is correct for every other call.
+- A container whose image is not in a registry (built on the host, or never pulled from a registry) shows "not covered" with the reason "no registry digest" or "not in the registry". PatchSight does not read package files from containers. Push the image to a scanned registry, or accept the gap.
 - `patchsight.reboot.required` is 1 whenever the running kernel is older than the installed kernel package. This holds also when `/var/run/reboot-required` does not exist. Reboot the host to clear it.
 - A container guest (LXC, Docker) with installed `linux-image-*` packages used to stay at 1. This is fixed with the item `patchsight.virt.container`. To use it, deploy `pw-virt-container.sh` next to `pw-reboot-required.sh`, add its `UserParameter` line, and add the Zabbix item. PatchSight then skips the kernel part for such a host. It marks the kernel packages "no effect in a container" ([KERNEL-NOISE.md](KERNEL-NOISE.md)). Without that item, a container host behaves as it did before.
 
@@ -808,7 +809,7 @@ Why: it finds hosts that PatchSight scans but the automatic OS update job never 
 
 - PatchSight reads the update template and its inventory from Semaphore with the read-only status token.
 - It parses the Ansible inventory (INI and YAML, `[a:b]` ranges, `:children`, `ansible_host`). It applies `--limit` or `-l` (host and group names, `all`, `!x`, `&x`, separated by comma or colon).
-- It matches the hosts by name. Short name against FQDN, case-insensitive. Or by Zabbix name, or by any known IP.
+- It matches the hosts by name. Short name against FQDN, case-insensitive. Or by Zabbix name, or by any known IP. When both names have a domain, the domains must be the same: an inventory entry `db.example.org` does not cover the host `db.other.example`.
 - Inventories of type `file` need `update_coverage.file_url` (with `{path}`). They can use a read token file.
 - It refreshes the result in the background every `refresh` (default 1h). It logs one line with the counts: `update coverage covered=.. not_covered=.. unknown=.. ignored=..`. A page load never calls out.
 - The hosts list gets a sortable "Auto-update" column: covered, NOT COVERED, unknown, ignored. It shows a count with a link to `/hosts?update=missing`. The link `?update=unknown` lists the undecided hosts. The host page says why.

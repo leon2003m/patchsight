@@ -175,3 +175,13 @@ func TestProxyValidation(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A container without a registry digest is not covered: the reason must say why in plain words
+// (the image is not in a registry) and keep the old start, which other tests and filters use.
+func TestReasonNoDigestWording(t *testing.T) {
+	for _, s := range []string{"no registry digest", "not in a registry", "not scanned"} {
+		if !strings.Contains(ReasonNoDigest, s) {
+			t.Errorf("ReasonNoDigest %q does not contain %q", ReasonNoDigest, s)
+		}
+	}
+}

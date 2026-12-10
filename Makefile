@@ -2,14 +2,10 @@ GO ?= go
 BIN := bin/patchsight
 FUZZTIME ?= 10s
 
-.PHONY: build build-docker-info test vet lint sec sec-tools vendor-check deadcode dupl export-check config-keys zabbix70 zabbix70-check init-test fuzz-short check public-export
+.PHONY: build test vet lint sec sec-tools vendor-check deadcode dupl export-check config-keys zabbix70 zabbix70-check init-test fuzz-short check public-export
 
 build:
 	CGO_ENABLED=0 $(GO) build -mod=vendor -trimpath -o $(BIN) ./cmd/patchsight
-
-# The Docker info service for agent hosts (playbooks/agent-install.yml installs bin/pw-docker-info).
-build-docker-info:
-	CGO_ENABLED=0 $(GO) build -mod=vendor -trimpath -o bin/pw-docker-info ./cmd/pw-docker-info
 
 # RACE is the race detector flag. Local default: on. The race detector needs cgo, and the race
 # build is many times slower. The GitHub job runs with CGO_ENABLED=0 and sets RACE= (empty), so it

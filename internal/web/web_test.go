@@ -159,6 +159,7 @@ func withOrigin(h http.Header) http.Header {
 }
 
 func TestAuthRequired(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	for _, rt := range e.srv.Routes() {
 		path := strings.NewReplacer("{name}", "web1", "{id}", "1", "{$}", "").Replace(rt.Path)
@@ -189,6 +190,7 @@ func TestAuthRequired(t *testing.T) {
 }
 
 func TestPagesAndHeaders(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	w := do(e, "GET", "/hosts", viewer, nil)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "web1") {
@@ -236,6 +238,7 @@ func TestPagesAndHeaders(t *testing.T) {
 }
 
 func TestApproveViewerForbidden(t *testing.T) {
+	t.Parallel()
 	e := setup(t, true)
 	w := do(e, "POST", "/hosts/web1/approve", withOrigin(viewer), approveForm("x"))
 	if w.Code != 403 {
@@ -244,6 +247,7 @@ func TestApproveViewerForbidden(t *testing.T) {
 }
 
 func TestCSRFAndOrigin(t *testing.T) {
+	t.Parallel()
 	e := setup(t, true)
 	c, csrf := login(t, e)
 
@@ -283,6 +287,7 @@ func TestCSRFAndOrigin(t *testing.T) {
 }
 
 func TestApproveCreatesApprovalAndStartsTask(t *testing.T) {
+	t.Parallel()
 	e := setup(t, true)
 	c, csrf := login(t, e)
 	w := do(e, "POST", "/hosts/web1/approve", withOrigin(admin), approveForm(csrf), c)
@@ -309,6 +314,7 @@ func TestApproveCreatesApprovalAndStartsTask(t *testing.T) {
 // is refused up front: nothing is recorded, so nothing stays "approved", and
 // the response is not a success redirect.
 func TestApproveWithRunnerDisabledRecordsNothing(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	c, csrf := login(t, e)
 	if w := do(e, "POST", "/hosts/web1/approve", withOrigin(admin), approveForm(csrf), c); w.Code != 503 {
@@ -324,6 +330,7 @@ func TestApproveWithRunnerDisabledRecordsNothing(t *testing.T) {
 }
 
 func TestApproveKillSwitch(t *testing.T) {
+	t.Parallel()
 	e := setup(t, true)
 	c, csrf := login(t, e)
 	_ = os.WriteFile(e.kill, nil, 0o600)
@@ -338,6 +345,7 @@ func TestApproveKillSwitch(t *testing.T) {
 }
 
 func TestApproveRejectsBadInput(t *testing.T) {
+	t.Parallel()
 	e := setup(t, true)
 	c, csrf := login(t, e)
 	for name, f := range map[string]url.Values{
@@ -365,6 +373,7 @@ func TestApproveRejectsBadInput(t *testing.T) {
 }
 
 func TestListenLoopbackOnly(t *testing.T) {
+	t.Parallel()
 	for _, addr := range []string{"0.0.0.0:0", ":0", "192.0.2.1:0", "example.com:80", "[::]:0", "nonsense"} {
 		if l, err := Listen(addr, false); err == nil {
 			_ = l.Close()
@@ -393,6 +402,7 @@ func TestListenLoopbackOnly(t *testing.T) {
 }
 
 func TestVulnsPage(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	if w := do(e, "GET", "/vulns?view=findings", viewer, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "disabled") {

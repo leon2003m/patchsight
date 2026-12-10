@@ -8,6 +8,7 @@ import (
 // The host list leads with the actionable criticals and shows the others as
 // separate, linked counts; the column sorts by the actionable count.
 func TestHostsCriticalSplitRendering(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	body := do(e.env, "GET", "/hosts", uGViewer, nil).Body.String()
 	// bravo-web: one critical with a fix (leak env), so it is actionable

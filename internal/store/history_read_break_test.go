@@ -37,6 +37,7 @@ func newBreakEnv(t *testing.T) *lifeEnv {
 func dayEnd(t time.Time) int64 { return t.Unix()/86400*86400 + 86399 }
 
 func TestHistorySevSeries(t *testing.T) {
+	t.Parallel()
 	e := newBreakEnv(t)
 	to := e.clock.Unix() + 86400
 	all, err := e.s.HistorySevSeries(e.ctx, AllScope, "", 0, to)
@@ -67,6 +68,7 @@ func TestHistorySevSeries(t *testing.T) {
 }
 
 func TestHistoryOpenOnDay(t *testing.T) {
+	t.Parallel()
 	e := newBreakEnv(t)
 	d0 := dayEnd(time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
 	d3 := dayEnd(time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC))
@@ -123,6 +125,7 @@ func TestHistoryOpenOnDay(t *testing.T) {
 }
 
 func TestHistoryPackageLives(t *testing.T) {
+	t.Parallel()
 	e := newBreakEnv(t)
 	now := e.clock.Unix() + 86400
 	// lf names the source package "src-<pkg>": both names find the lives
@@ -161,6 +164,7 @@ func TestHistoryPackageLives(t *testing.T) {
 
 // TestHistoryBreakdownPlans: the breakdown reads use indexes, not scans of the big tables.
 func TestHistoryBreakdownPlans(t *testing.T) {
+	t.Parallel()
 	e := newBreakEnv(t)
 	check := func(name, q string, must string, scanned []string, args ...any) {
 		t.Helper()
@@ -196,6 +200,7 @@ func TestHistoryBreakdownPlans(t *testing.T) {
 // not a missing day: a host that was patched must drop to zero in its chart.
 // A day on which the host was not covered stays absent (unknown is not zero).
 func TestHistorySevSeriesKeepsZeroDays(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "a1", "b1", "n1")
 	var hs []HostSnapshot
 	for _, h := range []struct{ name, tenant string }{{"a1", "a"}, {"b1", "b"}} {
@@ -281,6 +286,7 @@ func TestHistorySevSeriesKeepsZeroDays(t *testing.T) {
 // A life on a host that left the inventory ends when the host went: its
 // duration does not grow after that, and the duration sort uses the same end.
 func TestHistoryLifeDurationEndsWhenHostIsGone(t *testing.T) {
+	t.Parallel()
 	e := newBreakEnv(t)
 	e.advance(24 * time.Hour)
 	// b1 leaves the inventory

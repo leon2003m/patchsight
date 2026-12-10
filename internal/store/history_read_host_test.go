@@ -21,6 +21,7 @@ func (e *lifeEnv) change(host, name, oldV, newV string, from, to time.Time, appr
 }
 
 func TestHistoryHostCVEAnswers(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "fixrun", "outside", "open", "gap", "fresh", "other")
 	ctx := e.ctx
 	if _, err := e.s.db.Exec(`INSERT INTO approvals(id,host,template,params,requested_by,created_at,status,task_id) VALUES (5,'fixrun','os_update','{}','u',?, 'started', 77)`,
@@ -125,6 +126,7 @@ func TestHistoryHostCVEAnswers(t *testing.T) {
 
 // A fixed life of a backfilled row keeps its label and the lists agree with the data.
 func TestHistoryHostLists(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1", "h2")
 	ctx := e.ctx
 	base := e.clock

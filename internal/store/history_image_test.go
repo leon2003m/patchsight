@@ -119,6 +119,7 @@ func (e *imgEnv) lifeCheck(step string) {
 }
 
 func TestHistoryImageLifecycle(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d1, d2 := imgDig(0), imgDig(1)
 	e.snap(host("a", ctr("web", d1, "r/web", "")))
@@ -191,6 +192,7 @@ func TestHistoryImageLifecycle(t *testing.T) {
 }
 
 func TestHistoryImageUnchangedWritesNothing(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d := imgDig(0)
 	e.snap(host("a", ctr("web", d, "r/web", "")))
@@ -213,6 +215,7 @@ func TestHistoryImageUnchangedWritesNothing(t *testing.T) {
 }
 
 func TestHistoryImageDisabledWritesNothing(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, false)
 	d := imgDig(0)
 	e.snap(host("a", ctr("web", d, "r/web", "")))
@@ -236,6 +239,7 @@ func TestHistoryImageDisabledWritesNothing(t *testing.T) {
 
 // 200 containers on one image write the same number of history rows as one.
 func TestHistoryImageNoFanOut(t *testing.T) {
+	t.Parallel()
 	rows := func(n int) int {
 		e := newImgEnv(t, true)
 		d := imgDig(0)
@@ -262,6 +266,7 @@ func TestHistoryImageNoFanOut(t *testing.T) {
 }
 
 func TestHistoryImageBackfill(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, false)
 	d1, d2 := imgDig(0), imgDig(1)
 	e.snap(host("a", ctr("web", d1, "r/web", ""), ctr("db", d2, "r/db", "")))
@@ -306,6 +311,7 @@ func TestHistoryImageBackfill(t *testing.T) {
 }
 
 func TestHistoryImageHostGoneSweep(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d := imgDig(0)
 	e.snap(host("a", ctr("web", d, "r/web", "")), host("b", ctr("web", d, "r/web", "")))
@@ -339,6 +345,7 @@ func TestHistoryImageHostGoneSweep(t *testing.T) {
 }
 
 func TestHistoryImageRandom(t *testing.T) {
+	t.Parallel()
 	for seed := int64(1); seed <= 6; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) { imgRandom(t, seed) })
 	}

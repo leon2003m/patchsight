@@ -8,6 +8,7 @@ import (
 // The authorization invariant from SECURITY.md:
 // every route declares a role, and every state-changing route is admin-only.
 func TestRouteTable(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	routes := e.srv.Routes()
 	if len(routes) == 0 {

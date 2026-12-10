@@ -10,6 +10,7 @@ import (
 // Upgrading a database that has findings fills finding_groups with what a
 // refresh would write.
 func TestFindingGroupsBackfill(t *testing.T) {
+	t.Parallel()
 	path := oldSchema(t, "0032_assess_images.sql")
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {

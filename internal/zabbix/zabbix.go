@@ -124,6 +124,11 @@ type rpcResponse struct {
 	} `json:"error"`
 }
 
+// ErrTransport marks a failure of the connection to the Zabbix API itself (no answer, an HTTP
+// status other than 200, a broken read). It concerns every request, not one item. A request that
+// got an answer but failed for its own data (API error, too large, not decodable) does not carry it.
+var ErrTransport = errors.New("transport failure")
+
 func (c *Client) call(ctx context.Context, method string, params any, out any) error {
 	if !readOnlyMethods[method] {
 		return fmt.Errorf("zabbix: method %q not allowed", method)
@@ -142,15 +147,15 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// url.Error contains the URL but not headers; the token is safe.
-		return fmt.Errorf("zabbix %s: %w", method, err)
+		return fmt.Errorf("zabbix %s: %w: %w", method, ErrTransport, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("zabbix %s: HTTP status %d", method, resp.StatusCode)
+		return fmt.Errorf("zabbix %s: %w: HTTP status %d", method, ErrTransport, resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
 	if err != nil {
-		return fmt.Errorf("zabbix %s: read: %w", method, err)
+		return fmt.Errorf("zabbix %s: %w: read: %w", method, ErrTransport, err)
 	}
 	if len(raw) > MaxResponseBytes {
 		return fmt.Errorf("zabbix %s: response larger than %d bytes", method, MaxResponseBytes)

@@ -45,6 +45,7 @@ func confCount(t *testing.T, e *leakEnv) int {
 }
 
 func TestConfirmUnmanagedRoles(t *testing.T) {
+	t.Parallel()
 	e := confEnvWith(t)
 	post := func(h http.Header, host string, f url.Values) int {
 		return e.postForm(t, h, "/hosts/"+host+"/confirm", f).Code
@@ -83,6 +84,7 @@ func TestConfirmUnmanagedRoles(t *testing.T) {
 }
 
 func TestConfirmUnmanagedCSRFEnforced(t *testing.T) {
+	t.Parallel()
 	e := confEnvWith(t)
 	// no token
 	w := do(e.env, "POST", "/hosts/alpha-web/confirm", withOrigin(uGAdmin), confForm(confPathX))
@@ -101,6 +103,7 @@ func TestConfirmUnmanagedCSRFEnforced(t *testing.T) {
 }
 
 func TestConfirmUnmanagedPagesAndEditRemove(t *testing.T) {
+	t.Parallel()
 	e := confEnvWith(t)
 	// before: the entry is offered for confirmation to an admin only, and is not covered
 	b := do(e.env, "GET", "/hosts/alpha-web/software?origin=unmanaged", uAAdmin, nil).Body.String()
@@ -188,6 +191,7 @@ func TestConfirmUnmanagedPagesAndEditRemove(t *testing.T) {
 // A custom product named like a distribution package shows a text hint on the
 // form and on the detail page, and is still confirmed.
 func TestConfirmUnmanagedNameCollisionHint(t *testing.T) {
+	t.Parallel()
 	e := confEnvWith(t)
 	f := confForm(confPathX)
 	f.Set("product", "openssl")

@@ -33,6 +33,7 @@ func loadSnippet(t *testing.T, toml string) []config.Asset {
 }
 
 func TestAssetsPageAddPanel(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	b := do(e.env, "GET", "/assets", uGAdmin, nil).Body.String()
 	for _, s := range []string{`id="add-asset"`, "Add an asset", "assets_file", "Infra", `id="asset-gen"`, `id="asset-gen-copy"`,
@@ -58,6 +59,7 @@ func TestAssetsPageAddPanel(t *testing.T) {
 }
 
 func TestAssetsDocExamplesParse(t *testing.T) {
+	t.Parallel()
 	b, err := os.ReadFile("../../docs/EXTERNAL-ASSETS.md")
 	if err != nil {
 		t.Fatal(err)
@@ -75,6 +77,7 @@ func TestAssetsDocExamplesParse(t *testing.T) {
 
 // The JS generator output is fed through the real loader (needs node).
 func TestAssetsGeneratorOutputParses(t *testing.T) {
+	t.Parallel()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node not installed")
@@ -122,6 +125,7 @@ process.stdout.write(out.join("\n"));`
 }
 
 func TestAssetsPageEmptyState(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	if err := e.st.SyncAssets(context.Background(), nil); err != nil {
 		t.Fatal(err)
@@ -133,6 +137,7 @@ func TestAssetsPageEmptyState(t *testing.T) {
 }
 
 func TestAssetsPageGroupMarkup(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	var fs []store.AssetFinding
 	for i := 0; i < 5; i++ {
@@ -175,6 +180,7 @@ func TestAssetsPageGroupMarkup(t *testing.T) {
 // Without [[tenant]] blocks the loader gives every asset the default tenant and
 // accepts that name in the file: the form must not call it unknown.
 func TestAssetsFormAcceptsDefaultTenant(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)

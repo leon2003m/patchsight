@@ -37,6 +37,7 @@ func kmodRows(t *testing.T, s *Store, host string) map[string]SoftwareRow {
 // not covered. In-tree modules and modules that a package owns are not listed. A confirmation with the
 // NVD data of its product covers it.
 func TestKmodOutOfTreeNotCovered(t *testing.T) {
+	t.Parallel()
 	s := confEnv(t)
 	ctx := context.Background()
 	scan := kmodScan(t,
@@ -99,6 +100,7 @@ func TestKmodOutOfTreeNotCovered(t *testing.T) {
 
 // A host whose list is no longer usable shows no module as current and is listed as not covered.
 func TestKmodGap(t *testing.T) {
+	t.Parallel()
 	s := confEnv(t)
 	ctx := context.Background()
 	scan := kmodScan(t, inventory.KmodModule{Name: "v4l2loopback", Taint: "OE"})
@@ -133,6 +135,7 @@ func TestKmodGap(t *testing.T) {
 // marked as not covered for them (the hypervisor reports them). An application container, an unknown
 // type and an old agent (no type) keep the strict rule.
 func TestKmodContainerHostKernelModules(t *testing.T) {
+	t.Parallel()
 	s := confEnv(t)
 	ctx := context.Background()
 	var snaps []HostSnapshot

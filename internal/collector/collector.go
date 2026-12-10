@@ -491,6 +491,8 @@ func (c *Collector) refresh(ctx context.Context) error {
 			ok    bool
 		}
 		memo := map[string]fetched{}
+		var readOK, readFailed int
+		var firstReadErr error
 		latest := func(it zabbix.Item) (string, time.Time, bool, error) {
 			if f, seen := memo[it.ID]; seen {
 				return f.val, f.clock, f.ok, nil
@@ -498,6 +500,12 @@ func (c *Collector) refresh(ctx context.Context) error {
 			val, clock, ok, err := c.Src.LatestValue(ctx, it)
 			if err == nil {
 				memo[it.ID] = fetched{val, clock, ok}
+				readOK++
+			} else {
+				readFailed++
+				if firstReadErr == nil {
+					firstReadErr = err
+				}
 			}
 			return val, clock, ok, err
 		}
@@ -509,11 +517,14 @@ func (c *Collector) refresh(ctx context.Context) error {
 		}
 		got := map[string]map[string]bool{} // host id -> checked key (patchsight.* name) -> a value was seen
 		// process reads one item of a host into its snapshot.
-		process := func(it zabbix.Item) error {
+		process := func(it zabbix.Item) (err error) {
 			snap := snaps[it.HostID]
 			if got[it.HostID] == nil {
 				got[it.HostID] = map[string]bool{}
 			}
+			defer func() {
+				err = c.itemReadError(ctx, snap, it, got[it.HostID], err)
+			}()
 			// The pacman items of an Arch Linux host stand for the dpkg package list and upgradable list.
 			viaPacman, viaApk := false, false
 			switch it.Key {
@@ -667,6 +678,12 @@ func (c *Collector) refresh(ctx context.Context) error {
 			if err := process(it); err != nil {
 				return err
 			}
+		}
+		// Not one value could be read: the API answers, but refuses every history read (token
+		// rights, a session that ended). That concerns all hosts: the refresh fails and the old
+		// snapshot stays, as for a transport failure.
+		if readFailed > 0 && readOK == 0 {
+			return firstReadErr
 		}
 		// A package item that is missing or has no value on a host that is
 		// otherwise collected. Coverage items need no entry here: without a
@@ -927,6 +944,38 @@ func (c *Collector) applyApk(s *store.HostSnapshot, slot, val string) {
 		}
 	}
 	c.itemError(s, slot, val, err)
+}
+
+// itemReadError decides what a failed history read of one item means. A transport failure of the
+// Zabbix API or an ended context concerns every host: it is returned and the refresh stops, the old
+// snapshot stays. Any other read error (an API error or a too large answer for this one item) concerns
+// only this host: the item is marked stale, so the host is not covered (never clean), and the
+// refresh continues with the other items and hosts.
+func (c *Collector) itemReadError(ctx context.Context, s *store.HostSnapshot, it zabbix.Item, got map[string]bool, err error) error {
+	if err == nil || errors.Is(err, zabbix.ErrTransport) || ctx.Err() != nil {
+		return err
+	}
+	viaPacman := it.Key == KeyPacman
+	switch it.Key {
+	case KeyPacman, KeyApk:
+		it.Key = KeyDpkg
+	case KeyPacmanUpgradable, KeyApkUpgradable:
+		it.Key = KeyUpgradable
+	}
+	base := canonKey(it.Key)
+	if base == KeyDockerImagePkgs {
+		// The optional image list: without it the locally built containers of the host stay "not scanned".
+		c.Log.Warn("image package list not readable, locally built images are not scanned", "host", s.Name, "key", it.Key, "err", err)
+		return nil
+	}
+	got[base] = true
+	c.markStale(s, base, "history read failed", "err", err)
+	if viaPacman {
+		// The pacman package item is also the origin report of the host.
+		got[KeyOrigin] = true
+		c.markStale(s, KeyOrigin, "history read failed", "err", err)
+	}
+	return nil
 }
 
 // itemError records what a parse error of an item means for the host: the item is not covered.

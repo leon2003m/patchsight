@@ -6,6 +6,7 @@ import (
 )
 
 func TestNotifyCursor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newPropEnv(t)
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "6"))
@@ -50,6 +51,7 @@ func TestNotifyCursor(t *testing.T) {
 }
 
 func TestOpenProposalsWithoutSummary(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newPropEnv(t)
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "6"))

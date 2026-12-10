@@ -9,6 +9,7 @@ import (
 // The callers moved to the read pool (status API, history check, extraction
 // candidates, list_vulns) only read: on a query_only pool they all succeed.
 func TestReadPoolServesMovedCallers(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	r, err := OpenReadPool(s, 2)
@@ -38,6 +39,7 @@ func TestReadPoolServesMovedCallers(t *testing.T) {
 // must carry them, or VerifyHistory on the pool sees a zero daily window and
 // reports every older non-Monday daily_host_counts row as a violation.
 func TestReadPoolCopiesHistoryOptions(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	o := HistoryOptions{Enabled: true, RetainDailyHostCounts: 90 * 24 * time.Hour}
 	s.SetHistory(o)

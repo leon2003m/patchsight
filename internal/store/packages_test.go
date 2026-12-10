@@ -35,6 +35,7 @@ func pkgFixture(t *testing.T) *Store {
 }
 
 func TestPackageInventoryGroupingSearchAndCoverage(t *testing.T) {
+	t.Parallel()
 	s := pkgFixture(t)
 	ctx := context.Background()
 	inv, err := s.PackageInventoryScoped(ctx, TenantScope("a"), PackageFilter{Query: "OPENSSL"}) // source name, any case
@@ -92,6 +93,7 @@ func TestPackageInventoryGroupingSearchAndCoverage(t *testing.T) {
 }
 
 func TestPackageInventoryScope(t *testing.T) {
+	t.Parallel()
 	s := pkgFixture(t)
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -118,6 +120,7 @@ func TestPackageInventoryScope(t *testing.T) {
 }
 
 func TestPackageInventoryBounds(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	var snaps []HostSnapshot

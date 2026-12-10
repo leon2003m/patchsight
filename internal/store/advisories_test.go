@@ -87,6 +87,7 @@ func hasReason(v AppView, sub string) bool {
 }
 
 func TestAppCoverageReasons(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newAdvEnv(t, true)
 	// Nothing fetched yet: not covered, with the reason.
@@ -146,6 +147,7 @@ func TestAppCoverageReasons(t *testing.T) {
 }
 
 func TestAppCoverageDisabled(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newAdvEnv(t, false)
 	if err := e.s.SaveAdvisories(ctx, "glpi-project/glpi", nil); err != nil {
@@ -162,6 +164,7 @@ func advFinding(host, id string) Finding {
 }
 
 func TestAdvisoryFindingsSurviveTrivyRescan(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newAdvEnv(t, true)
 	s := e.s
@@ -227,6 +230,7 @@ func TestAdvisoryFindingsSurviveTrivyRescan(t *testing.T) {
 }
 
 func TestAdvisoryFindingsNeverBecomeProposals(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	f := advFinding("a", "CVE-2026-9")
@@ -246,6 +250,7 @@ func TestAdvisoryFindingsNeverBecomeProposals(t *testing.T) {
 }
 
 func TestPruneAdvisories(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newAdvEnv(t, true)
 	s := e.s

@@ -195,15 +195,25 @@ It is not the key to your hosts.
     `docker.sock` is the Docker control socket. Whoever can use it controls all containers on the host.
   - Encrypt database backups and test the restores.
   - Rotate tokens (replace them with new ones) at least once a year and after any suspicion.
-  - On Docker hosts, install the PatchSight Docker info service (`pw-docker-info`, `playbooks/agent-install.yml`).
-    It listens on the unix socket `/run/patchsight/docker.sock`. Only the `zabbix` user can connect.
-    It answers with fixed fields: the container list, the compose labels, the image RepoDigests, and a few
-    package database files. It never returns container environment variables, mounts or other inspect data.
-    Do not use a generic Docker socket proxy (for example tecnativa or linuxserver socket-proxy). It allows
-    `GET /containers/<id>/json`, which returns the environment variables (secrets) of every container,
-    and it allows the container archive and image inspect. Everything that reaches its port can read them.
-    The agent scripts still read `/etc/patchsight/docker-host` when the service is missing. They warn on stderr.
-    Treat that path as insecure and remove it.
+  - On Docker hosts, install the Docker socket proxy with `playbooks/agent-install.yml`. The proxy is the maintained
+    container `wollomatic/socket-proxy`, pinned by tag and digest. PatchSight runs no own daemon on the host.
+    - It listens only on the unix socket `/run/patchsight-docker/docker.sock` (mode 0660, owner `pw-docker-proxy`,
+      group `zabbix`). It has no TCP port and no network.
+    - It allows only `GET /containers/json` and `GET /images/json`. It refuses all other paths with 403 (for example
+      container inspect, archive, export, image inspect, `/version`, `/info`). It refuses all other methods with 405
+      (for example create, exec, delete). So it never gives container environment variables, mounts or files.
+    - The container runs as an unprivileged user with a read-only root file system, no Linux capabilities,
+      `no-new-privileges`, a memory limit and a read-only mount of `docker.sock`.
+    - Residual risk: the proxy does not filter the list output. `GET /containers/json` contains the container
+      command, the labels and the mounts. Every member of the `zabbix` group can read this output. The agent script
+      `pw-docker-containers.sh` keeps only the fields that PatchSight needs (name, image, image ID, state, the
+      compose labels and the RepoDigests). It never sends the command, the environment, the other labels or the
+      mounts to Zabbix. Do not put secrets in container commands or labels.
+    - Residual risk: the proxy container itself can open `docker.sock`. A defect in the proxy can give it full
+      control of Docker. The pin by digest and the hardening above limit this risk. Update the pin when a new
+      version of the proxy fixes a security defect.
+    - The agent scripts still read `/etc/patchsight/docker-host` (`tcp://` or `unix://` only) when the proxy socket is
+      missing. They warn on stderr. Treat that path as insecure and remove it.
     The UserParameter scripts must be read-only. Distribute them with your configuration management tool
     (for example Ansible), and review them in git.
 - **Incident procedure.** An incident is a suspected compromise. Do these steps in this order:

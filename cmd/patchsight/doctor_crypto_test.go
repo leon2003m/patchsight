@@ -72,3 +72,29 @@ func TestCryptoProbeWarn(t *testing.T) {
 		t.Errorf("crypto off must not warn: %+v", got)
 	}
 }
+
+// Owner names and probe notes come from hosts: escape sequences, control and
+// bidi characters must not reach the operator terminal.
+func TestDoctorTextHasNoEscapes(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	on := config.Crypto{Enabled: true, Interval: config.Duration{Duration: 24 * time.Hour}}
+	f := store.DoctorFacts{CryptoRunEnd: now.Add(-time.Hour), CryptoOwners: 3, CryptoUnknown: 1, CryptoOffline: 1,
+		CryptoOfflineNames: []string{"off\x1b]0;pwned\x07line"},
+		CryptoNotCovered: []store.CryptoNotCovered{
+			{OwnerKind: store.CryptoOwnerHost, Owner: "web\x1b[2J\x1b[31m1\u202e", Probed: 1, Note: "bad\x1b[1;1Hnote\x00\x08\nend"},
+		}}
+	got := cryptoCheck(on, f, nil, now).Fact
+	for _, bad := range []string{"\x1b", "\x07", "\x00", "\x08", "\n", "\u202e", "[2J", "[31m", "pwned"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("fact has %q: %q", bad, got)
+		}
+	}
+	for _, w := range []string{"web1 probed", "badnote end", "offline [offline"} {
+		if !strings.Contains(got, w) {
+			t.Errorf("missing %q in %q", w, got)
+		}
+	}
+	if got := oneLine("a\x1b[0m\tb\r\nc"); got != "a b c" {
+		t.Errorf("oneLine = %q", got)
+	}
+}

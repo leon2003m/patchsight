@@ -172,19 +172,13 @@ func Build(ctx context.Context, src Source, now time.Time, prev, top int) (Data,
 	return d, nil
 }
 
-// oneLine makes untrusted text safe for a line of a plain text mail.
-func oneLine(s string, max int) string {
-	s = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
-		if r < ' ' || r == 0x7f {
-			return ' '
-		}
-		return r
-	}, s)), " ")
-	if r := []rune(s); len(r) > max {
-		return string(r[:max-1]) + "…"
-	}
-	return s
-}
+// oneLine makes untrusted text safe for a line of a plain text mail: control
+// characters and bidi controls dropped, whitespace collapsed, cut at max runes.
+func oneLine(s string, max int) string { return notify.PlainLine(s, max, false) }
+
+// titleLine is oneLine for feed text (advisory titles): addresses in it are
+// defanged as in the chat path, so a feed cannot put a clickable link into the mail.
+func titleLine(s string, max int) string { return notify.PlainLine(s, max, true) }
 
 func cveLink(base, id string) string { return notify.JoinLink(base, "/cves/"+url.PathEscape(id)) }
 
@@ -209,7 +203,7 @@ func (d Data) Render(base string) (subject, body string) {
 			tag = " KEV"
 		}
 		p("  - %s (%s%s, %d hosts) %s", g.VulnID, strings.ToLower(g.WorstSeverity), tag, g.Hosts, cveLink(base, g.VulnID))
-		if t := oneLine(g.Title, 100); t != "" {
+		if t := titleLine(g.Title, 100); t != "" {
 			p("    %s", t)
 		}
 	}
@@ -320,7 +314,7 @@ func (d Data) renderOverdue(p func(string, ...any), base string) {
 			o.Total, o.ByTier[0], d.SLADays[0], o.ByTier[1], d.SLADays[1], o.ByTier[2], d.SLADays[2])
 		for _, c := range o.Items {
 			p("  - %s on %s (%s, %d days over) %s", c.VulnID, oneLine(c.Host, 80), slaTierNames[c.Tier], c.Days, cveLink(base, c.VulnID))
-			if t := oneLine(c.Title, 100); t != "" {
+			if t := titleLine(c.Title, 100); t != "" {
 				p("    %s", t)
 			}
 		}
@@ -340,7 +334,7 @@ func (d Data) renderOverdue(p func(string, ...any), base string) {
 	for _, c := range d.ImageItems {
 		p("  - %s in %s, package %s (%s, %d days over) %s", c.VulnID, oneLine(c.Where, 80), oneLine(c.Pkg, 80),
 			slaTierNames[c.Tier], c.Days, cveLink(base, c.VulnID))
-		if t := oneLine(c.Title, 100); t != "" {
+		if t := titleLine(c.Title, 100); t != "" {
 			p("    %s", t)
 		}
 	}

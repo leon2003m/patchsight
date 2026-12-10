@@ -76,6 +76,7 @@ func sessionFor(t *testing.T, e *env, h http.Header, user string) (*http.Cookie,
 }
 
 func TestApproveTemplateNotBoundToHostNeedsGlobalAdmin(t *testing.T) {
+	t.Parallel()
 	e := tenantApproveEnv(t, nil)
 	tadmin := hdr("ta@x", "a-admin")
 	c, csrf := sessionFor(t, e, tadmin, "ta@x")
@@ -99,6 +100,7 @@ func TestApproveTemplateNotBoundToHostNeedsGlobalAdmin(t *testing.T) {
 
 // The client goes away while Semaphore handles the start: the outcome is still recorded.
 func TestApproveFinishSurvivesCancelledRequest(t *testing.T) {
+	t.Parallel()
 	var cancel context.CancelFunc
 	e := tenantApproveEnv(t, func() { cancel() })
 	tadmin := hdr("ta@x", "a-admin")

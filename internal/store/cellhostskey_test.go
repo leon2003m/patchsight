@@ -49,6 +49,7 @@ func filterLeaves() []string {
 // TestCellHostsKeyCoversCellFilter fails when cellFilter starts to read a field of the filter that the
 // key of the kept actCellHostsAt result does not hold, or when a new filter field has no decision.
 func TestCellHostsKeyCoversCellFilter(t *testing.T) {
+	t.Parallel()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "vulnagg.go", nil, 0)
 	if err != nil {

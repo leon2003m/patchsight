@@ -174,6 +174,17 @@ var (
 	tmplErr  error
 )
 
+// privateDir is a state directory the bot accepts: t.TempDir follows the
+// umask, which can leave it group-writable.
+func privateDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // TestMain removes the template database that newFixture copies.
 func TestMain(m *testing.M) {
 	code := m.Run()
@@ -286,7 +297,7 @@ func newHarness(t *testing.T, rooms ...Room) *harness {
 	if len(rooms) == 0 {
 		rooms = []Room{{ID: roomG, Scope: store.AllScope}}
 	}
-	dir := t.TempDir()
+	dir := privateDir(t)
 	state, err := OpenState(dir, func() time.Time { return t0 })
 	if err != nil {
 		t.Fatal(err)
@@ -767,7 +778,7 @@ func TestNewValidates(t *testing.T) {
 }
 
 func TestStateFileIsPrivateAndSurvivesGarbage(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateDir(t)
 	s, err := OpenState(dir, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -785,5 +796,54 @@ func TestStateFileIsPrivateAndSurvivesGarbage(t *testing.T) {
 	s2, err := OpenState(dir, nil)
 	if err != nil || s2.SyncToken() != "" {
 		t.Fatalf("garbage state: %v %q", err, s2.SyncToken())
+	}
+}
+
+// A symlink at the temporary name must not redirect the state write, and a
+// state_dir that others can write is refused.
+func TestStateSaveDoesNotFollowSymlinks(t *testing.T) {
+	dir := privateDir(t)
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenState(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(dir, stateFile+".tmp")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSyncToken("abc"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "keep" {
+		t.Errorf("symlink target overwritten: %q", b)
+	}
+	fi, err := os.Lstat(filepath.Join(dir, stateFile))
+	if err != nil || !fi.Mode().IsRegular() {
+		t.Errorf("state file %v %v", fi, err)
+	}
+}
+
+func TestStateDirMustBePrivate(t *testing.T) {
+	for _, mode := range []os.FileMode{0o770, 0o707, 0o777} {
+		dir := filepath.Join(t.TempDir(), "state")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenState(dir, nil); err == nil || !strings.Contains(err.Error(), "writable") {
+			t.Errorf("mode %o: got %v, want a refusal", mode, err)
+		}
+	}
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenState(dir, nil); err != nil {
+		t.Errorf("mode 0750: %v", err)
 	}
 }

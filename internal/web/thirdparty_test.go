@@ -47,6 +47,7 @@ func newThirdEnv(t *testing.T, on bool) *env {
 }
 
 func TestThirdPartyLabelFilterAndHostLink(t *testing.T) {
+	t.Parallel()
 	for _, on := range []bool{false, true} {
 		e := newThirdEnv(t, on)
 		get := func(p string) string { return do(e, "GET", p, hdr("g@x", "patchsight-viewer"), nil).Body.String() }

@@ -10,6 +10,7 @@ import (
 // The three feed failure writers store the same message: empty becomes "failed", a long text is cut
 // at 300 bytes, and a rune cut in the middle becomes "?" (the stored text is always valid UTF-8).
 func TestFeedFailureMessageNormalized(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	write := map[string]func(msg string) error{

@@ -74,6 +74,7 @@ func ctrOpen(t *testing.T, s *Store, host string) (open, assessed int) {
 }
 
 func TestImageRepoOfScanRef(t *testing.T) {
+	t.Parallel()
 	d := "@" + dg("1")
 	for in, want := range map[string]string{
 		"reg/nextcloud" + d: "reg/nextcloud", "reg:5000/a/b" + d: "reg:5000/a/b", "docker.io/library/nginx" + d: "docker.io/library/nginx",
@@ -87,6 +88,7 @@ func TestImageRepoOfScanRef(t *testing.T) {
 }
 
 func TestImageAssessmentLowersOnlyThatHost(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := imageEnv(t)
 	if o, a := ctrOpen(t, s, "a1"); o != 2 || a != 0 {
@@ -158,6 +160,7 @@ func TestImageAssessmentLowersOnlyThatHost(t *testing.T) {
 }
 
 func TestImageAssessmentSurvivesDigestChange(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := imageEnv(t)
 	if _, err := s.AssessScoped(ctx, AllScope, "admin@x", imgNA("a1", "CVE-9")); err != nil {
@@ -204,6 +207,7 @@ func TestImageAssessmentSurvivesDigestChange(t *testing.T) {
 }
 
 func TestImageAssessmentNeverLowersAmbiguousFindings(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := imageEnv(t)
 	if _, err := s.AssessScoped(ctx, AllScope, "admin@x", imgNA("a1", "CVE-9")); err != nil {
@@ -240,6 +244,7 @@ func TestImageAssessmentNeverLowersAmbiguousFindings(t *testing.T) {
 }
 
 func TestImageAssessmentExpiryAndFactReopen(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := imageEnv(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
@@ -314,6 +319,7 @@ func TestImageAssessmentExpiryAndFactReopen(t *testing.T) {
 }
 
 func TestImageAssessmentAndPackageAreSeparateKeys(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := imageEnv(t)
 	// a1 has CVE-1 as a package finding; give the image the same CVE
@@ -341,6 +347,7 @@ func TestImageAssessmentAndPackageAreSeparateKeys(t *testing.T) {
 }
 
 func TestAssessScopedImageWritesAreScoped(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := imageEnv(t)
 	if _, err := s.AssessScoped(ctx, TenantScope("a"), "admin@x", imgNA("b1", "CVE-9")); !errors.Is(err, ErrHostNotVisible) {
@@ -368,6 +375,7 @@ func bulkIn(state string) AssessInput {
 }
 
 func TestAssessBulkAllOrNothing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := imageEnv(t)
 	good := []AssessTarget{{"a1", repoNC}, {"a2", repoNC}}
@@ -436,6 +444,7 @@ func TestAssessBulkAllOrNothing(t *testing.T) {
 }
 
 func TestAssessBulkMixedTargetsFactsAndCap(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := imageEnv(t)
 	saveNC(t, s, dg("1"), "CVE-9", "CVE-8", "CVE-1") // CVE-1 is a package finding AND an image finding on a1
@@ -497,6 +506,7 @@ func TestAssessBulkMixedTargetsFactsAndCap(t *testing.T) {
 }
 
 func TestAssessmentEventsAfterNeverCutsABatch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := imageEnv(t)
 	if _, err := s.AssessScoped(ctx, AllScope, "admin@x", notAffected("n1", "CVE-1")); err != nil {
@@ -513,6 +523,7 @@ func TestAssessmentEventsAfterNeverCutsABatch(t *testing.T) {
 }
 
 func TestBulkViewScoped(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := imageEnv(t)
 	saveNC(t, s, dg("1"), "CVE-9", "CVE-8", "CVE-1")
@@ -559,6 +570,7 @@ func TestBulkViewScoped(t *testing.T) {
 
 // The migration keeps old assessments and events as package-scope rows.
 func TestAssessImageMigrationKeepsOldRows(t *testing.T) {
+	t.Parallel()
 	path := oldSchema(t, "0031_asset_feeds.sql")
 	db, _ := sql.Open("sqlite", "file:"+path)
 	if _, err := db.Exec(`INSERT INTO assessments(host,vuln_id,state,justification,note,actor,created_at,expires_at,facts,source,reason)

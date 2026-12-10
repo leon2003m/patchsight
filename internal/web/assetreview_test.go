@@ -29,6 +29,7 @@ func reviewCount(t *testing.T, e *leakEnv) int {
 }
 
 func TestAssetPageGetCrossTenantIs404(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	for name, h := range map[string]http.Header{"a-viewer": uAViewer, "a-admin": uAAdmin} {
 		for _, id := range []string{"bravo-fw", "no-such-asset"} {
@@ -59,6 +60,7 @@ func TestAssetPageGetCrossTenantIs404(t *testing.T) {
 }
 
 func TestAssetReviewPostRules(t *testing.T) {
+	t.Parallel()
 	post := func(e *leakEnv, h http.Header, id string, f url.Values) int {
 		return e.postForm(t, h, "/assets/"+id+"/review", f).Code
 	}
@@ -171,6 +173,7 @@ func TestAssetReviewPostRules(t *testing.T) {
 }
 
 func TestAssetReviewShowsOnPagesAndCounts(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	body := func(h http.Header, p string) string { return do(e.env, "GET", p, h, nil).Body.String() }
 	// the front page line: own counts only
@@ -227,6 +230,7 @@ func TestAssetReviewShowsOnPagesAndCounts(t *testing.T) {
 }
 
 func TestFrontPageAssetLineOffWithoutAssets(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	if b := do(e, "GET", "/hosts", admin, nil).Body.String(); strings.Contains(b, "External assets") {
 		t.Error("line shown with the feature off")

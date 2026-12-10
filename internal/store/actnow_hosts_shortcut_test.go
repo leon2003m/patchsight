@@ -11,6 +11,9 @@ import (
 // that are act-now by their tier-now counts and with the kept results of the reads as without
 // them, in every scope and filter, and after a write.
 func TestActHostsShortcutAndMemoEqualTheTables(t *testing.T) {
+	if !runInOwnProcess(t) {
+		return
+	}
 	s := cveWorld(t)
 	ctx := context.Background()
 	s.SetParkDays(1)
@@ -68,6 +71,7 @@ func TestActHostsShortcutAndMemoEqualTheTables(t *testing.T) {
 // read may get a new key. A key that changes at each request (a clock value that the query does not read,
 // an unsorted list) fills the bounded memo and clears every other kept result.
 func TestKeptReadsKeysAreStable(t *testing.T) {
+	t.Parallel()
 	s := cveWorld(t)
 	ctx := context.Background()
 	s.SetParkDays(1)

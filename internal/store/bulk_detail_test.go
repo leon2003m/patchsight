@@ -12,6 +12,7 @@ import (
 // host). The "Where" text of the bulk assess page must be break-able: with a
 // comma and no space the cell cannot wrap and the table grows to 2000 pixels.
 func TestBulkViewDetailCanWrap(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	ctrs := []inventory.Container{

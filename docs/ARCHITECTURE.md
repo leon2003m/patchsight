@@ -47,7 +47,9 @@ Polls the Zabbix API every `poll_interval` with a read-only token. It calls only
 `history.get`. The values are text items that the agent scripts on the hosts produce: package lists, upgradable
 packages, reboot flag, running containers, package origins, files and programs outside the package manager, and
 language packages. The text is untrusted. Strict parsers (with fuzz tests) turn it into rows. A value that is cut,
-damaged or stale marks the host as not covered. It is never treated as empty or clean. A failed refresh keeps the
+damaged or stale marks the host as not covered. It is never treated as empty or clean. A value that Zabbix cannot
+read for one item marks only that host as not covered, and the refresh continues with the other hosts. A failure of
+the connection to Zabbix, or a refresh where no value can be read, fails the refresh. A failed refresh keeps the
 last good snapshot. Hosts can be limited to some Zabbix host groups, and grouped into tenants.
 
 ### Store

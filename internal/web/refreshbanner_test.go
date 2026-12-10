@@ -12,6 +12,7 @@ import (
 // The inventory banner appears on every page while the refresh fails or is too
 // old and shows fixed text only.
 func TestRefreshBanner(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	const generic = "Inventory refresh is failing or too old"
@@ -56,6 +57,7 @@ func TestRefreshBanner(t *testing.T) {
 
 // Skipped hosts (invalid Zabbix name) get a warning with the Zabbix ids, never the name.
 func TestSkippedHostsBanner(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	get := func() string { return do(e, "GET", "/hosts", viewer, nil).Body.String() }
@@ -80,6 +82,7 @@ func TestSkippedHostsBanner(t *testing.T) {
 
 // A host named from its Zabbix name shows that name, escaped.
 func TestHostPageShowsZabbixName(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	if err := e.st.ReplaceSnapshot(ctx, []store.HostSnapshot{
@@ -99,6 +102,7 @@ func TestHostPageShowsZabbixName(t *testing.T) {
 
 // Hosts that match no tenant or several get a banner with the counts; none, no banner.
 func TestTenantBanners(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	get := func() string { return do(e, "GET", "/hosts", viewer, nil).Body.String() }

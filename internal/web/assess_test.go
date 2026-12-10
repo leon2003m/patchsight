@@ -47,6 +47,7 @@ func assessmentRows(t *testing.T, e *leakEnv) int {
 }
 
 func TestAssessWriteAccessRules(t *testing.T) {
+	t.Parallel()
 	const cve = "CVE-2026-1000"
 	save := func(host string) string { return "/hosts/" + host + "/assess" }
 	t.Run("tenant admin: own host yes, everything else 404 and nothing written", func(t *testing.T) {
@@ -148,6 +149,7 @@ func TestAssessWriteAccessRules(t *testing.T) {
 }
 
 func TestAssessValidationOverHTTP(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	post := func(f url.Values) int {
 		return e.postForm(t, uAAdmin, "/hosts/alpha-web/assess", f).Code
@@ -221,6 +223,7 @@ func TestAssessValidationOverHTTP(t *testing.T) {
 }
 
 func TestAssessPageAccess(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	get := func(h http.Header, host, cve string) *httptest.ResponseRecorder {
 		return do(e.env, "GET", assessURL(host, cve), h, nil)
@@ -262,6 +265,7 @@ func TestAssessPageAccess(t *testing.T) {
 }
 
 func TestAssessEffectShownOnPages(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	if w := e.postForm(t, uAAdmin, "/hosts/alpha-web/assess", assessForm1("CVE-2026-1000", store.AssessNotAffected)); w.Code != http.StatusSeeOther {
 		t.Fatal(w.Code)
@@ -298,6 +302,7 @@ func TestAssessEffectShownOnPages(t *testing.T) {
 }
 
 func TestAssessOutputIsEscaped(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	const evil = `<script>alert(1)</script>"><img src=x onerror=alert(2)>`
 	f := assessForm1("CVE-2026-1000", store.AssessNotAffected)
@@ -319,6 +324,7 @@ func TestAssessOutputIsEscaped(t *testing.T) {
 }
 
 func TestAssessReopenVisibleInUI(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	if w := e.postForm(t, uAAdmin, "/hosts/alpha-web/facts", url.Values{"action": {"set"}, "key": {"gitlab.public_repos"}, "value": {"false"}}); w.Code != http.StatusSeeOther {
 		t.Fatal(w.Code)

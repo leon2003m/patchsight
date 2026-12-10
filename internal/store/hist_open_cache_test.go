@@ -77,6 +77,7 @@ func newHistOpenStore(t *testing.T, seed int64) (*Store, int64) {
 // moved, its severity changed; a host leaving or coming back), the list of every day, every scope, every
 // sort and page equals the old computation, whether it comes from the cache or from the lives.
 func TestHistOpenCacheEquivalence(t *testing.T) {
+	t.Parallel()
 	for seed := int64(1); seed <= 2; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			s, base := newHistOpenStore(t, seed)
@@ -154,6 +155,7 @@ func cachedNow(t *testing.T, s *Store, sc Scope, end int64) bool {
 // TestHistOpenCacheInvalidation: a change now keeps the entries of earlier days, a change in the past
 // drops the entries from its time on, and a stale entry is rebuilt, not served.
 func TestHistOpenCacheInvalidation(t *testing.T) {
+	t.Parallel()
 	s, base := newHistOpenStore(t, 9)
 	ctx := context.Background()
 	old, mid := base-100*86400, base-10*86400

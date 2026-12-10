@@ -17,6 +17,7 @@ import (
 // under "not covered", a bundled library is not. Skipped unless
 // PW_ITEST_COMPOSER_DIR is set (lab/scripts/verify-apps.sh prepares it).
 func TestIntegrationAppsNotCovered(t *testing.T) {
+	t.Parallel()
 	dir := os.Getenv("PW_ITEST_COMPOSER_DIR")
 	if dir == "" {
 		t.Skip("PW_ITEST_COMPOSER_DIR not set (see lab/scripts/verify-apps.sh)")

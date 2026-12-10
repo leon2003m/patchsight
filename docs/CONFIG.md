@@ -539,6 +539,8 @@ When `[sla]` is on, the mail has one more part, "OVERDUE". It has two sub-parts:
 
 These are named extra targets. A `[[tenant]] notify` list refers to them. A target belongs to exactly one tenant.
 
+Each target must have its own channel. PatchSight refuses to load the configuration when a `room_id` is the room of `[notify.matrix]` or of another target, or when a `webhook_file` is the file of `[notify.rocketchat]` or of another target. At start, PatchSight also reads the webhook files and stops when two of them contain the same URL. Reason: the findings of one tenant must not go to all tenants or to another tenant.
+
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | string | none | Unique. It matches `[a-z0-9:-]{1,64}`: lower-case letters, digits, `:` and `-`, 1 to 64 characters. It must not be `rocketchat`, `matrix` or `email`. See the note after this table. |
@@ -563,7 +565,7 @@ It needs `[notify]` enabled with Matrix. The rooms must not be end-to-end encryp
 | `enabled` | bool | `false` | Turn the bot on. Other `[chatbot]` keys without it are an error. |
 | `allowed_senders` | list of strings | `[]` | Matrix user ids (`@user:server`) whose messages the bot answers. **Required.** At most 100. |
 | `rooms` | list of strings | all Matrix notify rooms | Limit the bot to some of the notify rooms. |
-| `state_dir` | string | none | Absolute path. Only the bot may write there. It holds the sync position (where the bot stopped reading) and caches. **Required.** |
+| `state_dir` | string | none | Absolute path. Only the bot may write there. It holds the sync position (where the bot stopped reading) and caches. The user of the bot must own the directory, and the group and others must not have write access (for example mode `0700`). Else the bot does not start. **Required.** |
 | `article_domains` | list of strings | `[]` | Sites whose links the bot may read. An entry matches the host or a subdomain. It may carry a path, where `*` stands for one path segment. Lower-case ASCII only. Empty means the bot fetches no link. At most 100. |
 | `redirect_domains` | list of strings | `[]` | Known short-link hosts. The bot follows a short link only to a target on `article_domains`. All hops must use https. At most 100. |
 

@@ -13,6 +13,7 @@ import (
 )
 
 func TestVulnsTypeFilter(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	type hostSpec struct{ name, container, machine, cve, label string }
@@ -126,6 +127,7 @@ var cveCountRE = regexp.MustCompile(`(\d+) CVEs? and (\d+) findings? match`)
 // With a type or a location filter the list shows only the findings of that
 // filter (a filtered page is a drill-down: no funnel).
 func TestVulnsFunnelFollowsTypeFilter(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	no := false

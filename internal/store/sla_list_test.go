@@ -5,6 +5,7 @@ import "testing"
 // The host list holds exactly the findings the count holds (index part and exceptions), in the
 // requested order and page, and one host alone has its own count.
 func TestSLAHostListMatchesCount(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1", "h2")
 	e.scan("h1", false, nil, slaFinding("h1", "CVE-1", 0, "2"), slaFinding("h1", "CVE-2", 1, "2"), slaFinding("h1", "CVE-3", 0, "2"))
 	e.scan("h2", false, nil, slaFinding("h2", "CVE-1", 0, "2"), slaFinding("h2", "CVE-2", 1, "2"))
@@ -69,6 +70,7 @@ func TestSLAHostListMatchesCount(t *testing.T) {
 // A one-host scope binds its host by name next to the numbered values: an assessment of that host
 // must still pause its finding (the time values must not be overwritten by the host name).
 func TestSLAOneHostScopeKeepsTimes(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	e.scan("h1", false, nil, slaFinding("h1", "CVE-3", 0, "2"))
 	e.advance(40 * day)

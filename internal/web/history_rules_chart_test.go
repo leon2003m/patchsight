@@ -9,6 +9,7 @@ import (
 
 // The charts mark the day a counting rule changed, and say so in a note line.
 func TestSevChartMarksRuleChangeDay(t *testing.T) {
+	t.Parallel()
 	days := []store.HistSevDay{{Day: 1000 * 86400}, {Day: 1001 * 86400}, {Day: 1002 * 86400}, {Day: 1003 * 86400}}
 	for i := range days {
 		days[i].Sev[0] = 10 + i
@@ -26,6 +27,7 @@ func TestSevChartMarksRuleChangeDay(t *testing.T) {
 
 // The x axis of the CVE timeline ends at the end of the last day and must not be labelled with the next day.
 func TestHistChartLastTickIsTheLastDay(t *testing.T) {
+	t.Parallel()
 	last := int64(1002 * 86400)
 	days := []store.HistCVEDay{{Day: 1000 * 86400, Hosts: 1}, {Day: 1001 * 86400, Hosts: 2}, {Day: last, Hosts: 3}}
 	c := buildHistChart(days, 1, 0)

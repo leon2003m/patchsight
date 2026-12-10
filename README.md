@@ -2,7 +2,7 @@
 
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![Go 1.27](https://img.shields.io/badge/go-1.27-00ADD8)](go.mod)
-[![Release v0.3.0](https://img.shields.io/badge/release-v0.3.0-informational)](CHANGELOG.md)
+[![Release v0.3.1](https://img.shields.io/badge/release-v0.3.1-informational)](CHANGELOG.md)
 [![CI](https://img.shields.io/github/actions/workflow/status/leon2003m/patchsight/ci.yml?label=ci)](https://github.com/leon2003m/patchsight/actions/workflows/ci.yml)
 
 This page introduces PatchSight and shows how to start. It is for admins of Linux hosts who must decide which
@@ -177,7 +177,7 @@ Then type these commands in a terminal on the Docker host. Replace `<repository 
 PatchSight repository that you got the code from.
 
     git clone <repository url> /opt/patchsight/src && cd /opt/patchsight/src
-    git checkout v0.3.0
+    git checkout v0.3.1
     sudo sh deploy/init.sh      # asks a few questions, makes the secrets and the config files
     docker compose -f deploy/compose.yaml --env-file deploy/.env up -d
 

@@ -14,6 +14,7 @@ func orphanFinding(pkg, ver, src, id, fixed string) Finding {
 
 // Orphaned groups: every binary known only to dpkg with the matching version.
 func TestOrphanedGroups(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	origin := func(ps ...inventory.OutOfDistro) *inventory.Origins {

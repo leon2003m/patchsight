@@ -41,6 +41,7 @@ func redisIn() UnmanagedConfirmationInput {
 // A custom product named like a deb or pypi package does not inherit their
 // findings: the findings of the confirmation come from its own CPE match only.
 func TestConfirmedCustomNameDoesNotInheritPackageFindings(t *testing.T) {
+	t.Parallel()
 	s := collEnv(t)
 	ctx := context.Background()
 	c, err := s.ConfirmUnmanagedScoped(ctx, AllScope, "al", redisIn())
@@ -74,6 +75,7 @@ func TestConfirmedCustomNameDoesNotInheritPackageFindings(t *testing.T) {
 }
 
 func TestCollisionHintsDebAndPyPI(t *testing.T) {
+	t.Parallel()
 	s := collEnv(t)
 	hs, err := s.ConfirmationCollisionsScoped(context.Background(), AllScope, "a1", redisIn())
 	if err != nil {
@@ -94,6 +96,7 @@ func TestCollisionHintsDebAndPyPI(t *testing.T) {
 }
 
 func TestCollisionHintsOtherVendor(t *testing.T) {
+	t.Parallel()
 	s := collEnv(t)
 	ctx := context.Background()
 	// an asset of the same tenant tracks redislabs:redis
@@ -120,6 +123,7 @@ func TestCollisionHintsOtherVendor(t *testing.T) {
 }
 
 func TestCollisionHintsScope(t *testing.T) {
+	t.Parallel()
 	s := collEnv(t)
 	if _, err := s.ConfirmationCollisionsScoped(context.Background(), Scope{}, "a1", redisIn()); err == nil {
 		// an empty scope sees no host
@@ -130,6 +134,7 @@ func TestCollisionHintsScope(t *testing.T) {
 // AllHosts checks every host of the tenant, and the saved-confirmation form
 // gives the same hints.
 func TestCollisionHintsAllHostsAndSaved(t *testing.T) {
+	t.Parallel()
 	s := collEnv(t)
 	ctx := context.Background()
 	if err := s.ReplaceSnapshot(ctx, []HostSnapshot{{Name: "a1", ZabbixID: "1", TenantID: "a", Packages: []inventory.Package{{Name: "redis", Version: "5", Arch: "amd64", SourceName: "redis", SourceVersion: "5"}}, Files: &inventory.Result[string]{Items: []string{"/opt/redis/bin/redis"}}},
@@ -159,6 +164,7 @@ func TestCollisionHintsAllHostsAndSaved(t *testing.T) {
 // feed name of another tenant's asset or confirmation (vendor:product) must not
 // show (audit finding: confirmation hint leaks other tenants' product names).
 func TestCollisionHintsNoOtherTenantFeedName(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	err := s.ReplaceSnapshot(ctx, []HostSnapshot{

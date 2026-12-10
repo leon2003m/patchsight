@@ -24,6 +24,7 @@ func seedUbuntuFindings(t *testing.T, s *Store) {
 }
 
 func TestDoctorFactsVendorWork(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	f, err := s.DoctorFacts(ctx)
@@ -47,6 +48,7 @@ func TestDoctorFactsVendorWork(t *testing.T) {
 
 // The prod state: Ubuntu hosts with findings, a vendor_cve_cache with rows, no vendor_feeds row.
 func TestDoctorFactsVendorCVEStats(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	seedUbuntuFindings(t, s)

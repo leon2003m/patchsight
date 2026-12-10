@@ -9,6 +9,7 @@ import (
 )
 
 func TestAttackMigrationKeepsOldFindings(t *testing.T) {
+	t.Parallel()
 	path := oldSchema(t, "0016_refresh_state.sql")
 	db, _ := sql.Open("sqlite", "file:"+path)
 	for _, q := range []string{
@@ -56,6 +57,7 @@ func ids(fs []Finding) []string {
 }
 
 func TestListFindingsFiltered(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	if err := s.ReplaceSnapshot(ctx, []HostSnapshot{{Name: "a", ZabbixID: "1"}, {Name: "b", ZabbixID: "2"}}); err != nil {
@@ -174,6 +176,7 @@ func TestListFindingsFiltered(t *testing.T) {
 }
 
 func TestHostIPsStored(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	if err := s.ReplaceSnapshot(ctx, []HostSnapshot{
@@ -201,6 +204,7 @@ func TestHostIPsStored(t *testing.T) {
 // Proposal targets carry the derived fields, but the target hash (and with it
 // the proposal identity) depends only on the CVE/package/version identity.
 func TestProposalTargetsCarryAttackFieldsHashStable(t *testing.T) {
+	t.Parallel()
 	a := []ProposalTarget{{VulnID: "CVE-1", Pkg: "p", Installed: "1", FixedVersion: "2"}}
 	b := []ProposalTarget{{VulnID: "CVE-1", Pkg: "p", Installed: "1", FixedVersion: "2", Severity: "HIGH", Title: "t",
 		AttackVector: "network", PrivRequired: "none", UserInteraction: "none", Impact: ImpactCodeExec, RemoteUnauth: true}}

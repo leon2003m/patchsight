@@ -8,6 +8,7 @@ import (
 // CVEDescriptionScoped reads the stored advisory text from the read pool; the text
 // is public data keyed by id, so the scope does not narrow it. An unknown id is "".
 func TestCVEDescriptionScoped(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := assessEnv(t)
 	withDesc(t, s, "a1", "CVE-1", "GitLab before 17.1 allows RCE.")

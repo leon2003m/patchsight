@@ -8,6 +8,7 @@ import (
 )
 
 func TestImageLangFindings(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	if err := s.ReplaceSnapshot(ctx, []HostSnapshot{{Name: "h1", ZabbixID: "1", ContainersKnown: true,
@@ -69,6 +70,7 @@ func TestImageLangFindings(t *testing.T) {
 // A pypi and a maven image finding count in the combined list, the totals, the act-now count and the
 // fix candidates like any image finding, and never become an apt (host package) fix action.
 func TestImageLangFindingsCountEverywhere(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d := imgDig(7)
 	e.snap(host("a", ctr("web", d, "r/web", "")))

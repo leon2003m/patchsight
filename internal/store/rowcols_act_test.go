@@ -11,6 +11,9 @@ import (
 // and the rows of the keyed sorts are the same with the column copy and without it, for several scopes
 // and filters that name no search text, with parking on and every page boundary of a small page.
 func TestPageHeaderCopyEqualsTables(t *testing.T) {
+	if !runInOwnProcess(t) {
+		return
+	}
 	s := cveWorld(t)
 	ctx := context.Background()
 	s.SetParkDays(1)
@@ -76,6 +79,7 @@ func TestPageHeaderCopyEqualsTables(t *testing.T) {
 // TestActCVEsFollowsFeedAndFloor: the kept set of act-now CVEs (KEV, or an EPSS score at or above the floor)
 // sees a write of kev, a write of epss that moves a score across the floor, and a change of only the floor.
 func TestActCVEsFollowsFeedAndFloor(t *testing.T) {
+	t.Parallel()
 	s := cveWorld(t) // floor 0.3; KEV: 0001 0004 9001 0010; EPSS: 0002 0.9, 0003 0.001, 0006 0.5, 0011 0.05, 0012 0.0501
 	ctx := context.Background()
 	has := func(step string, want map[string]bool) {

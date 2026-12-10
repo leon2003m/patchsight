@@ -43,6 +43,7 @@ func (e *lifeEnv) assess(host, vuln, state string, expires time.Time) {
 
 // A finding with no fix is never overdue, however old it is.
 func TestSLANoFixNeverOverdue(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	e.scan("h1", false, nil, slaFinding("h1", "CVE-1", 0, ""))
 	e.advance(400 * day)
@@ -55,6 +56,7 @@ func TestSLANoFixNeverOverdue(t *testing.T) {
 // The clock starts when the fix first showed up, not at first_seen, and a finding is overdue only
 // after its tier limit.
 func TestSLAClockStartsAtFix(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	e.scan("h1", false, nil, slaFinding("h1", "CVE-1", 0, ""))
 	e.advance(20 * day) // 20 days open without a fix
@@ -72,6 +74,7 @@ func TestSLAClockStartsAtFix(t *testing.T) {
 
 // Each tier has its own limit.
 func TestSLATierLimits(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	e.scan("h1", false, nil, slaFinding("h1", "CVE-1", 0, "2"), slaFinding("h1", "CVE-2", 1, "2"), slaFinding("h1", "CVE-3", 2, "2"))
 	for _, c := range []struct {
@@ -88,6 +91,7 @@ func TestSLATierLimits(t *testing.T) {
 // A current not_affected assessment exempts the finding. At its expiry the clock starts again.
 // Other states do not pause.
 func TestSLAAssessmentPauses(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	e.scan("h1", false, nil, slaFinding("h1", "CVE-1", 0, "2"))
 	e.advance(10 * day)
@@ -115,6 +119,7 @@ func TestSLAAssessmentPauses(t *testing.T) {
 
 // A parked finding has no fix and is exempt. When a fix comes, the clock starts then.
 func TestSLAParkedExempt(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	e.s.SetParkDays(30)
 	e.scan("h1", false, nil, slaFinding("h1", "CVE-1", 0, ""))
@@ -131,6 +136,7 @@ func TestSLAParkedExempt(t *testing.T) {
 
 // A new KEV entry moves a finding to the act-now tier and restarts its clock at that time.
 func TestSLAKEVRestartsClock(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	e.scan("h1", false, nil, slaFinding("h1", "CVE-2", 1, "2"))
 	e.advance(20 * day) // over the act-now limit, inside the high limit
@@ -152,6 +158,7 @@ func TestSLAKEVRestartsClock(t *testing.T) {
 
 // A scope sees only the overdue findings of its own hosts.
 func TestSLAScoped(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t)
 	if err := e.s.ReplaceSnapshot(e.ctx, []HostSnapshot{
 		{Name: "a1", ZabbixID: "z-a1", TenantID: "a"}, {Name: "b1", ZabbixID: "z-b1", TenantID: "b"}, {Name: "n1", ZabbixID: "z-n1"},

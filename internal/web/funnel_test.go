@@ -20,6 +20,7 @@ func funnelRow(t *testing.T, b, sev string) (fixable, nofix string, links []stri
 }
 
 func TestVulnsFunnelLevels(t *testing.T) {
+	t.Parallel()
 	e := fixEnv(t)
 	b := vulnsBody(e, "/vulns")
 	// no package update is urgent (no KEV, the host findings are LOW and local); the fixable critical finding of the image is one image update
@@ -56,6 +57,7 @@ func TestVulnsFunnelLevels(t *testing.T) {
 }
 
 func TestVulnsFunnelUpdateList(t *testing.T) {
+	t.Parallel()
 	e := fixEnv(t)
 	if err := e.st.ReplaceKEV(context.Background(), []store.KEVRow{{CVE: "CVE-2026-HFIX", DateAdded: "2026-01-01"}}, "2026-01-01"); err != nil {
 		t.Fatal(err)

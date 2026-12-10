@@ -29,6 +29,10 @@ type fakeSrc struct {
 	noItems map[string]bool
 	// osOnly: host ids that only have the OS item (not a PatchSight key).
 	osOnly map[string]bool
+	// readErr: item id -> error of the history read of that item.
+	readErr map[string]error
+	// readErrAll: error of every history read.
+	readErrAll error
 }
 
 func (f *fakeSrc) Hosts(context.Context) ([]zabbix.Host, error) { return f.hosts, f.err }
@@ -53,6 +57,12 @@ func (f *fakeSrc) Items(_ context.Context, ids, keys []string) ([]zabbix.Item, e
 	return out, nil
 }
 func (f *fakeSrc) LatestValue(_ context.Context, it zabbix.Item) (string, time.Time, bool, error) {
+	if f.readErrAll != nil {
+		return "", time.Time{}, false, f.readErrAll
+	}
+	if err := f.readErr[it.ID]; err != nil {
+		return "", time.Time{}, false, err
+	}
 	v, ok := f.values[it.ID]
 	at := time.Now()
 	if f.now != nil {

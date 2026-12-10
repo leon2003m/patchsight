@@ -10,6 +10,7 @@ import (
 // chain and the running process appended a keyed row after it. That must not
 // verify, and the store must not append such a row any more.
 func TestAuditForgedUnkeyedPrefixBeforeKeyedRowFails(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	_ = s.SetAuditKey(auditKey("k"))
@@ -34,6 +35,7 @@ func TestAuditForgedUnkeyedPrefixBeforeKeyedRowFails(t *testing.T) {
 // Path B (restart first): with a key configured and no keyed row left in a
 // non-empty chain, Verify fails, and nothing adopts the key on its own.
 func TestAuditForgedUnkeyedChainNotAutoAdopted(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	_ = s.SetAuditKey(auditKey("k"))
@@ -49,6 +51,7 @@ func TestAuditForgedUnkeyedChainNotAutoAdopted(t *testing.T) {
 
 // First keying stays possible: unkeyed history, key configured, explicit adopt.
 func TestAuditFirstKeyingNeedsExplicitAdopt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	fill(t, s, 3)

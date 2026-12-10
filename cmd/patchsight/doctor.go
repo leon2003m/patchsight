@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"os/signal"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
 	"patchsight/internal/config"
+	"patchsight/internal/notify"
 	"patchsight/internal/secret"
 	"patchsight/internal/store"
 	"patchsight/internal/vuln"
@@ -401,7 +403,11 @@ func offlineExcludedFact(f store.DoctorFacts) string {
 		if g.n == 0 {
 			continue
 		}
-		out += fmt.Sprintf(", %d %s [%s", g.n, g.label, strings.Join(g.names, ", "))
+		names := make([]string, len(g.names))
+		for i, n := range g.names {
+			names[i] = oneLine(n)
+		}
+		out += fmt.Sprintf(", %d %s [%s", g.n, g.label, strings.Join(names, ", "))
 		if more := g.n - len(g.names); more > 0 {
 			out += fmt.Sprintf("; and %d more", more)
 		}
@@ -427,7 +433,7 @@ func notCoveredList(f store.DoctorFacts) string {
 		} else if n.Status != "" {
 			why += ": " + n.Status
 		}
-		name := n.Owner
+		name := oneLine(n.Owner)
 		if n.OwnerKind != store.CryptoOwnerHost {
 			name += " (" + n.OwnerKind + ")"
 		}
@@ -455,11 +461,13 @@ func age(d time.Duration) string {
 	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }
 
-// oneLine keeps an error on one line and short.
+// reEscape matches terminal escape sequences: CSI (ESC [ ... final byte), OSC
+// (ESC ] ... BEL or ESC \) and the two-byte ESC forms.
+var reEscape = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]?|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_]?)`)
+
+// oneLine keeps a text for the operator terminal on one line and short. The
+// text can come from hosts (crypto owner names, probe notes) or remote errors,
+// so escape sequences, control characters and bidi controls are removed.
 func oneLine(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > 200 {
-		s = s[:200] + "..."
-	}
-	return s
+	return notify.PlainLine(reEscape.ReplaceAllString(s, ""), 200, false)
 }

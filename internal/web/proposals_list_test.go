@@ -12,6 +12,7 @@ import (
 // /proposals is sorted and paged on the server: a page holds only its rows, every
 // header sorts over all proposals, and an unknown sort falls back to the ranking.
 func TestProposalsListSortsAndPagesOnTheServer(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	var snaps []store.HostSnapshot

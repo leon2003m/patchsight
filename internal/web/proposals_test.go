@@ -34,6 +34,7 @@ func withProposal(t *testing.T, e *env) store.Proposal {
 }
 
 func TestProposalPages(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	p := withProposal(t, e)
 	if err := e.st.SetProposalAISummary(context.Background(), p.ID, p.TargetHash, "<script>alert(2)</script>"); err != nil {
@@ -74,6 +75,7 @@ func TestProposalPages(t *testing.T) {
 }
 
 func TestProposalApproveViewerForbidden(t *testing.T) {
+	t.Parallel()
 	e := setup(t, true)
 	withProposal(t, e)
 	if w := do(e, "POST", "/proposals/1/approve", withOrigin(viewer), url.Values{"csrf_token": {"x"}}); w.Code != 403 {
@@ -82,6 +84,7 @@ func TestProposalApproveViewerForbidden(t *testing.T) {
 }
 
 func TestProposalApproveCSRF(t *testing.T) {
+	t.Parallel()
 	e := setup(t, true)
 	withProposal(t, e)
 	c, csrf := login(t, e)
@@ -97,6 +100,7 @@ func TestProposalApproveCSRF(t *testing.T) {
 }
 
 func TestProposalApproveStartsTaskOnce(t *testing.T) {
+	t.Parallel()
 	e := setup(t, true)
 	p := withProposal(t, e)
 	c, csrf := login(t, e)
@@ -136,6 +140,7 @@ func TestProposalApproveStartsTaskOnce(t *testing.T) {
 // Runner disabled (audit verification failed): the proposal approval is refused
 // before anything is recorded, so the proposal stays open and approvable later.
 func TestProposalApproveWithRunnerDisabledStaysOpen(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	p := withProposal(t, e)
 	c, csrf := login(t, e)
@@ -151,6 +156,7 @@ func TestProposalApproveWithRunnerDisabledStaysOpen(t *testing.T) {
 }
 
 func TestProposalApproveKillSwitchKeepsItOpen(t *testing.T) {
+	t.Parallel()
 	e := setup(t, true)
 	p := withProposal(t, e)
 	c, csrf := login(t, e)
@@ -170,6 +176,7 @@ func TestProposalApproveKillSwitchKeepsItOpen(t *testing.T) {
 }
 
 func TestProposalApproveUnknown(t *testing.T) {
+	t.Parallel()
 	e := setup(t, true)
 	c, csrf := login(t, e)
 	if w := do(e, "POST", "/proposals/7/approve", withOrigin(admin), url.Values{"csrf_token": {csrf}}, c); w.Code != 404 {
@@ -178,6 +185,7 @@ func TestProposalApproveUnknown(t *testing.T) {
 }
 
 func TestProposalPageShowsProposedFix(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	if err := e.st.ReplaceSnapshot(ctx, []store.HostSnapshot{{
@@ -243,6 +251,7 @@ func dropCandidates(t *testing.T, e *env) {
 }
 
 func TestProposalApproveNeedsCandidate(t *testing.T) {
+	t.Parallel()
 	e := setup(t, true)
 	p := withProposal(t, e)
 	c, csrf := login(t, e)

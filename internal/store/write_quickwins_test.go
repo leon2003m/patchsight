@@ -35,6 +35,7 @@ func totalChanges(t *testing.T, s *Store) int {
 }
 
 func TestPruneScansGoneHostsByName(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	hosts := []HostSnapshot{
@@ -88,6 +89,7 @@ func TestPruneScansGoneHostsByName(t *testing.T) {
 }
 
 func TestPruneScansPlans(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	for _, tb := range goneHostTables {
 		p := writePlan(t, s, `WITH RECURSIVE h(n) AS (SELECT min(host) FROM `+tb+` UNION ALL SELECT (SELECT min(host) FROM `+tb+` WHERE host > h.n) FROM h WHERE h.n IS NOT NULL)
@@ -106,6 +108,7 @@ SELECT n FROM h WHERE n IS NOT NULL AND n NOT IN (SELECT name FROM hosts)`)
 }
 
 func TestPruneCVETextKeepsNamedCVEs(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := assessEnv(t)
 	withDesc(t, s, "a1", "CVE-KEEP", "kept text")
@@ -122,6 +125,7 @@ func TestPruneCVETextKeepsNamedCVEs(t *testing.T) {
 }
 
 func TestAdvisoryRewriteUsesHostIndexes(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	w := `ecosystem=? AND host IN (SELECT value FROM json_each(?))`
 	for _, tb := range []string{"finding_groups", "finding_group_counts", "findings"} {
@@ -133,6 +137,7 @@ func TestAdvisoryRewriteUsesHostIndexes(t *testing.T) {
 }
 
 func TestJournalSizeLimitAndCheckpoint(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	var lim int
@@ -156,6 +161,7 @@ func TestJournalSizeLimitAndCheckpoint(t *testing.T) {
 }
 
 func TestPruneHistoryDailyThinnedThrough(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, _ := histClock(t, HistoryOptions{RetainDailyHostCounts: 30 * 24 * time.Hour, RetainFindings: 365 * 24 * time.Hour, PruneBatch: 2})
 	hx(t, s, `INSERT INTO hist_hosts(id,name,zabbix_id,first_seen) VALUES (1,'h','z',1) ON CONFLICT DO NOTHING`)
@@ -205,6 +211,7 @@ func TestPruneHistoryDailyThinnedThrough(t *testing.T) {
 }
 
 func TestOpenLivesChangeLogBounded(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	p := writePlan(t, s, histOpenChangesSQL, 1, `["a"]`)
 	if !strings.Contains(p, "pkg_changes_host") && !strings.Contains(p, "pkg_changes_name") {
@@ -213,6 +220,7 @@ func TestOpenLivesChangeLogBounded(t *testing.T) {
 }
 
 func TestUnchangedImageRescanSkipsSummary(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	snap := HostSnapshot{

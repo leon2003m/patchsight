@@ -15,6 +15,7 @@ func af(id, sev, av, priv, impact string, remote bool) Finding {
 }
 
 func TestMigration0018OldImageFindings(t *testing.T) {
+	t.Parallel()
 	path := oldSchema(t, "0017_attack_vector_host_ips.sql")
 	db, _ := sql.Open("sqlite", "file:"+path)
 	for _, q := range []string{
@@ -85,6 +86,7 @@ func rowIDs(l CombinedList) string {
 }
 
 func TestImageFindingsStoreAttackFields(t *testing.T) {
+	t.Parallel()
 	e := combinedEnv(t)
 	d, _, _ := e.s.GetHost(context.Background(), "a")
 	for _, v := range d.ContainerViews {
@@ -105,6 +107,7 @@ func TestImageFindingsStoreAttackFields(t *testing.T) {
 }
 
 func TestListCombined(t *testing.T) {
+	t.Parallel()
 	e := combinedEnv(t)
 	ctx := context.Background()
 	list := func(f CombinedFilter) CombinedList {
@@ -217,6 +220,7 @@ func TestListCombined(t *testing.T) {
 
 // The image "now" count follows Priority: unknown privileges count as none.
 func TestImageNowCountUnknownPrivileges(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{{Name: "a", ZabbixID: "1", ContainersKnown: true,

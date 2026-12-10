@@ -28,6 +28,7 @@ func noBadSVG(t *testing.T, name, b string) {
 }
 
 func TestHistoryOverviewPage(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	b := e.get(t, histA, "/history", 200)
 	for _, s := range []string{"Open at the same time, by severity", `class="hchart"`, "Data of the chart", "/history/day", "/history/cve", "/history/package",
@@ -72,6 +73,7 @@ func TestHistoryOverviewPage(t *testing.T) {
 }
 
 func TestHistoryDayBreakdown(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	d3 := e.day(3)
 	b := e.get(t, histA, "/history/day?date="+d3, 200)
@@ -135,6 +137,7 @@ func TestHistoryDayBreakdown(t *testing.T) {
 }
 
 func TestHistoryHostChartAndLinks(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	p := "/hosts/alpha-1/history?from=" + e.day(0) + "&to=" + e.day(12)
 	b := e.get(t, histA, p, 200)
@@ -160,6 +163,7 @@ func TestHistoryHostChartAndLinks(t *testing.T) {
 }
 
 func TestHistoryPackagePage(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	b := e.get(t, histA, "/history/package?name=openssl", 200)
 	for _, s := range []string{"openssl", "CVE-2026-5000", `/cves/CVE-2026-5000`, `/hosts/alpha-1/history`, `/hosts/alpha-2/history`,
@@ -198,6 +202,7 @@ func TestHistoryPackagePage(t *testing.T) {
 }
 
 func TestHistoryCVEPageLinks(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	b := e.get(t, histA, "/history/cve?id=CVE-2026-5000", 200)
 	for _, s := range []string{`/hosts/alpha-1/history`, `/history/package?name=openssl`, "Open for", `/history/day?date=` + e.day(0) + `&amp;host=alpha-`, `href="/history/package"`} {
@@ -209,6 +214,7 @@ func TestHistoryCVEPageLinks(t *testing.T) {
 }
 
 func TestVulnsHistoryChart(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	if !strings.Contains(e.get(t, histA, "/history", 200), "History</a>") {
 		t.Skip("history is off in this environment")
@@ -224,6 +230,7 @@ func TestVulnsHistoryChart(t *testing.T) {
 
 // A life on a host that left the inventory is not shown as "still open".
 func TestHistLifeRowsGoneHost(t *testing.T) {
+	t.Parallel()
 	gone, closed := int64(1_800_000_000), int64(1_790_000_000)
 	rows := histLifeRows([]store.HistLife{
 		{Host: "h", Vuln: "CVE-1", Pkg: "p", OpenedAt: 1_780_000_000, GoneAt: &gone, Secs: gone - 1_780_000_000},
@@ -253,6 +260,7 @@ func sevDays(first int64, sev ...[5]int) []store.HistSevDay {
 // at its own count (not stacked), and the y axis ends at the largest count of
 // one severity.
 func TestSevChartLines(t *testing.T) {
+	t.Parallel()
 	const day0 = 1_795_046_400 // a UTC midnight
 	days := sevDays(day0, [5]int{4, 10, 0, 0, 2}, [5]int{8, 10, 0, 0, 1}, [5]int{20, 5, 0, 0, 0})
 	c, legend := buildSevChart(days, "the fleet", func(d string) template.URL { return histDayLink(d, "") })
@@ -306,6 +314,7 @@ func TestSevChartLines(t *testing.T) {
 // Snapshots more than fcGapSecs apart are not joined, and a lone snapshot is a
 // marker for each severity. A long series has markers only there.
 func TestSevChartGapsAndMarkers(t *testing.T) {
+	t.Parallel()
 	const day0 = 1_795_046_400
 	days := sevDays(day0, [5]int{1, 2, 0, 0, 0}, [5]int{2, 2, 0, 0, 0})
 	days = append(days, store.HistSevDay{Day: day0 + 20*86400, Sev: [5]int{3, 1, 0, 0, 0}})
@@ -347,6 +356,7 @@ func TestSevChartGapsAndMarkers(t *testing.T) {
 // No date is printed twice on the x axis, also when the range has only a few
 // days, and the labels do not run over each other or out of the chart.
 func TestSevChartXTicksUnique(t *testing.T) {
+	t.Parallel()
 	const day0 = 1_795_046_400
 	for _, n := range []int{2, 3, 4, 7, 12, 90, 400} {
 		var sev [][5]int
@@ -433,6 +443,7 @@ func assertChartTextInside(t *testing.T, c fleetChart) {
 // the largest value with headroom, and room is made on the left for the widest
 // label, also when the values are in the tens of thousands.
 func TestSevChartYTicksRound(t *testing.T) {
+	t.Parallel()
 	const day0 = 1_795_046_400
 	for _, m := range []int{1, 3, 7, 20, 99, 100, 101, 1288, 5155, 7000, 12345, 99999, 250000} {
 		c, _ := buildSevChart(sevDays(day0, [5]int{m, 2, 0, 0, 0}, [5]int{m / 2, 1, 0, 0, 0}), "the fleet", nil)
@@ -472,6 +483,7 @@ func TestSevChartYTicksRound(t *testing.T) {
 // With many days the number of date labels follows the plot width, not the
 // number of days.
 func TestSevChartXTickCountByWidth(t *testing.T) {
+	t.Parallel()
 	const day0 = 1_795_046_400
 	for _, n := range []int{5, 30, 90} {
 		var sev [][5]int
@@ -539,6 +551,7 @@ func relLum(t *testing.T, hex string) float64 {
 // each line has its own dash pattern and a marker in its own colour. The dark
 // theme of the "auto" setting has the same tokens as the forced dark theme.
 func TestSevChartLineContrast(t *testing.T) {
+	t.Parallel()
 	light, dark := cssTokens(t)
 	css, _ := os.ReadFile("static/style.css")
 	var tokens []string
@@ -588,6 +601,7 @@ func TestSevChartLineContrast(t *testing.T) {
 // The overview draws one small panel per severity: its own line, a key with the
 // same line and marker, the current value, and no stacked areas.
 func TestSevChartOnPage(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	b := e.get(t, histA, "/history", 200)
 	if strings.Count(b, `class="hpanel"`) != 5 {
@@ -629,6 +643,7 @@ func TestSevChartOnPage(t *testing.T) {
 // the top bar, the nav links in the HTML of every page (usable without script),
 // and no tab strip.
 func TestLayoutNavDrawer(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	b := e.get(t, histA, "/hosts", 200)
 	btn := regexp.MustCompile(`<button[^>]*id="navbtn"[^>]*>`).FindString(b)

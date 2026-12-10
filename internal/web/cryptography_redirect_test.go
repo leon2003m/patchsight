@@ -4,6 +4,7 @@ import "testing"
 
 // The old /crypto* paths answer with a permanent redirect to /cryptography*, query string kept.
 func TestOldCryptoPathsRedirect(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	for old, want := range map[string]string{
 		"/crypto":                              "/cryptography",

@@ -12,6 +12,7 @@ import (
 // proves against the true state: the number of affected hosts and containers at
 // D is the number of Open hosts and containers of the fleet answer.
 func TestHistoryCVEMatchesAsOf(t *testing.T) {
+	t.Parallel()
 	for _, seed := range []int64{1, 2, 3, 4, 5} {
 		t.Run(fmt.Sprint("seed", seed), func(t *testing.T) {
 			w := runOracle(t, seed, 300)
@@ -77,6 +78,7 @@ func TestHistoryCVEMatchesAsOf(t *testing.T) {
 // TestHistoryCVESummaryAndLives checks the summary numbers and the lives tables
 // against plain SQL over the history tables.
 func TestHistoryCVESummaryAndLives(t *testing.T) {
+	t.Parallel()
 	w := runOracle(t, 3, 300)
 	for cve := 0; cve < orCVEs; cve++ {
 		id := orCVEID(cve)
@@ -199,6 +201,7 @@ func (s *Store) histSortedHostLives(t *testing.T, vuln, key string, desc bool) [
 // TestHistoryDay: the day view equals daily_host_counts, lists gap hosts as
 // unknown (never clean) and hosts that came after an older snapshot as unknown.
 func TestHistoryDay(t *testing.T) {
+	t.Parallel()
 	w := runOracle(t, 4, 300)
 	w.clock = w.clock.Add(3 * 24 * time.Hour)
 	w.snapshot()

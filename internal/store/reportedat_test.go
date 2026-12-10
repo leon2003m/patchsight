@@ -11,6 +11,7 @@ import (
 // host look as if it reported just now: ReportedAt is the newest Zabbix clock, never
 // the sync time, and "" (unknown) without any clock.
 func TestReportedAtIsZabbixClockNotSyncTime(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "a.db"))
 	if err != nil {

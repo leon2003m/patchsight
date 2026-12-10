@@ -9,6 +9,7 @@ import (
 // reference it stored. A container of another host that names the digest with
 // another reference is not covered until its own reference has a successful scan.
 func TestMigrate0175RefOK(t *testing.T) {
+	t.Parallel()
 	path := oldSchema(t, "0174_image_ref_scans.sql")
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {

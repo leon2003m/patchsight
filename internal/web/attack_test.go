@@ -43,6 +43,7 @@ func attackEnv(t *testing.T) *env {
 }
 
 func TestVulnsAttackFilters(t *testing.T) {
+	t.Parallel()
 	e := attackEnv(t)
 	get := func(q string) (int, string) {
 		w := do(e, "GET", findingsPath("/vulns"+q), viewer, nil)
@@ -101,6 +102,7 @@ func TestVulnsAttackFilters(t *testing.T) {
 // A host with many unknown-vector HIGH findings and a few local ones: vector=local
 // shows the local ones first, the unknowns are counted in the banner.
 func TestVulnsLocalVectorNotBuriedByUnknown(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	if err := e.st.ReplaceSnapshot(ctx, []store.HostSnapshot{{Name: "big1", ZabbixID: "1"}}); err != nil {
@@ -135,6 +137,7 @@ func TestVulnsLocalVectorNotBuriedByUnknown(t *testing.T) {
 }
 
 func TestSubnetFilter(t *testing.T) {
+	t.Parallel()
 	e := attackEnv(t)
 	body := do(e, "GET", "/vulns?view=findings&subnet=10.1.0.0/24", viewer, nil).Body.String()
 	if !strings.Contains(body, `href="/hosts/dmz1"`) || strings.Contains(body, `href="/hosts/mgmt1"`) {
@@ -197,6 +200,7 @@ func TestSubnetFilter(t *testing.T) {
 }
 
 func TestParseSubnetAndNetworks(t *testing.T) {
+	t.Parallel()
 	p, err := parseSubnet(" 10.1.2.3/24 ")
 	if err != nil || p != netip.MustParsePrefix("10.1.2.0/24") {
 		t.Errorf("%v %v", p, err)

@@ -28,6 +28,7 @@ func confIn(host, path string, all bool) UnmanagedConfirmationInput {
 }
 
 func TestConfirmUnmanagedValidation(t *testing.T) {
+	t.Parallel()
 	s := confEnv(t)
 	ctx := context.Background()
 	for name, mod := range map[string]func(*UnmanagedConfirmationInput){
@@ -56,6 +57,7 @@ func TestConfirmUnmanagedValidation(t *testing.T) {
 }
 
 func TestConfirmUnmanagedLifecycle(t *testing.T) {
+	t.Parallel()
 	s := confEnv(t)
 	ctx := context.Background()
 	c, err := s.ConfirmUnmanagedScoped(ctx, AllScope, "alice", confIn("a1", "/opt/x/bin/x", false))
@@ -126,6 +128,7 @@ func TestConfirmUnmanagedLifecycle(t *testing.T) {
 }
 
 func TestConfirmUnmanagedScope(t *testing.T) {
+	t.Parallel()
 	s := confEnv(t)
 	ctx := context.Background()
 	tenantA, tenantB := TenantScope("a"), TenantScope("b")
@@ -169,6 +172,7 @@ func TestConfirmUnmanagedScope(t *testing.T) {
 // covered only after the NVD data of its product was fetched, and its findings
 // are counted.
 func TestHostSoftwareConfirmedRows(t *testing.T) {
+	t.Parallel()
 	s := confEnv(t)
 	ctx := context.Background()
 	rows := func() map[string]SoftwareRow {
@@ -214,6 +218,7 @@ func TestHostSoftwareConfirmedRows(t *testing.T) {
 }
 
 func TestStaleConfirmationNeedsDeliveredList(t *testing.T) {
+	t.Parallel()
 	s := confEnv(t)
 	ctx := context.Background()
 	c, err := s.ConfirmUnmanagedScoped(ctx, AllScope, "al", confIn("a1", "/opt/y", false))
@@ -243,6 +248,7 @@ func TestStaleConfirmationNeedsDeliveredList(t *testing.T) {
 // the overview's coverage) drop; confirmed but unmatched stays not covered; the
 // count rises again when the confirmation goes.
 func TestConfirmedMatchedUnmanagedCounts(t *testing.T) {
+	t.Parallel()
 	s := confEnv(t)
 	ctx := context.Background()
 	counts := func() (int, int) {

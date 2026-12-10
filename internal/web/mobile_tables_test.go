@@ -13,6 +13,7 @@ import (
 // header text to every cell as data-label. A table without such a header row
 // would overflow a 390 px screen, so every template table must have one.
 func TestTemplateTablesHaveHeaderRow(t *testing.T) {
+	t.Parallel()
 	tableRe := regexp.MustCompile(`<table[^>]*>`)
 	rowRe := regexp.MustCompile(`(?s)<tr[^>]*>(.*?)</tr>`)
 	files, err := filepath.Glob("templates/*.html")
@@ -41,6 +42,7 @@ func TestTemplateTablesHaveHeaderRow(t *testing.T) {
 
 // The Panel look must not override the stacked card padding of tables on phones.
 func TestPanelKeepsPhoneCardPadding(t *testing.T) {
+	t.Parallel()
 	b, err := os.ReadFile("static/skin-panel.css")
 	if err != nil {
 		t.Fatal(err)

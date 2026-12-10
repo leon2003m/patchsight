@@ -9,6 +9,7 @@ import (
 
 // Scan limits of the last successful scan make the coverage unknown, in the host list and in the status view.
 func TestScanLimitsCoverage(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	clean := func(name string, lang *inventory.LangScan) HostSnapshot {
@@ -58,6 +59,7 @@ func TestScanLimitsCoverage(t *testing.T) {
 }
 
 func TestLimitTextIsFixed(t *testing.T) {
+	t.Parallel()
 	for _, c := range []string{LimitOSEOL, LimitOSUnknown, LimitFindingsRejected, LimitFindingsCapped, LimitNoOS, LimitLangTruncated} {
 		if got := LimitText(c); got == "" || got == c {
 			t.Errorf("%s has no fixed sentence", c)

@@ -12,6 +12,7 @@ import (
 // An empty "Update available" column must not read as "no updates" when the host
 // did not deliver current apt data.
 func TestSoftwareTabSaysWhenAptDataIsNotReported(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	pk := []inventory.Package{{Name: "curl", Version: "1", Arch: "amd64"}}

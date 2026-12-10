@@ -706,6 +706,7 @@ func runOracle(t *testing.T, seed int64, steps int) *orWorld {
 }
 
 func TestHistoryOracle(t *testing.T) {
+	t.Parallel()
 	for _, seed := range []int64{1, 2, 3, 4, 5, 6, 7} {
 		t.Run(fmt.Sprint("seed", seed), func(t *testing.T) {
 			w := runOracle(t, seed, 300)
@@ -756,6 +757,7 @@ func (w *orWorld) count(tbl string) int { return histCount(w.t, w.s, `SELECT COU
 // TestHistoryOracleNowMatchesScan: right after every scan the answer for "now"
 // equals what the scan showed, for the host, in known mode.
 func TestHistoryOracleNowMatchesScan(t *testing.T) {
+	t.Parallel()
 	w := newOrWorld(t, 99)
 	w.snapshot()
 	for i := 0; i < 120; i++ {

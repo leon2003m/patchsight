@@ -48,6 +48,7 @@ func newVEXEnv(t *testing.T) *env {
 }
 
 func TestMaintainerVEXLabelEscapedAndFindingStaysListed(t *testing.T) {
+	t.Parallel()
 	e := newVEXEnv(t)
 	for _, path := range []string{"/vulns?view=findings", "/hosts/alpha-web/vulns"} {
 		body := do(e, "GET", path, hdr("g@x", "patchsight-viewer"), nil).Body.String()

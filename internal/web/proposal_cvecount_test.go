@@ -14,6 +14,7 @@ import (
 // column "CVEs" and the section of the proposal page must count CVEs, as the headline
 // of the proposal page does.
 func TestProposalCountsCVEsNotCVEPackagePairs(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	if err := e.st.ReplaceSnapshot(ctx, []store.HostSnapshot{{Name: "kern", ZabbixID: "7"}}); err != nil {

@@ -20,6 +20,7 @@ func pc(fact string) Precondition {
 }
 
 func TestDescriptionStoredAndBounded(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := assessEnv(t)
 	withDesc(t, s, "a1", "CVE-1", "GitLab\x00 before\n\n 17.1 allows   RCE.\x1b")
@@ -65,6 +66,7 @@ func TestDescriptionStoredAndBounded(t *testing.T) {
 }
 
 func TestExtractionCacheHitMissAndReextract(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := assessEnv(t)
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -115,6 +117,7 @@ func TestExtractionCacheHitMissAndReextract(t *testing.T) {
 }
 
 func TestExtractionFailureBackoff(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := assessEnv(t)
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -167,6 +170,7 @@ func TestExtractionFailureBackoff(t *testing.T) {
 }
 
 func TestExtractionCandidatesOrderAndScope(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	if err := s.ReplaceSnapshot(ctx, []HostSnapshot{{Name: "h1", ZabbixID: "1"}}); err != nil {
@@ -195,6 +199,7 @@ func TestExtractionCandidatesOrderAndScope(t *testing.T) {
 }
 
 func TestMatchPreconditionsTruthTable(t *testing.T) {
+	t.Parallel()
 	now := "2026-06-01T00:00:00Z"
 	future, past := "2026-07-01T00:00:00Z", "2026-05-01T00:00:00Z"
 	fact := func(k, v, exp string) Fact { return Fact{Key: k, Value: v, ExpiresAt: exp} }
@@ -250,6 +255,7 @@ func sugEnv(t *testing.T) *Store {
 }
 
 func TestSuggestions(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := sugEnv(t)
 	got := func(sc Scope, host string) map[string]*Suggestion {
@@ -312,6 +318,7 @@ func TestSuggestions(t *testing.T) {
 }
 
 func TestSuggestionsExistingAssessmentAndExpiry(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := sugEnv(t)
 	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
@@ -353,6 +360,7 @@ func TestSuggestionsExistingAssessmentAndExpiry(t *testing.T) {
 }
 
 func TestSuggestionNoteHasNoAIText(t *testing.T) {
+	t.Parallel()
 	m := []Matched{{Precondition{"b.k", "AI QUESTION", "false"}, "False"}, {Precondition{"a.k", "AI QUESTION", "no"}, "no"}}
 	n := SuggestionNote(m)
 	if strings.Contains(n, "AI QUESTION") || !strings.Contains(n, "a.k=no, b.k=False") || len([]rune(n)) > MaxNoteRunes {
@@ -371,6 +379,7 @@ func TestSuggestionNoteHasNoAIText(t *testing.T) {
 }
 
 func TestExtractionGivesUpAfterMaxFails(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := assessEnv(t)
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -409,6 +418,7 @@ func TestExtractionGivesUpAfterMaxFails(t *testing.T) {
 // A precondition about an unrelated product (steered by the advisory text) is
 // never "probably not affected"; the question stays.
 func TestSuggestionsUnrelatedFactIsNotProbable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := sugEnv(t)
 	if err := s.SaveExtraction(ctx, "CVE-2", descHash("desc two"), []Precondition{{Fact: "os.linux", Question: "Does the host run Linux?", Safe: "yes"}}); err != nil {
@@ -434,6 +444,7 @@ func TestSuggestionsUnrelatedFactIsNotProbable(t *testing.T) {
 }
 
 func TestFactsMatchPackagesNormalisation(t *testing.T) {
+	t.Parallel()
 	ms := []Matched{{Precondition: Precondition{Fact: "Openssl.x"}}}
 	for _, n := range [][]string{{"libssl-dev", "openssl"}, {"openssl-common"}, {"libopenssl"}} {
 		if !factsMatchPackages(ms, n) {
@@ -446,6 +457,7 @@ func TestFactsMatchPackagesNormalisation(t *testing.T) {
 }
 
 func TestSuggestionsKEVAndEPSSNeverProbable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := sugEnv(t)
 	if _, err := s.SetFactScoped(ctx, AllScope, "admin", "a1", "gitlab.public_repos", "false", 10); err != nil {

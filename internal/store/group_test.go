@@ -77,6 +77,7 @@ func rowCount(t *testing.T, s *Store) int {
 }
 
 func TestGroupingPerSourceBuild(t *testing.T) {
+	t.Parallel()
 	fs := kernelFindings(3)
 	s := kernelEnv(t, nil, kernelPkgs(), fs)
 	ctx := context.Background()
@@ -147,6 +148,7 @@ func countSev(fs []ListedFinding, sev string) int {
 // Every filter keeps every row: the group sizes add up to the rows the same
 // filter matches at row level; nothing disappears.
 func TestNoFindingDisappears(t *testing.T) {
+	t.Parallel()
 	fs := kernelFindings(5)
 	s := kernelEnv(t, nil, kernelPkgs(), fs)
 	ctx := context.Background()
@@ -193,6 +195,7 @@ func TestNoFindingDisappears(t *testing.T) {
 }
 
 func TestPackageSearchMatchesBinaryAndSource(t *testing.T) {
+	t.Parallel()
 	s := kernelEnv(t, nil, kernelPkgs(), kernelFindings(2))
 	ctx := context.Background()
 	for _, q := range []string{"linux-headers-6.8.0-87-generic", "6.8.0-87-gen", "linux-tools"} {
@@ -225,6 +228,7 @@ func TestPackageSearchMatchesBinaryAndSource(t *testing.T) {
 }
 
 func TestKernelInactiveOnlyWithFlagFalse(t *testing.T) {
+	t.Parallel()
 	yes, no := true, false
 	for _, c := range []struct {
 		name   string
@@ -271,6 +275,7 @@ func TestKernelInactiveOnlyWithFlagFalse(t *testing.T) {
 }
 
 func TestKernelBuilds(t *testing.T) {
+	t.Parallel()
 	no, yes := false, true
 	pm := func(n, v string) KernelPkg {
 		return KernelPkg{Name: n, Version: v, SourceName: "proxmox-kernel", SourceVersion: v}
@@ -335,6 +340,7 @@ func TestKernelBuilds(t *testing.T) {
 }
 
 func TestHostKernelBuildsSummary(t *testing.T) {
+	t.Parallel()
 	no := false
 	s := kernelEnv(t, &no, kernelPkgs(), withoutTools(kernelFindings(3)))
 	bs, err := s.HostKernelBuilds(context.Background(), "u1")
@@ -353,6 +359,7 @@ func TestHostKernelBuildsSummary(t *testing.T) {
 // Findings of a scan from before the source was stored: each package is its
 // own group, nothing is merged, the image package of an old build is marked.
 func TestEmptySourceIsOwnGroup(t *testing.T) {
+	t.Parallel()
 	no := false
 	fs := kernelFindings(2)
 	for i := range fs {
@@ -386,6 +393,7 @@ func TestEmptySourceIsOwnGroup(t *testing.T) {
 }
 
 func TestCompareDebVersions(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		a, b string
 		want int
@@ -404,6 +412,7 @@ func TestCompareDebVersions(t *testing.T) {
 }
 
 func TestKernelRelease(t *testing.T) {
+	t.Parallel()
 	for n, want := range map[string]string{
 		"linux-image-6.8.0-87-generic": "6.8.0-87-generic", "linux-image-unsigned-6.1.0-28-amd64": "6.1.0-28-amd64",
 		"proxmox-kernel-6.8.12-4-pve-signed": "6.8.12-4-pve", "proxmox-kernel-6.8.12-4-pve": "6.8.12-4-pve", "pve-kernel-5.15.116-1-pve": "5.15.116-1-pve",
@@ -431,6 +440,7 @@ func withAll(f FindingFilter) FindingFilter {
 // On a normal host the not-booted mark needs every binary of the group to be a
 // kernel package: linux-libc-dev is user space, removing the old image does not fix it.
 func TestNotBootedMarkNeedsOnlyKernelBinaries(t *testing.T) {
+	t.Parallel()
 	no := false
 	pkgs := append(kernelPkgs(), inventory.Package{Name: "linux-libc-dev", Version: srcOld, Arch: "amd64", SourceName: "linux", SourceVersion: srcOld})
 	f := func(pkg, id string) Finding {
@@ -460,6 +470,7 @@ func TestNotBootedMarkNeedsOnlyKernelBinaries(t *testing.T) {
 // linux-tools-* runs in user space whichever kernel is booted: a group of it alone
 // keeps its tier on a normal host, even when its build is an old one.
 func TestNotBootedMarkSkipsToolsPackages(t *testing.T) {
+	t.Parallel()
 	no := false
 	pkgs := append(kernelPkgs(), inventory.Package{Name: "linux-tools-6.8.0-85", Version: srcOld, Arch: "amd64", SourceName: "linux", SourceVersion: srcOld})
 	s := kernelEnv(t, &no, pkgs, []Finding{{Pkg: "linux-tools-6.8.0-85", Installed: srcOld, VulnID: "CVE-2026-0201", Severity: "HIGH", Status: "affected", Title: "k",

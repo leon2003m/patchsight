@@ -75,6 +75,7 @@ func seedCounts(t *testing.T, s *Store) {
 }
 
 func TestHistoryDailySnapshot(t *testing.T) {
+	t.Parallel()
 	s, clock := histClock(t, HistoryOptions{})
 	ctx := context.Background()
 	seedCounts(t, s)
@@ -139,6 +140,7 @@ func TestHistoryDailySnapshot(t *testing.T) {
 }
 
 func TestHistoryDailyDisabled(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	seedCounts(t, s)
@@ -165,6 +167,7 @@ func TestHistoryDailyDisabled(t *testing.T) {
 }
 
 func TestHistoryPrune(t *testing.T) {
+	t.Parallel()
 	s, clock := histClock(t, HistoryOptions{RetainFindings: 100 * 24 * time.Hour, RetainDailyHostCounts: 30 * 24 * time.Hour, PruneBatch: 2})
 	ctx := context.Background()
 	now := clock.Unix()
@@ -238,6 +241,7 @@ func TestHistoryPrune(t *testing.T) {
 }
 
 func TestHistoryKEVFlags(t *testing.T) {
+	t.Parallel()
 	s, clock := histClock(t, HistoryOptions{})
 	ctx := context.Background()
 	kev := func(ids ...string) {
@@ -350,6 +354,7 @@ func histBase(t *testing.T) (*Store, int64) {
 }
 
 func TestHistoryVerifyConsistent(t *testing.T) {
+	t.Parallel()
 	s, _ := histBase(t)
 	verifyEmpty(t, s, "base")
 	s.SetHistory(HistoryOptions{}) // disabled: same answer
@@ -357,6 +362,7 @@ func TestHistoryVerifyConsistent(t *testing.T) {
 }
 
 func TestHistoryVerifyBroken(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	lifeSQL := `INSERT INTO finding_life(host_id,ecosystem,vuln_id,gs,pkg,installed,sevrank,tier_rank,tier_at,fixed_version,opened_at,opened_after,present_since)
 	  VALUES (?,'deb','CVE-2','libx','libx','1',1,1,1,'2',1,0,0)`

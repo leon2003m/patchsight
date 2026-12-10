@@ -12,6 +12,7 @@ import (
 // the host list (11 of 23 hosts on a real fleet). The table cell is short; the full text is
 // the tooltip.
 func TestHostListShowsShortMachineType(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "ct1", ZabbixID: "9", VirtContainer: "lxc", VirtMachine: "none"}}); err != nil {
 		t.Fatal(err)

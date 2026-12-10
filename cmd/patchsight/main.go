@@ -277,7 +277,7 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 			Firmware: cfg.Firmware.Enabled, FirmwareMaxAge: cfg.Firmware.AgentMaxAge.Duration,
 			Kmod: cfg.Kmod.Enabled, KmodMaxAge: cfg.Kmod.AgentMaxAge.Duration,
 			AppPlugins: cfg.AppPlugins.Enabled,
-			Sandboxed: cfg.Sandboxed.Enabled}
+			Sandboxed:  cfg.Sandboxed.Enabled}
 		go col.Run(ctx, cfg.Zabbix.PollInterval.Duration)
 	} else {
 		log.Warn("zabbix.url is empty: inventory polling disabled")
@@ -300,9 +300,10 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 			}
 			log.Info("maintainer VEX on", "sources", cfg.VEX.Sources)
 		}
-		sc := &vuln.Scanner{Engine: tr, Store: st, Interval: cfg.Trivy.ScanInterval.Duration, Log: log, DebugDir: os.Getenv("PATCHSIGHT_SCAN_DEBUG_DIR")}
+		sc := &vuln.Scanner{Engine: tr, Store: st, Interval: cfg.Trivy.ScanInterval.Duration, Log: log, DebugDir: scanDebugDir(log)}
 		go sc.Run(ctx)
-		// Images built on a host have no registry digest: they are scanned from the package list of the host.
+		// Package lists of images built on a host (item patchsight.docker.image.pkgs). Current agents no longer
+		// send this item, so the scanner finds no work; such containers stay not covered.
 		go (&vuln.LocalImageScanner{Engine: tr, Store: st, Log: log, ArchStaleAfter: staleAfterRefreshes * cfg.Arch.Refresh.Duration}).Run(ctx)
 		if imgPolicy.Enabled() {
 			auth, err := cfg.ImageAuth()
@@ -549,6 +550,19 @@ func startDiagnosticsWith(ctx context.Context, cfg *config.Config, st *store.Sto
 	log.Warn("diagnostics snapshot ON: host names, packages, CVE ids and error texts are written to the log (development/evaluation installs only)",
 		"interval", d.Interval.Duration, "max_findings_per_host", d.MaxFindingsPerHost)
 	return true
+}
+
+// scanDebugDir returns PATCHSIGHT_SCAN_DEBUG_DIR. When it is set, the scanner
+// writes the SBOM and a finding summary of every host of every tenant into
+// that directory, so the start log shows a warning, like the diagnostics
+// snapshot.
+func scanDebugDir(log *slog.Logger) string {
+	dir := os.Getenv("PATCHSIGHT_SCAN_DEBUG_DIR")
+	if dir != "" {
+		log.Warn("scan debug ON: PATCHSIGHT_SCAN_DEBUG_DIR keeps the SBOM and findings of every host of every tenant on disk (development installs only)",
+			"dir", dir)
+	}
+	return dir
 }
 
 // diagFirstDelay lets the first inventory refresh and scans land before the

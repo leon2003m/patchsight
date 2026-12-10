@@ -44,6 +44,7 @@ func lowImg(vuln, pkg string) Finding {
 // An image finding with no fix is never overdue. The clock starts at the scan that showed the fix, and
 // one image on two hosts is one finding.
 func TestSLAImageClockStartsAtFix(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d := imgDig(1)
 	e.snap(host("a", ctr("web", d, "r/web", "")), host("b", ctr("web", d, "r/web", "")))
@@ -73,6 +74,7 @@ func TestSLAImageClockStartsAtFix(t *testing.T) {
 
 // The kept totals follow a commit and the clock: the same call answers the same, and a scan or a later clock changes it.
 func TestSLAImageTotalsKeptAndFresh(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d := imgDig(1)
 	e.snap(host("a", ctr("web", d, "r/web", "")))
@@ -93,6 +95,7 @@ func TestSLAImageTotalsKeptAndFresh(t *testing.T) {
 
 // An image that no container runs any more is not measured.
 func TestSLAImageRetiredNotCounted(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d := imgDig(1)
 	e.snap(host("a", ctr("web", d, "r/web", "")))
@@ -110,6 +113,7 @@ func TestSLAImageRetiredNotCounted(t *testing.T) {
 // KEV restarts the clock at the time of the KEV entry and moves the finding to the act-now tier. An
 // assessment exempts it only when every host that runs the image has one.
 func TestSLAImageKEVAndAssessment(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d := imgDig(1)
 	e.snap(host("a", ctr("web", d, "r/web", "")), host("b", ctr("web", d, "r/web", "")))
@@ -147,6 +151,7 @@ func TestSLAImageKEVAndAssessment(t *testing.T) {
 
 // The scope narrows images to the ones that run on the visible hosts.
 func TestSLAImageScope(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d1, d2 := imgDig(1), imgDig(2)
 	e.snap(host("a", ctr("web", d1, "r/web", "")), host("b", ctr("db", d2, "r/db", "")))
@@ -166,6 +171,7 @@ func TestSLAImageScope(t *testing.T) {
 
 // The list is sorted and paged in SQL over every overdue finding.
 func TestSLAImageListSortPage(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d := imgDig(1)
 	e.snap(host("a", ctr("web", d, "r/web", "")))
@@ -194,6 +200,7 @@ func TestSLAImageListSortPage(t *testing.T) {
 
 // One digest can be asked for alone, in the count and in the list.
 func TestSLAImageOneDigest(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d1, d2 := imgDig(1), imgDig(2)
 	e.snap(host("a", ctr("web", d1, "r/web", ""), ctr("db", d2, "r/db", "")))

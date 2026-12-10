@@ -11,6 +11,7 @@ import (
 // the ordinary lines leave the kernel out, the kernel has its own block, and the key numbers
 // of the ordinary block are totals with "of which kernel".
 func TestTrendsKernelWeekHasItsOwnBlock(t *testing.T) {
+	t.Parallel()
 	var weeks []store.HistTrendWeek
 	for i := 0; i < 8; i++ {
 		w := store.HistTrendWeek{Start: int64(i) * 7 * 86400, Opened: 300, Fixed: 250, Snapshot: int64(i)*7*86400 + 86400}

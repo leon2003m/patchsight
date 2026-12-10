@@ -8,6 +8,7 @@ import (
 // Unreadable paths are stored per host, shown with the host, listed as not covered inside the tenant
 // scope only, and counted in the host's not-covered number. They are never clean.
 func TestUnreadablePathsStoredAndScoped(t *testing.T) {
+	t.Parallel()
 	e := newAdvEnv(t, false)
 	ctx := context.Background()
 	mk := func(name, tenant string, u ...UnreadablePath) HostSnapshot {

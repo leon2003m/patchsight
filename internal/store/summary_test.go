@@ -19,6 +19,7 @@ func rawSummary(t *testing.T, e *propEnv, id int64) (text, hash sql.NullString) 
 // once (not shown as current), the proposal is listed for a new summary, and a
 // scan that does not change the targets keeps it.
 func TestSummaryDroppedWhenTargetsChange(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newPropEnv(t)
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "6"))
@@ -53,6 +54,7 @@ func TestSummaryDroppedWhenTargetsChange(t *testing.T) {
 
 // A slow LLM answer written for the old target set is refused.
 func TestSummaryForOldTargetsIsRefused(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newPropEnv(t)
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "6"))
@@ -72,6 +74,7 @@ func TestSummaryForOldTargetsIsRefused(t *testing.T) {
 // Defence in depth: a summary whose hash is not the current target hash is
 // never returned, even if it is still in the row.
 func TestSummaryWithForeignHashIsHidden(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "6"))
 	p := e.only(t)
@@ -90,6 +93,7 @@ func TestSummaryWithForeignHashIsHidden(t *testing.T) {
 // unknown provenance and are hidden; summaries of proposals that left 'open'
 // (frozen targets) stay.
 func TestSummaryHashMigrationOnPreviousSchema(t *testing.T) {
+	t.Parallel()
 	path := oldSchema(t, "0010_notify_backoff.sql")
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {

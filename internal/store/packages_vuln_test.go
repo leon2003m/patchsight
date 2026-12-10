@@ -8,6 +8,7 @@ import (
 )
 
 func TestPackagesVulnColumnsAndSort(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, false)
 	ctx := context.Background()
 	h := HostSnapshot{Name: "host001.example.org", ZabbixID: "z1", Packages: []inventory.Package{
@@ -45,6 +46,7 @@ func TestPackagesVulnColumnsAndSort(t *testing.T) {
 }
 
 func TestSoftwareKernelBuildIsOneRow(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, false)
 	ctx := context.Background()
 	var pkgs []inventory.Package

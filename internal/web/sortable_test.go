@@ -18,6 +18,7 @@ var (
 // because sortable.js makes exactly those tables sortable. A new table that
 // breaks this (no header row, td in the header, opt-out) fails here.
 func TestEveryTemplateTableIsSortable(t *testing.T) {
+	t.Parallel()
 	files, err := fs.Glob(templatesFS, "templates/*.html")
 	if err != nil || len(files) == 0 {
 		t.Fatal("no templates", err)
@@ -58,6 +59,7 @@ func TestEveryTemplateTableIsSortable(t *testing.T) {
 // The script is embedded, loaded by the layout (so by every page), and applies to
 // every table without per-table markup.
 func TestSortableScriptIsWiredIn(t *testing.T) {
+	t.Parallel()
 	js, err := fs.ReadFile(staticFS, "static/sortable.js")
 	if err != nil {
 		t.Fatal(err)
@@ -78,6 +80,7 @@ func TestSortableScriptIsWiredIn(t *testing.T) {
 }
 
 func TestSortableServedUnderCSP(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	r := do(e, "GET", "/static/sortable.js", viewer, nil)
 	if r.Code != 200 || !strings.Contains(r.Body.String(), "naturalCompare") {
@@ -93,6 +96,7 @@ func TestSortableServedUnderCSP(t *testing.T) {
 // "sorthead" partial, or the "sortbar" for grouped lists), a page-size select,
 // and must not leave sorting to the client, which would reorder one page only.
 func TestPagedTablesUseServerSideSort(t *testing.T) {
+	t.Parallel()
 	files, _ := fs.Glob(templatesFS, "templates/*.html")
 	paged := 0
 	for _, f := range files {

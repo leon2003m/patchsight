@@ -34,6 +34,7 @@ func pkgHistEnv(t *testing.T) *env {
 }
 
 func TestPackageDetailListsHostsWithLastUpdated(t *testing.T) {
+	t.Parallel()
 	e := pkgHistEnv(t)
 	w := do(e, "GET", "/package?kind=dpkg&name=libssl3", viewer, nil)
 	if w.Code != 200 {
@@ -77,6 +78,7 @@ func TestPackageDetailListsHostsWithLastUpdated(t *testing.T) {
 }
 
 func TestHostSoftwareLastUpdatedColumn(t *testing.T) {
+	t.Parallel()
 	e := pkgHistEnv(t)
 	b := do(e, "GET", "/hosts/web-a/software", viewer, nil).Body.String()
 	if !strings.Contains(b, "Last updated") || !strings.Contains(b, "sort=changed") {
@@ -91,6 +93,7 @@ func TestHostSoftwareLastUpdatedColumn(t *testing.T) {
 }
 
 func TestHostReportDownload(t *testing.T) {
+	t.Parallel()
 	e := pkgHistEnv(t)
 	w := do(e, "GET", "/hosts/web-a/report", viewer, nil)
 	if w.Code != 200 {
@@ -152,6 +155,7 @@ func TestHostReportDownload(t *testing.T) {
 }
 
 func TestHostReportFindingsActNow(t *testing.T) {
+	t.Parallel()
 	e := pkgHistEnv(t)
 	fs := []store.Finding{
 		{Pkg: "libssl3", Installed: "3.0.2", VulnID: "CVE-2026-1001", Severity: "CRITICAL", FixedVersion: "3.0.3", Status: "fixed", Title: "fixable"},
@@ -181,6 +185,7 @@ func TestHostReportFindingsActNow(t *testing.T) {
 }
 
 func TestHostReportScopeAndRole(t *testing.T) {
+	t.Parallel()
 	e := pkgHistEnv(t)
 	e.srv.tenants = []TenantAccess{{ID: "a", ViewerGroup: "pw-a-viewer"}, {ID: "b", ViewerGroup: "pw-b-viewer"}}
 	e.h = e.srv.Handler()

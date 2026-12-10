@@ -6,6 +6,7 @@ import (
 )
 
 func TestSetBulkLoadRoundTrip(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	mode := func() (string, int) {

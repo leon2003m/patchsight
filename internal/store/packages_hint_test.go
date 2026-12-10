@@ -10,6 +10,7 @@ import (
 // count of the full finding list, for every scope and several search texts, on a world with
 // assessments, kernels, container hosts and tenants.
 func TestOpenGroupsByPackageEqualsFindingList(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	if _, err := s.AssessScoped(ctx, AllScope, "t@x", AssessInput{Host: "h00", VulnID: "CVE-2026-0001", State: AssessNotAffected, Justification: Justifications[0], Note: "n"}); err != nil {

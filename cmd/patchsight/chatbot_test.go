@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"patchsight/internal/config"
 	"patchsight/internal/store"
@@ -112,6 +113,10 @@ func TestChatbotNeedsEnabledAndDatabase(t *testing.T) {
 	}
 	cfg.Chatbot.Enabled = true
 	cfg.DBPath = filepath.Join(t.TempDir(), "does-not-exist.db")
+	// All attempts still run; only the wait between them is short (the real one is 2 s).
+	ow := roOpenWait
+	t.Cleanup(func() { roOpenWait = ow })
+	roOpenWait = time.Millisecond
 	if _, _, err := buildChatbot(cfg, log); err == nil {
 		t.Error("started without a database")
 	}

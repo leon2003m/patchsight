@@ -13,6 +13,7 @@ func langFnd(eco, pkg, id, fixed string) Finding {
 }
 
 func TestLangFindingsNeverBecomeProposals(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	// Only language findings (even with a fixed version): no proposal at all.
@@ -41,6 +42,7 @@ func TestLangFindingsNeverBecomeProposals(t *testing.T) {
 }
 
 func TestLangFindingsStoredWithEcosystemAndPath(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	// Same package name in two ecosystems must not collide.
@@ -76,6 +78,7 @@ func TestLangFindingsStoredWithEcosystemAndPath(t *testing.T) {
 }
 
 func TestLangStateUnknownVsNone(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	gen := time.Date(2026, 11, 8, 3, 0, 0, 0, time.UTC)

@@ -40,6 +40,7 @@ func planActionEnv(t *testing.T, virt string) *env {
 }
 
 func TestProposalPageKernelAndRemoveRows(t *testing.T) {
+	t.Parallel()
 	e := planActionEnv(t, "")
 	body := do(e, "GET", "/proposals/1", viewer, nil).Body.String()
 	for _, want := range []string{
@@ -63,6 +64,7 @@ func TestProposalPageKernelAndRemoveRows(t *testing.T) {
 }
 
 func TestProposalListFixSummaryFollowsPlan(t *testing.T) {
+	t.Parallel()
 	e := planActionEnv(t, "")
 	list := do(e, "GET", "/proposals", viewer, nil).Body.String()
 	want := "upgrade 1 package: curl; kernel: upgrade metapackage &#43; reboot (1); remove 1 obsolete package: libssl1.1" // html/template escapes +

@@ -60,6 +60,7 @@ func mcpStructured(t *testing.T, body string, out any) {
 // fixture the non-tenant-a hosts have an extra CRITICAL CVE, so they rank
 // before tenant a's single HIGH one although they are not older.
 func TestProposalsPageAndMCPShareRankOrder(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	linkRe := regexp.MustCompile(`href="/proposals/(\d+)"`)
 	cases := []struct {
@@ -123,6 +124,7 @@ func (f fixedSource) Signals(context.Context, []string, []string) (proprank.Sign
 // With KEV and exposure data the page and both MCP tools still show one order,
 // the new keys decide it, and a tenant sees only values for its own hosts.
 func TestProposalsPageAndMCPShareRankOrderWithStage2Data(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	e.srv.rank = fixedSource{proprank.Signals{
 		KEVState: proprank.FeedOK, KEVDate: "2026-11-11", KEV: map[string]bool{"CVE-2026-2000": true},

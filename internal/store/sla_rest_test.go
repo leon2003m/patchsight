@@ -5,6 +5,7 @@ import "testing"
 // The rest tier is every tier rank from 2 up: plan, watch and unknown. Watch and unknown lives that
 // are exceptions (KEV, assessment) must neither be missed nor taken from a count that never held them.
 func TestSLARestTierCoversWatchAndUnknown(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	ids := []string{"CVE-P", "CVE-W", "CVE-U", "CVE-WK", "CVE-WA", "CVE-UA"}
 	var fs []Finding

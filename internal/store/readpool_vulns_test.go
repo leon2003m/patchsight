@@ -18,6 +18,7 @@ import (
 // waits for another would hang the page. Every call has a timeout and the test a watchdog that dumps the
 // goroutines; the results must equal those of the writer handle.
 func TestVulnsPageOnSmallReadPools(t *testing.T) {
+	t.Parallel()
 	s := cveWorld(t)
 	ctx := context.Background()
 	s.SetParkDays(1)

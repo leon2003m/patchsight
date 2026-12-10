@@ -3,6 +3,7 @@ package store
 import "testing"
 
 func TestSourceName(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ origin, label, repo, want string }{
 		{"Docker", "Docker_CE", "download.docker.com/linux/debian bookworm", "Docker"},
 		{"._noble", "", "repo.example.org/aptly noble", "repo.example.org/aptly noble"},

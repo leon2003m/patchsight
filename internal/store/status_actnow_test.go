@@ -21,6 +21,7 @@ func actNowOf(t *testing.T, e *propEnv, host string) *int {
 }
 
 func TestHostStatusActNow(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t) // hosts a, b
 	ctx := context.Background()
 

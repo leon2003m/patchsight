@@ -342,10 +342,14 @@ func (s *Store) SyncProposals(ctx context.Context, host, packagesAt string) erro
 	if err != nil {
 		return err
 	}
+	zid, err := hostZabbixIDTx(ctx, tx, host) // host binding (hostbind.go)
+	if err != nil {
+		return err
+	}
 	now := s.ts()
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO proposals(host,template,state,targets,target_hash,created_at,updated_at) VALUES (?,?,?,?,?,?,?)`,
-		host, OSUpdateTemplate, StateOpen, string(b), targetHash(fixable), now, now)
+		`INSERT INTO proposals(host,template,state,targets,target_hash,created_at,updated_at,zabbix_id) VALUES (?,?,?,?,?,?,?,?)`,
+		host, OSUpdateTemplate, StateOpen, string(b), targetHash(fixable), now, now, zid)
 	if err != nil {
 		return err
 	}

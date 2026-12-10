@@ -16,6 +16,7 @@ import (
 )
 
 func TestParseListWhitelists(t *testing.T) {
+	t.Parallel()
 	spec := listSpec{Path: "/x", DefSort: "hosts", DefDesc: true, DefPer: 100,
 		Cols: []listCol{{Key: "name", Label: "N"}, {Key: "hosts", Label: "H", DescFirst: true}}}
 	cases := []struct {
@@ -68,6 +69,7 @@ func firstPackage(b string) string {
 // Sorting reorders ALL pages: the globally greatest name leads page 1, though
 // the default order would put it on a later page.
 func TestPackagesServerSideSortAllPages(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	packageFleet(t, e, 130) // 130 packages: six pages of 25
 	get := func(q string) string { return do(e, "GET", "/packages"+q, viewer, nil).Body.String() }
@@ -145,6 +147,7 @@ func TestPackagesServerSideSortAllPages(t *testing.T) {
 
 // An unknown sort column is ignored: same order as the default, no error.
 func TestPackagesUnknownSortIgnored(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	packageFleet(t, e, 5)
 	def := do(e, "GET", "/packages", viewer, nil)
@@ -157,6 +160,7 @@ func TestPackagesUnknownSortIgnored(t *testing.T) {
 }
 
 func TestContainersServerSideSortAllPages(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	var snaps []store.HostSnapshot
 	for i := 0; i < 30; i++ {
@@ -208,6 +212,7 @@ func TestContainersServerSideSortAllPages(t *testing.T) {
 // With a search, /vulns lists by severity rank (CRITICAL first); the Severity
 // column sorts by rank, never alphabetically (HIGH < LOW < MEDIUM), in both views.
 func TestVulnsSeverityDefaultWithSearchAndRankSort(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "web1", ZabbixID: "1", Packages: []inventory.Package{pk("nginx-common", "1", "nginx")}}}); err != nil {
 		t.Fatal(err)
@@ -273,6 +278,7 @@ func TestVulnsSeverityDefaultWithSearchAndRankSort(t *testing.T) {
 // A CR or LF in q is a space: it must not reach the store's unbounded slow path
 // for texts with a newline (the page is the one of the space-separated search).
 func TestVulnsQueryNewlineIsSpace(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "web1", ZabbixID: "1", Packages: []inventory.Package{pk("nginx-common", "1", "nginx")}}}); err != nil {
 		t.Fatal(err)

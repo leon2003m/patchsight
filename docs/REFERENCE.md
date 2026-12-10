@@ -356,6 +356,8 @@ Use a systemd timer. A systemd service is a job. A systemd timer starts a servic
 
    `Type=oneshot` means the job runs once and then ends.
 
+   The job gives trivy only these environment variables: `PATH`, `HOME`, `DOCKER_CONFIG`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (also in lower case), and all `TRIVY_*` variables. Trivy gets no other variable of the job. Put a proxy or the account of a mirror (`TRIVY_USERNAME`, `TRIVY_PASSWORD`) in these variables.
+
    The Java DB download is about 1 GB. Before the download, the job reads the manifest of the repository. If the digest is the same as that of the installed Java DB, the job downloads nothing and writes `trivy java db refresh: remote unchanged, no download`. If the free space in `cache_dir` is too small for a download, the job fails before the download with `not enough free space ... need N bytes, available M bytes` and keeps the old Java DB. Keep about 3.3 GB free on the file system of `cache_dir`. See [RUNBOOK.md](RUNBOOK.md), section 11.4.
 
 2. Create the file `/etc/systemd/system/patchsight-trivy-db.timer` with this content:
@@ -543,7 +545,7 @@ An old report that lists no finding is no evidence. The image shows as **not in 
 
 In all other cases the image stays "not scanned / scan failing", with the reason and the original pull error. It is never clean. Reasons: scan not finished, no report (404), empty, wrong digest, network error, HTTP 5xx, access refused. These real failures log at ERROR.
 
-One reason has its own state. If Harbor answers 404 for the artifact of the digest, the digest is not in the registry any more. Typically it left the proxy cache. Before PatchSight decides this, it looks in the artifact list for an index that lists the digest as a platform child. It uses the report of that index (an old report is marked, see above). The same is true for the report of the platform child of an index. A stale or empty result for one of these digests never hides a 404 for the scanned digest. If the index has more than one platform, Harbor reports the platforms together, so the report can include findings of other platforms. A false alarm is better than a missed vulnerability, so the report is used, and the source text of the image says so. Harbor can never scan a digest without an artifact or index. The image shows as **not in registry**, with the hint "Image no longer in the registry: redeploy the container on a current image". The container is not covered and never clean. These old images are often the most vulnerable ones. The coverage note on `/vulns` counts them apart. PatchSight tries such a digest again after 24 hours. A 404 for the report of an artifact that exists is not this state: it stays a scan failure.
+One reason has its own state. If Harbor answers 404 for the artifact of the digest, the digest is not in the registry any more. Typically it left the proxy cache. Before PatchSight decides this, it looks in the artifact list for an index that lists the digest as a platform child. It uses the report of that index (an old report is marked, see above). The same is true for the report of the platform child of an index. A stale or empty result for one of these digests never hides a 404 for the scanned digest. If the index has more than one platform, Harbor reports the platforms together, so the report can include findings of other platforms. A false alarm is better than a missed vulnerability, so the report is used, and the source text of the image says so. Harbor can never scan a digest without an artifact or index. The image shows as **not in registry**, with the hint "Image not in the registry (built locally, or removed from the registry): push it to a scanned registry or redeploy the container on a registry image". The container is not covered and never clean. These old images are often the most vulnerable ones. The coverage note on `/vulns` counts them apart. PatchSight tries such a digest again after 24 hours. A 404 for the report of an artifact that exists is not this state: it stays a scan failure.
 
 If Harbor's own scan of the artifact (or of a child or index hop) ended with the status `Error`, `Failed` or `Stopped`, the image stays not scanned and never clean. It is not the "not in registry" state, because the artifact exists. The reason reads "Harbor's own scan of <digest> failed (status Error): not scanned". PatchSight logs WARN, not ERROR, asks Harbor to scan the artifact again, and writes the result in one INFO line. A scan that is still pending or running keeps the old behavior.
 
@@ -561,7 +563,7 @@ Why: "no findings" would be a false promise for an image that PatchSight could n
 
 PatchSight lists a container as "not scanned" with the reason and with no counts when one of these is true:
 
-- The container has no registry digest (it was built locally) and PatchSight has no usable package list of its image (see "Images built on the host").
+- The container has no registry digest (it was built locally or never pulled from a registry). See "Images built on the host".
 - The container comes from a registry that is not in the allowlist.
 - The reference is invalid.
 - The scan failed.
@@ -571,15 +573,22 @@ Such containers count in "Not covered" and in the status API field `not_covered`
 
 ### Images built on the host
 
-An image that was built on the host (`docker build`, Compose `build:`) has no registry digest, so `trivy image` cannot pull it. PatchSight never connects to a host and never pulls such an image. So the data comes from Zabbix: the item `patchsight.docker.image.pkgs` lists the OS packages of the image (read with `docker cp`, no code of the image runs). PatchSight builds an SBOM from the list and runs Trivy offline on it, as it does for the packages of a host. Arch Linux images use the Arch Linux Security Tracker. Alpine images (apk database) are supported. Format, limits and tests: [ZABBIX-KEYS.md](ZABBIX-KEYS.md), section `patchsight.docker.image.pkgs`.
+An image that was built on the host (`docker build`, Compose `build:`) is not in a registry. PatchSight never connects
+to a host, never pulls such an image and never copies files out of a container. So PatchSight cannot scan it. The
+container is **not covered**. It is never clean.
 
-The scan checks **only the OS packages** of the image. Language packages, binaries that were copied into the image and other files are not scanned. So such a container is shown as "scanned, not fully covered" with the scan limit `local-os-packages-only` and the text "locally built image: only the OS packages from the package list are scanned". It counts in `not_covered` and is never clean. The findings are container findings: the host Vulnerabilities tab, `/vulns`, the status API and Zabbix show them. The UI says "from package list (locally built)" in place of a registry digest. There are no fix proposals: build the image again.
+- Without a registry digest, the container shows "not scanned" with the reason "no registry digest: image not in a
+  registry (built locally or never pulled), so it is not scanned".
+- Docker with the containerd image store gives a local image a digest that looks like the digest of a pulled image.
+  The registry then answers "not found". The container shows **not in registry** with the hint "Image not in the
+  registry (built locally, or removed from the registry): push it to a scanned registry or redeploy the container on
+  a registry image".
 
-These cases stay "not scanned", each with its own reason: the item is missing, old, unsupported, cut or malformed, the container has no image ID (old agent script), the image has no block, the operating system is not supported, the image has an rpm database and the host has no `rpm` command, the database cannot be read, or the package list is cut.
+To cover such a container, push its image to a registry that PatchSight scans (`[images] registries`), and run the
+container from that image.
 
-A container that has a registry digest goes to the registry scan first, and a successful registry scan always wins. Docker with the containerd image store gives an image that was built on the host a digest that looks like the one of a pulled image, so the host cannot tell them apart. PatchSight uses the package list for such a container when the registry of the image is not in `[images] registries`, when registry scanning is not configured, when the registry does not have the digest ("not found"), or when the registry scan failed for another reason. In the last case the scan has the limit `registry-scan-failed` with the error text: the error stays visible, and the container is never clean. The registry scan goes on, and its result wins as soon as it works.
-
-This scan runs even when `[images] registries` is empty, because it needs no registry. It needs `[trivy] enabled = true` (and `[arch]` data for Arch Linux images).
+Versions before this change read the OS packages of local images with the item `patchsight.docker.image.pkgs`. The
+agent no longer sends this item. Old values expire, and the containers then show the reasons above.
 
 ### Limits
 
@@ -615,6 +624,10 @@ The header of every host tab has two download links, "JSON" and "CSV". They call
 Filters of the "Software" tab: `origin` (`upgradable`, `outside`, `unmanaged`, `language`, `php`) and `q` (name, version or path). The chips show how many items each origin has. "Open CVEs" shows "not scanned" for files and programs outside the package manager (this includes programs in home folders and in `/tmp`, `/var/tmp` and `/dev/shm`; the last three are marked as a security signal), for packages from other repositories without a finding, for PHP applications without a confirmed advisory source and for every plugin of a web application. It shows 0 only where the scan covers the item and found nothing.
 
 The server cannot see the `#anchor` part of a link, so an old bookmark such as `/hosts/{name}#not-covered` opens the overview. The links of PatchSight itself (host list, notices, redirects after a save) point to the right tab. The POST routes (`/hosts/{name}/approve`, `/assess`, `/facts`, `/apps/repo`) are unchanged.
+
+### A new host with an old name
+
+Assessments, host facts, fix proposals and confirmations of a host are stored with the Zabbix host id of the host. When a Zabbix host is deleted and a new one gets the same name, the new host is a different machine. It gets none of these decisions: its findings are open again, its facts are unknown, and an open proposal of the old host is dismissed ("host was replaced by a different Zabbix host"). This also applies when the new host is in another tenant. PatchSight keeps the old rows for the audit trail under the retired name `name#z<old id>` (`name#unbound` when the old id is not known). The confirmation list of the old tenant shows them with this name. The audit log has one `host_replaced` entry with the counts. A host that keeps its Zabbix id keeps its decisions, also when it was missing from some snapshots. Migration 0176 adds the column `zabbix_id` and fills it from the current host or from the patch history of the name.
 
 ## Not covered by the CVE scan
 

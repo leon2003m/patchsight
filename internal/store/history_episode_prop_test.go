@@ -12,6 +12,7 @@ import (
 // close, time steps of 0 s up to a day so rows touch) must leave the live
 // counters of daily_host_activity equal to the recount from finding_life.
 func TestActivityLiveEqualsRecountRandom(t *testing.T) {
+	t.Parallel()
 	steps := []time.Duration{0, 0, time.Second, time.Minute, time.Hour, 26 * time.Hour}
 	for seed := int64(1); seed <= 12; seed++ {
 		rng := rand.New(rand.NewSource(seed))

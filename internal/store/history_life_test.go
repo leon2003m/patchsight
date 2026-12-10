@@ -180,6 +180,7 @@ func (e *lifeEnv) dump() string {
 }
 
 func TestLifeOpenFixedClose(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	e.scan("h1", true, nil, lf("h1", "CVE-1", "libssl3", "1.0"), lf("h1", "CVE-2", "curl", "7.0"))
 	e.lifeCheck("open", true)
@@ -236,6 +237,7 @@ func TestLifeOpenFixedClose(t *testing.T) {
 }
 
 func TestLifeUpgradeStillVulnerableContinues(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	e.scan("h1", true, nil, lf("h1", "CVE-1", "libssl3", "1.0"))
 	id := e.lives("h1")[0].ID
@@ -250,6 +252,7 @@ func TestLifeUpgradeStillVulnerableContinues(t *testing.T) {
 }
 
 func TestLifeLimitedScanClosesNothing(t *testing.T) {
+	t.Parallel()
 	for _, limit := range []string{LimitFindingsCapped, LimitFindingsRejected, LimitOSEOL, LimitOSUnknown} {
 		e := newLifeEnv(t, "h1")
 		e.scan("h1", true, nil, lf("h1", "CVE-1", "a", "1"), lf("h1", "CVE-2", "b", "1"))
@@ -274,6 +277,7 @@ func TestLifeLimitedScanClosesNothing(t *testing.T) {
 }
 
 func TestLifeKeepLangClosesOnlyDeb(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	py := lf("h1", "CVE-9", "requests", "2.0")
 	py.Ecosystem = "pypi"
@@ -296,6 +300,7 @@ func TestLifeKeepLangClosesOnlyDeb(t *testing.T) {
 }
 
 func TestLifeUnchangedRescanWritesNothing(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	fs := []Finding{lf("h1", "CVE-1", "a", "1"), lf("h1", "CVE-2", "b", "1")}
 	e.scan("h1", true, nil, fs...)
@@ -310,6 +315,7 @@ func TestLifeUnchangedRescanWritesNothing(t *testing.T) {
 }
 
 func TestLifeReopenedAndFailureGap(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	e.scan("h1", true, nil, lf("h1", "CVE-1", "a", "1"))
 	e.advance(time.Hour)
@@ -346,6 +352,7 @@ func TestLifeReopenedAndFailureGap(t *testing.T) {
 }
 
 func TestLifeGoneSweeper(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1", "h2")
 	e.scan("h1", true, nil, lf("h1", "CVE-1", "a", "1"))
 	e.scan("h2", true, nil, lf("h2", "CVE-1", "a", "1"))
@@ -397,6 +404,7 @@ func TestLifeGoneSweeper(t *testing.T) {
 }
 
 func TestLifeAdvisoryHook(t *testing.T) {
+	t.Parallel()
 	e := newAdvEnv(t, true)
 	e.s.SetHistory(HistoryOptions{Enabled: true})
 	f := Finding{Host: "ok", Pkg: "glpi/glpi", Installed: "10.0.11", VulnID: "GHSA-aaaa", Severity: "HIGH", FixedVersion: "10.0.12"}
@@ -431,6 +439,7 @@ func TestLifeAdvisoryHook(t *testing.T) {
 }
 
 func TestLifeDisabledWritesNothing(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	// newLifeEnv wrote its initial snapshot with history on (a baseline event); start clean.
 	if _, err := e.s.db.Exec(`DELETE FROM host_events`); err != nil {
@@ -459,6 +468,7 @@ func TestLifeDisabledWritesNothing(t *testing.T) {
 // resumable and idempotent, and a host scanned before the backfill reaches it is
 // backfilled by its own scan.
 func TestLifeBackfill(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "bf.db")
 	s, err := Open(path)
 	if err != nil {
@@ -558,6 +568,7 @@ func TestLifeBackfill(t *testing.T) {
 // TestLifeRandomSteps drives random scans and failures over three hosts and
 // checks the open lives against finding_groups after every step.
 func TestLifeRandomSteps(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(7))
 	e := newLifeEnv(t, "h1", "h2", "h3")
 	pkgs := []string{"a", "b", "c", "d"}

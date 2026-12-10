@@ -47,6 +47,7 @@ func listed(body string, ids ...string) (got []string) {
 var parkIDs = []string{"CVE-2026-PCRIT", "CVE-2026-PHIGH", "CVE-2026-FRESH", "CVE-2026-FIXED", "CVE-2026-C1"}
 
 func TestVulnsParkedDefaultListAndBucket(t *testing.T) {
+	t.Parallel()
 	e := parkWebEnv(t)
 	for _, tc := range []struct {
 		query string
@@ -107,6 +108,7 @@ func orderOf(ids []string) (out []string) {
 }
 
 func TestVulnsParkingOffListsEverything(t *testing.T) {
+	t.Parallel()
 	e := parkWebEnv(t)
 	e.st.SetParkDays(0)
 	body := do(e, "GET", "/vulns?view=findings", viewer, nil).Body.String()
@@ -122,6 +124,7 @@ func TestVulnsParkingOffListsEverything(t *testing.T) {
 }
 
 func TestParkedHostAndOverviewCounts(t *testing.T) {
+	t.Parallel()
 	e := parkWebEnv(t)
 	hosts := do(e, "GET", "/hosts", viewer, nil).Body.String()
 	for _, want := range []string{`<a href="/vulns?fix=parked">2 parked</a>: no fix for 30+ days`, `<a href="/vulns?fix=parked&amp;severity=CRITICAL">1 of them critical</a>`,

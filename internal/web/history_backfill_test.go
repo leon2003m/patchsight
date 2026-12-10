@@ -13,6 +13,7 @@ import (
 // explanation in the host History tab, the CVE timeline (lives table and date-D
 // list) and the day view; tenant scoping still applies to them.
 func TestHistoryBackfilledLabels(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	db, err := sql.Open("sqlite", "file:"+e.path+"?_pragma=busy_timeout(5000)")
 	if err != nil {

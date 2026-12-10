@@ -13,6 +13,7 @@ import (
 // The kernel CVEs of a system container are not in the Open CVEs of /packages: they are counted apart
 // and labelled "in the host kernel" (the running kernel is the one of the host of the container).
 func TestPackagesCountHostKernelApart(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	k := inventory.Package{Name: "linux-image-6.8.0-1-generic", Version: "6.8.0-1.1", Arch: "amd64", SourceName: "linux", SourceVersion: "6.8.0-1.1"}

@@ -35,6 +35,7 @@ func oracleWeekly(t *testing.T, s *Store, sc Scope, d0, d1 int64) map[int64][2]i
 // to the daily sums (VerifyHistory) and HistoryTrends returns the same
 // opened/fixed per week as the old daily SQL for every scope and range.
 func TestHistoryTrendsWeeklyRollup(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "a1", "a2", "b1", "c1")
 	rng := rand.New(rand.NewSource(7))
 	hosts := []string{"a1", "a2", "b1", "c1"}

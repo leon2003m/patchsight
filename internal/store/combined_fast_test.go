@@ -14,6 +14,7 @@ import (
 
 // The SQL tier of finding_groups must be the Go Priority for every input.
 func TestFindingGroupsTierMatchesPriority(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	if err := s.ReplaceSnapshot(ctx, []HostSnapshot{{Name: "h", ZabbixID: "1"}}); err != nil {
@@ -216,6 +217,9 @@ func normalizeList(l CombinedList) CombinedList {
 
 // The fast path of ListCombinedScoped returns what the straightforward one does.
 func TestListCombinedFastEqualsSlow(t *testing.T) {
+	if !runInOwnProcess(t) {
+		return
+	}
 	defer func(c int) { compactCap = c }(compactCap)
 	for _, c := range []int{20000, 2} { // the one-pass search and its SQL fallback
 		compactCap = c
@@ -331,6 +335,7 @@ func diffRows(t *testing.T, want, got []ListedFinding) {
 // finding_groups is what grouping the findings gives, also after a re-scan, a
 // pruned host and advisory findings.
 func TestFindingGroupsEqualGrouping(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	check := func(when string) {
@@ -399,6 +404,7 @@ func TestFindingGroupsEqualGrouping(t *testing.T) {
 // The counts of the host list and the overview, read from the summary tables,
 // are what the grouping queries over the findings give.
 func TestSummaryCountsEqualGrouping(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	for _, now := range []time.Time{time.Now(), time.Now().Add(48 * time.Hour)} {

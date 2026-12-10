@@ -53,10 +53,11 @@ The hostname is the container name, which is the Zabbix host name.) Their apt so
 
 `pw-debian13` additionally runs Docker (Debian `docker.io` + compose v2) with two
 stack under `/opt/docker`: `demo` (image `registry:5000/demo:${DEMO_VERSION}`,
-`.env` has `DEMO_VERSION=1.0`). The agent's docker scripts read the PatchSight Docker info service
-(`pw-docker-info.socket`, unix socket `/run/patchsight/docker.sock`, only the `zabbix` user can connect), the same
-service as in production. The image builds `cmd/pw-docker-info` in a build stage (named build context `src` = the
-repository root). The `zabbix` user is not in the docker group, and no generic Docker socket proxy runs.
+`.env` has `DEMO_VERSION=1.0`). The agent's docker script reads the Docker socket proxy
+(`pw-docker-proxy.service`, container `wollomatic/socket-proxy`, unix socket `/run/patchsight-docker/docker.sock`, only
+the `zabbix` group can connect), the same as in production. The proxy lets only GET of the two list calls through. The
+lab is offline, so `scripts/push-demo-images.sh` copies the pinned proxy image into the lab registry. The `zabbix` user is
+not in the docker group.
 
 ## Layout
 
@@ -183,13 +184,13 @@ All are `bash`, `set -euo pipefail`, read-only, run as the unprivileged `zabbix`
   agent, and add the Zabbix item `patchsight.virt.machine` (text, active, 1h; in `zabbix/patchsight-template.yaml`) to
   the hosts. Until then VM and physical hosts show as "unknown" in the machine type filter.
 * `pw-docker-containers.sh`: container list, compose labels and RepoDigests, read-only. The
-  `zabbix` user must **not** be in the `docker` group. The secure source is the PatchSight Docker info
-  service (`cmd/pw-docker-info` with `agent/pw-docker-info.socket` and `.service`; socket
-  `/run/patchsight/docker.sock`). It never returns container environment variables. The legacy source
-  `/etc/patchsight/docker-host` (a generic Docker socket proxy, for example tecnativa or linuxserver
-  socket-proxy) is **insecure**: it leaks container secrets. The script
-  warns on stderr when it uses it. The lab target `pw-debian13` uses the service, not the legacy path.
-  Self-test of both paths: `bash scripts/test-pw-docker-info-service.sh`.
+  `zabbix` user must **not** be in the `docker` group. The secure source is the Docker socket proxy
+  (`agent/pw-docker-proxy.service`, socket `/run/patchsight-docker/docker.sock`). The proxy allows only
+  `GET /containers/json` and `GET /images/json`; the script keeps only the needed fields (never Command, Env, Labels
+  other than the 3 compose labels, or Mounts). The legacy source `/etc/patchsight/docker-host` (a generic Docker
+  socket proxy) is **insecure**: it can leak container secrets. The script warns on stderr when it uses it. The lab
+  target `pw-debian13` uses the proxy, not the legacy path. Self-tests: `bash scripts/test-pw-docker-runtimes.sh`
+  and `bash scripts/test-pw-agent-failures.sh`.
   A daemon that is unreachable makes the item *unsupported* instead of reporting an
   empty list. `image_digest` is the RepoDigest of the running image whose repository
   matches the image reference.

@@ -8,6 +8,7 @@ import (
 // The scan hook groups in Go, the backfill reads image_findings: both give the
 // same lives (tier and severity from the stored generated columns).
 func TestHistoryImageGroupsMatchStoredRows(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d := imgDig(0)
 	e.snap(host("a", ctr("web", d, "r/web", "")))
@@ -58,6 +59,7 @@ func TestHistoryImageGroupsMatchStoredRows(t *testing.T) {
 // A retention prune that removed the open lives of a digest does not leave an
 // unchanged rescan out of sync; a limited scan makes the next clean one close.
 func TestHistoryImageResyncAfterPruneAndLimits(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d := imgDig(0)
 	e.snap(host("a", ctr("web", d, "r/web", "")))

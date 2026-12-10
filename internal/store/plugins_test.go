@@ -18,6 +18,7 @@ func pluginLang() *inventory.LangScan {
 
 // An unmatched plugin is never covered: not in the plugin view, not in the software list.
 func TestPluginsNeverCovered(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	if err := s.ReplaceSnapshot(ctx, []HostSnapshot{
@@ -59,6 +60,7 @@ func TestPluginsNeverCovered(t *testing.T) {
 
 // The plugin rows go with the host snapshot: a later snapshot without them clears them.
 func TestPluginsReplacedWithSnapshot(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	if err := s.ReplaceSnapshot(ctx, []HostSnapshot{{Name: "web", ZabbixID: "1", Lang: pluginLang()}}); err != nil {

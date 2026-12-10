@@ -305,3 +305,21 @@ func TestStoreStateSurvivesReopen(t *testing.T) {
 		t.Fatalf("state after reopen %d %d %v", w, a, err)
 	}
 }
+
+// Feed-sourced titles get the chat treatment in the mail: no bidi or control
+// characters and no clickable address.
+func TestRenderCleansFeedTitles(t *testing.T) {
+	bad := "Bug\u202egnp.exe\u0007 see https://evil.example/x and 10.1.2.3"
+	d := Data{ActNow: 1, Top: []store.CVEGroup{{VulnID: "CVE-2026-0001", Title: bad}},
+		SLAOn: true, Overdue: store.Overdue{Total: 1, Items: []store.OverdueItem{{VulnID: "CVE-2026-0001", Host: "web\u202e1", Title: bad}}},
+		ImageOverdue: store.Overdue{Total: 1}, ImageItems: []store.OverdueRow{{VulnID: "CVE-2026-0001", Where: "img", Pkg: "libx", Title: bad}}}
+	_, body := d.Render("https://ps.example")
+	for _, bad := range []string{"\u202e", "\u0007", "https://evil", "evil.example", "10.1.2.3"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("body has %q:\n%s", bad, body)
+		}
+	}
+	if n := strings.Count(body, "evil[.]example"); n != 3 {
+		t.Errorf("%d defanged titles, want 3:\n%s", n, body)
+	}
+}

@@ -22,6 +22,7 @@ func ctrOf(name, ref, digest, compose string) inventory.Container {
 }
 
 func TestImageRepo(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"nginx:1.25": "nginx", "reg:5000/app:1": "reg:5000/app", "reg:5000/app": "reg:5000/app",
 		"a/b@sha256:abc": "a/b", "a/b:1@sha256:abc": "a/b", "": "(unknown image)",
@@ -33,6 +34,7 @@ func TestImageRepo(t *testing.T) {
 }
 
 func TestContainerInventoryScoped(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	err := s.ReplaceSnapshot(ctx, []HostSnapshot{
@@ -104,6 +106,7 @@ func TestContainerInventoryScoped(t *testing.T) {
 }
 
 func TestContainerInventoryBounds(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	var snaps []HostSnapshot

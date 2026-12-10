@@ -10,6 +10,7 @@ import (
 // router on a real network). The page asks for the version instead, and keeps the CVEs behind
 // one collapsed line.
 func TestAssetsWithUnknownVersionAskForIt(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	b := do(e.env, "GET", "/assets", uGViewer, nil).Body.String()
 	if !strings.Contains(b, "is not known.</strong> PatchSight cannot tell which of its") || !strings.Contains(b, `href="#add-asset">Set the version</a>`) {

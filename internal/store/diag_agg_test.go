@@ -9,6 +9,7 @@ import (
 // DecodeCVEAgg (the cells decoder of the diagnostics command) agrees with the
 // plain join: per host the cells add up to the findings the rows have.
 func TestDecodeCVEAggMatchesRows(t *testing.T) {
+	t.Parallel()
 	s := cveWorld(t)
 	ctx := context.Background()
 	ids, err := queryAll(ctx, s.db, `SELECT DISTINCT vuln_id FROM cve_agg WHERE sc='*' ORDER BY vuln_id LIMIT 12`, func(r *sql.Rows, x *string) error { return r.Scan(x) })

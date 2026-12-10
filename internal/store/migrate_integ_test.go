@@ -64,10 +64,11 @@ func appliedMigrations(t *testing.T, s *Store, from string) []string {
 	return out
 }
 
-var integMigrations = "0070_sort_side_data.sql 0071_container_seen.sql 0072_repair_container_deploy.sql 0073_tier_watch.sql 0074_rule_days_and_syscontainer_proposals.sql 0075_containers_stale.sql 0080_image_tier_stored.sql 0081_funnel_units.sql 0082_key_class_cells.sql 0090_funnel_act.sql 0100_repair_container_deploy_gap.sql 0110_funnel_images.sql 0120_rowcols_dirty.sql 0130_digest_state.sql 0131_out_of_distro_origin.sql 0133_sla_clock.sql 0134_sla_images.sql 0135_sla_sort_indexes.sql 0140_digest_act.sql 0141_hist_open_cache.sql 0142_memo_versions.sql 0143_il_sla_digest_first.sql 0145_image_life_run.sql 0147_pkg_last_good_orphans.sql 0148_harbor_missing_retry.sql 0149_crypto_inventory.sql 0150_crypto_libs_image_pkg_idx.sql 0151_crypto_source.sql 0152_firmware.sql 0153_asset_hardware.sql 0154_out_of_distro_source.sql 0155_digest_act_cve.sql 0160_arch_tracker.sql 0161_vendor_cve_not_found.sql 0162_local_image_pkgs.sql 0163_agent_bundle.sql 0164_unmanaged_confirmations.sql 0165_refresh_consecutive_failures.sql 0166_fix_inferred.sql 0167_image_finding_ecosystem.sql 0168_kmod.sql 0169_app_plugins.sql 0170_sandboxed_apps.sql 0172_unreadable_paths.sql 0173_firmware_match.sql 0174_image_ref_scans.sql 0175_container_ref_ok.sql"
+var integMigrations = "0070_sort_side_data.sql 0071_container_seen.sql 0072_repair_container_deploy.sql 0073_tier_watch.sql 0074_rule_days_and_syscontainer_proposals.sql 0075_containers_stale.sql 0080_image_tier_stored.sql 0081_funnel_units.sql 0082_key_class_cells.sql 0090_funnel_act.sql 0100_repair_container_deploy_gap.sql 0110_funnel_images.sql 0120_rowcols_dirty.sql 0130_digest_state.sql 0131_out_of_distro_origin.sql 0133_sla_clock.sql 0134_sla_images.sql 0135_sla_sort_indexes.sql 0140_digest_act.sql 0141_hist_open_cache.sql 0142_memo_versions.sql 0143_il_sla_digest_first.sql 0145_image_life_run.sql 0147_pkg_last_good_orphans.sql 0148_harbor_missing_retry.sql 0149_crypto_inventory.sql 0150_crypto_libs_image_pkg_idx.sql 0151_crypto_source.sql 0152_firmware.sql 0153_asset_hardware.sql 0154_out_of_distro_source.sql 0155_digest_act_cve.sql 0160_arch_tracker.sql 0161_vendor_cve_not_found.sql 0162_local_image_pkgs.sql 0163_agent_bundle.sql 0164_unmanaged_confirmations.sql 0165_refresh_consecutive_failures.sql 0166_fix_inferred.sql 0167_image_finding_ecosystem.sql 0168_kmod.sql 0169_app_plugins.sql 0170_sandboxed_apps.sql 0172_unreadable_paths.sql 0173_firmware_match.sql 0174_image_ref_scans.sql 0175_container_ref_ok.sql 0176_host_binding.sql"
 
 // On an empty database the migrations 0070 to 0100 apply in order and the derived tables are consistent.
 func TestIntegMigrationsOnEmptyDatabase(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	if got := strings.Join(appliedMigrations(t, s, "0070"), " "); got != integMigrations {
 		t.Fatalf("applied: %s", got)
@@ -83,6 +84,7 @@ func TestIntegMigrationsOnEmptyDatabase(t *testing.T) {
 // image findings and a KEV entry: the four migrations apply in order, the summary is rebuilt once at
 // start-up, every derived table is consistent, and a second start changes nothing.
 func TestIntegMigrationsFrom0069(t *testing.T) {
+	t.Parallel()
 	path := oldSchema(t, "0069_history_episode_fixed_tie.sql")
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
@@ -184,6 +186,7 @@ SELECT ` + findingGroupCols + `,1,pkg,fixed_version<>'' FROM findings GROUP BY h
 
 // Migration 0072 is idempotent: running its text again inserts nothing.
 func TestIntegMigration0072Idempotent(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	body, err := migrationsFS.ReadFile("migrations/0072_repair_container_deploy.sql")
 	if err != nil {

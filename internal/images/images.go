@@ -15,7 +15,7 @@ import (
 // untrusted text ends up in the UI through them.
 const (
 	ReasonOff      = "container scanning is not configured ([images] registries is empty)"
-	ReasonNoDigest = "no registry digest (image built locally or never pulled)"
+	ReasonNoDigest = "no registry digest: image not in a registry (built locally or never pulled), so it is not scanned"
 	ReasonBadRef   = "image reference is not valid"
 	ReasonMismatch = "digest does not match the image reference"
 	ReasonForeign  = "registry is not in the [images] allowlist"

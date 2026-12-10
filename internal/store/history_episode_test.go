@@ -20,6 +20,7 @@ func epKernelFindings(host string, pkgs []string, cves int) []Finding {
 // binary package (6 packages x 100 CVEs = 600 finding rows); opened and fixed count
 // the 100 CVEs of the host.
 func TestActivityCountsCVEsNotRows(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	pkgs := []string{"linux-image", "linux-headers", "linux-modules", "linux-tools", "linux-libc-dev", "linux-kbuild"}
 	e.scan("h1", true, nil, epKernelFindings("h1", pkgs, 100)...)
@@ -55,6 +56,7 @@ func TestActivityCountsCVEsNotRows(t *testing.T) {
 // TestActivityPartialFixCountsOnLastClose: a CVE in two packages is fixed only when
 // the last open row closes as fixed.
 func TestActivityPartialFixCountsOnLastClose(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	a, b := "linux-image", "linux-headers"
 	e.scan("h1", true, nil, epKernelFindings("h1", []string{a, b}, 10)...)
@@ -88,6 +90,7 @@ func TestActivityPartialFixCountsOnLastClose(t *testing.T) {
 // TestActivityMigrationRecomputesInflatedCounters: the migration rewrites the
 // stored counters from finding_life and is idempotent.
 func TestActivityMigrationRecomputesInflatedCounters(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	pkgs := []string{"linux-image", "linux-headers", "linux-modules"}
 	e.scan("h1", true, nil, epKernelFindings("h1", pkgs, 50)...)

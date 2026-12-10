@@ -31,8 +31,9 @@ var (
 )
 
 // expectedPage sorts the complete list of the straightforward path the way the
-// page does (a stable sort by one key over the urgency order) and cuts it.
-func expectedPage(all []ListedFinding, sort string, desc bool, offset, limit int) []ListedFinding {
+// page does (a stable sort by one key over the urgency order) and cuts it. vexRank
+// (see vexRankFn) ranks the findings for the "vex" sort; only that sort needs it.
+func expectedPage(all []ListedFinding, vexRank func(ListedFinding) int, sort string, desc bool, offset, limit int) []ListedFinding {
 	rows := slices.Clone(all)
 	sgn := 1
 	if desc {
@@ -57,7 +58,7 @@ func expectedPage(all []ListedFinding, sort string, desc bool, offset, limit int
 		case SortStatus:
 			return sgn * strings.Compare(statusText(a.Status), statusText(b.Status))
 		case SortVex: // the rank of the vendor verdict or the VEX status, most urgent first
-			return sgn * cmp.Compare(testVexRank(a), testVexRank(b))
+			return sgn * cmp.Compare(vexRank(a), vexRank(b))
 		case SortWhyNow: // KEV, EPSS, remote: most urgent first
 			return sgn * cmp.Or(b2i(wnKEV[b.VulnID])-b2i(wnKEV[a.VulnID]), cmp.Compare(int(wnEPSS[b.VulnID]*1e6), int(wnEPSS[a.VulnID]*1e6)), b2i(b.RemoteUnauth)-b2i(a.RemoteUnauth))
 		case SortAttack: // remote first, then the impact rank
@@ -73,6 +74,13 @@ func expectedPage(all []ListedFinding, sort string, desc bool, offset, limit int
 
 // Every page of every sort equals the same cut of the complete sorted list.
 func TestListCombinedPageEqualsSortedSlow(t *testing.T) {
+	t.Parallel()
+	listCombinedPageEqualsSortedSlow(t)
+}
+
+// listCombinedPageEqualsSortedSlow is the body of TestListCombinedPageEqualsSortedSlow. The RowCols variant
+// calls it with changed package globals, so it must not call t.Parallel itself.
+func listCombinedPageEqualsSortedSlow(t *testing.T) {
 	s := perfWorld(t)
 	vendorWorld(t, s)
 	ctx := context.Background()
@@ -129,7 +137,7 @@ func TestListCombinedPageEqualsSortedSlow(t *testing.T) {
 				if f.CVE != "" {
 					base.Findings = slices.DeleteFunc(base.Findings, func(l ListedFinding) bool { return l.VulnID != f.CVE })
 				}
-				testVexRank = vexRankFn(t, s, base.Findings)
+				vexRank := vexRankFn(t, s, base.Findings)
 				for _, srt := range sorts {
 					for _, desc := range []bool{false, true} {
 						for _, pg := range pages {
@@ -139,7 +147,7 @@ func TestListCombinedPageEqualsSortedSlow(t *testing.T) {
 							if err != nil {
 								t.Fatal(err)
 							}
-							want := expectedPage(base.Findings, srt, desc, pg[0], pg[1])
+							want := expectedPage(base.Findings, vexRank, srt, desc, pg[0], pg[1])
 							checked++
 							g, w := normalizeList(CombinedList{Findings: got.Findings}), normalizeList(CombinedList{Findings: want})
 							if fmt.Sprint(keysOf(g.Findings)) != fmt.Sprint(keysOf(w.Findings)) {

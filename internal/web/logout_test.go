@@ -6,6 +6,7 @@ import (
 )
 
 func TestLogoutLinkRendered(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	for _, who := range []string{"viewer", "admin"} {
 		h := viewer

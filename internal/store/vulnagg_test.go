@@ -10,6 +10,7 @@ import (
 // decoding the cells, filtering them and computing the stats, for random cell
 // sets and random filters.
 func TestFastStatsMatchesDecode(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(3))
 	vecs := []string{"network", "local", "unknown", ""}
 	imps := []string{"code-exec", "dos", "unknown", ""}

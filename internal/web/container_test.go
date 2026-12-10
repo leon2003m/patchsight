@@ -44,6 +44,7 @@ func containerWebEnv(t *testing.T, virt string) *env {
 
 // A system container's kernel findings are left out of every list and listed apart on the host page.
 func TestSystemContainerHostPages(t *testing.T) {
+	t.Parallel()
 	e := containerWebEnv(t, "lxc")
 	host := do(e, "GET", "/hosts/u1/vulns", viewer, nil).Body.String()
 	for _, want := range []string{"In the host kernel", "CVE-2026-1111", "Patch the host that runs this container", "CVE-2026-2222"} {
@@ -61,6 +62,7 @@ func TestSystemContainerHostPages(t *testing.T) {
 }
 
 func TestContainerHostPages(t *testing.T) {
+	t.Parallel()
 	e := containerWebEnv(t, "docker")
 	host := do(e, "GET", "/hosts/u1", viewer, nil).Body.String()
 	for _, want := range []string{"This host is a container (docker)", "no effect in a container; patch the host kernel", "container, no effect", "installed but without effect (container)"} {
@@ -94,6 +96,7 @@ func TestContainerHostPages(t *testing.T) {
 }
 
 func TestNotAContainerHostPagesUnchanged(t *testing.T) {
+	t.Parallel()
 	for _, virt := range []string{"", "none"} {
 		e := containerWebEnv(t, virt)
 		host := do(e, "GET", "/hosts/u1", viewer, nil).Body.String()

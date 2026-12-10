@@ -15,6 +15,7 @@ import (
 // block, one that crosses a block, the last (partial) page, one that ends exactly
 // at the end and one past the end.
 func TestFindingsViewMatrixAgainstSlow(t *testing.T) {
+	t.Parallel()
 	s := cveWorld(t)
 	ctx := context.Background()
 	singles := []CombinedFilter{
@@ -94,7 +95,7 @@ func TestFindingsViewMatrixAgainstSlow(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						want := expectedPage(base.Findings, srt, desc, pg[0], pg[1])
+						want := expectedPage(base.Findings, nil, srt, desc, pg[0], pg[1])
 						checked++
 						g, w := normalizeList(CombinedList{Findings: got.Findings}), normalizeList(CombinedList{Findings: want})
 						if fmt.Sprint(keysOf(g.Findings)) != fmt.Sprint(keysOf(w.Findings)) {

@@ -81,6 +81,7 @@ func churnVerify(t *testing.T, s *Store) {
 // second big upgrade on the same day are stored completely with the default
 // limits: no gap, no churn_limit event.
 func TestHistoryChurnBigUpgradeStoredFully(t *testing.T) {
+	t.Parallel()
 	s, clock := histPkgStore(t, true)
 	first := churnList(3100, "1")
 	mustSnap(t, s, HostSnapshot{Name: "a", ZabbixID: "1", PackagesAt: *clock, Packages: first})
@@ -113,6 +114,7 @@ func TestHistoryChurnBigUpgradeStoredFully(t *testing.T) {
 // A diff that starts below the limit is written in full even when it passes
 // the limit.
 func TestHistoryChurnDiffBelowLimitWrittenFully(t *testing.T) {
+	t.Parallel()
 	s, clock := histPkgStore(t, true)
 	s.SetHistory(HistoryOptions{Enabled: true, MaxPkgChangesPerHostDay: 100})
 	mustSnap(t, s, HostSnapshot{Name: "a", ZabbixID: "1", PackagesAt: *clock, Packages: churnList(3000, "1")})
@@ -128,6 +130,7 @@ func TestHistoryChurnDiffBelowLimitWrittenFully(t *testing.T) {
 // exact last list after the gap closes on the next day. Another host is not
 // affected.
 func TestHistoryChurnFlappingHostBounded(t *testing.T) {
+	t.Parallel()
 	s, clock := histPkgStore(t, true)
 	const n, limit = 500, 2000
 	s.SetHistory(HistoryOptions{Enabled: true, MaxPkgChangesPerHostDay: limit})
@@ -182,6 +185,7 @@ func TestHistoryChurnFlappingHostBounded(t *testing.T) {
 // day: the row count is bounded, one churn_limit event flags it and the last
 // event shows the last state.
 func TestHistoryChurnRebootFlapBounded(t *testing.T) {
+	t.Parallel()
 	s, clock := histPkgStore(t, true)
 	s.SetHistory(HistoryOptions{Enabled: true, MaxStateEventsPerHostDay: 5})
 	list := debs("x", "1")

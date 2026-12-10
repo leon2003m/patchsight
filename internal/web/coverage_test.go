@@ -10,6 +10,7 @@ import (
 )
 
 func TestNotCoveredSection(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	// Nothing delivered for web1: shown as unknown, never as "none found".
 	body := do(e, "GET", "/hosts/web1/software", viewer, nil).Body.String()

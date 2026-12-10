@@ -14,6 +14,7 @@ import (
 const hostile = `<script>alert(1)</script>"><img src=x onerror=alert(2)>`
 
 func TestAdvisorySectionEscapesUntrustedText(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	e.st.SetAdvisoryPolicy(store.AdvisoryPolicy{Enabled: true, Interval: time.Hour, Apps: map[string]string{"glpi/glpi": "o/r"}})
@@ -83,6 +84,7 @@ func TestAdvisorySectionEscapesUntrustedText(t *testing.T) {
 }
 
 func TestAdvisoryCoveredAndReasonsOnHostPage(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	snap := []store.HostSnapshot{{Name: "web1", ZabbixID: "1", Origin: &inventory.Origins{Known: true},

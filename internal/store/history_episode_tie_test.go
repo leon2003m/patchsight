@@ -25,6 +25,7 @@ func tieEnv(t *testing.T, reasonA, reasonB int) *lifeEnv {
 // same second end the episode together. It is fixed when at least one of them closed
 // as fixed, whichever row has the lower id.
 func TestEpisodeFixedDoesNotDependOnRowOrder(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		a, b int
@@ -51,6 +52,7 @@ func TestEpisodeFixedDoesNotDependOnRowOrder(t *testing.T) {
 // TestEpisodeTieMigrationRecomputes: migration 0069 gives the same numbers as the
 // recount, from counters that the old rule left behind, and is idempotent.
 func TestEpisodeTieMigrationRecomputes(t *testing.T) {
+	t.Parallel()
 	e := tieEnv(t, lifeFixed, lifeRemoved)
 	if _, err := e.s.db.Exec(`UPDATE daily_host_activity SET fixed = 0`); err != nil { // what 0066 stored
 		t.Fatal(err)

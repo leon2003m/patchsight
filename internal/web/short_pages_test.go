@@ -7,6 +7,7 @@ import (
 
 // Legends, "How to read" blocks and "Why these?" are closed by default.
 func TestLongBlocksClosedByDefault(t *testing.T) {
+	t.Parallel()
 	e := locationEnv(t)
 	seen := 0
 	for _, path := range []string{"/hosts", "/vulns", "/vulns?view=findings"} {
@@ -29,6 +30,7 @@ func TestLongBlocksClosedByDefault(t *testing.T) {
 
 // The default page size is 25 and the selector shows it as chosen; per= still wins.
 func TestDefaultPageSize25(t *testing.T) {
+	t.Parallel()
 	e := locationEnv(t)
 	n := 0
 	for _, path := range []string{"/vulns", "/vulns?view=findings", "/proposals", "/overdue"} {
@@ -55,6 +57,7 @@ func TestDefaultPageSize25(t *testing.T) {
 // The five charts sit in one card with tabs: a tab list with one tab per panel
 // (roles and aria links), the first tab selected, and tabs.js is loaded.
 func TestSevChartTabs(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	b := e.get(t, histA, "/history", 200)
 	for _, want := range []string{`data-tabs`, `role="tablist"`, `role="tabpanel"`, `aria-controls="hp-4"`, `aria-labelledby="ht-4"`, `/static/tabs.js`} {

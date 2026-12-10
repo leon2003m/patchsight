@@ -61,6 +61,7 @@ func snapshotA(t *testing.T, e *propEnv, h HostSnapshot) {
 
 // The exact versions of the production case: the scan comes after the inventory.
 func TestInferredFixSecurityPocketScanAfterSnapshot(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	snapshotA(t, e, HostSnapshot{Upgradable: ubuntuUpgradable("noble-security")})
@@ -95,6 +96,7 @@ func TestInferredFixSecurityPocketScanAfterSnapshot(t *testing.T) {
 
 // The inventory comes after the scan (the usual refresh order): the findings are updated in place.
 func TestInferredFixSnapshotAfterScanAndCandidateGone(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	e.scan(t, "a", ubuntuLagFindings()...)
 	if h := hostSummary(t, e, "a"); h.VulnNoFix != 9 {
@@ -128,6 +130,7 @@ func TestInferredFixSnapshotAfterScanAndCandidateGone(t *testing.T) {
 
 // An old agent has no origin: the candidate is flagged, but not as a security update.
 func TestInferredFixUnknownOriginIsNotSecurity(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	snapshotA(t, e, HostSnapshot{Upgradable: ubuntuUpgradable("")})
 	e.scan(t, "a", ubuntuLagFindings()...)
@@ -148,6 +151,7 @@ func TestInferredFixUnknownOriginIsNotSecurity(t *testing.T) {
 
 // Scanner data is never overwritten, and only "affected" findings get an inferred fix.
 func TestInferredFixKeepsScannerData(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	snapshotA(t, e, HostSnapshot{Upgradable: ubuntuUpgradable("noble-security")})
 	e.scan(t, "a",
@@ -177,6 +181,7 @@ func TestInferredFixKeepsScannerData(t *testing.T) {
 
 // A host whose upgradable item is stale keeps its last result and gets no new inference.
 func TestInferredFixStaleItemIsUnknown(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	snapshotA(t, e, HostSnapshot{Upgradable: ubuntuUpgradable("noble-security")})
 	e.scan(t, "a", ubuntuLagFindings()...)
@@ -192,6 +197,7 @@ func TestInferredFixStaleItemIsUnknown(t *testing.T) {
 }
 
 func TestIsSecuritySuite(t *testing.T) {
+	t.Parallel()
 	for s, want := range map[string]bool{
 		"noble-security": true, "trixie-security": true, "bookworm-security/updates": true, "stable-security": true,
 		"Ubuntu:24.04/noble-security": true, "": false, "noble-updates": false, "noble": false, "stable": false,

@@ -4,6 +4,7 @@ import "testing"
 
 // vexRankOfStatus (used to size the key classes) is the same rank as vexRankSQL.
 func TestVexRankOfStatusEqualsSQL(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	for _, st := range []string{"", "affected", "under_investigation", "not_affected", "fixed", "other"} {
 		var got int64

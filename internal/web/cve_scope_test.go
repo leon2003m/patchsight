@@ -11,6 +11,7 @@ import (
 // A CVE that only a proposal of tenant b lists: tenant b gets the page, tenant a gets
 // a 404 (no state line, nothing), an unknown id is a 404 for everyone.
 func TestProposalCVEPageIsScoped(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	ctx := context.Background()
 	fix := store.Finding{Pkg: "openssl", Installed: "1", VulnID: "CVE-2026-7000", Severity: "HIGH", FixedVersion: "2", Status: "fixed", Title: "b proposal"}

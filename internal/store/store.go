@@ -131,6 +131,13 @@ const TestProdSQLiteEnv = "PW_TEST_PROD_SQLITE"
 func fastTestIO() bool { return testing.Testing() && os.Getenv(TestProdSQLiteEnv) == "" }
 
 func openWith(path string, lazy bool) (*Store, error) {
+	if !lazy {
+		seedFromTestTemplate(path)
+	}
+	return openMigrate(path, lazy)
+}
+
+func openMigrate(path string, lazy bool) (*Store, error) {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "foreign_keys(1)")
@@ -533,6 +540,10 @@ func (s *Store) ReplaceSnapshot(ctx context.Context, hosts []HostSnapshot) error
 	if err := s.histOnSnapshot(ctx, tx, hd); err != nil { // old rows are still there
 		return err
 	}
+	bind, err := bindingCandidates(ctx, tx, hosts) // host binding (hostbind.go)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM hosts`); err != nil { // cascades
 		return err
 	}
@@ -645,6 +656,15 @@ func (s *Store) ReplaceSnapshot(ctx context.Context, hosts []HostSnapshot) error
 	}
 	if err := s.refreshRollupsAfterSnapshot(ctx, tx, hosts, oldHash); err != nil {
 		return err
+	}
+	// A name that a different Zabbix host now uses does not inherit the decisions
+	// of the old host: they move to a retired name, the rollups lose them.
+	if replaced, err := s.retireForeignRowsTx(ctx, tx, bind); err != nil {
+		return err
+	} else if len(replaced) > 0 {
+		if err := s.refreshRollups(ctx, tx, replaced, rollupAssess|partInv); err != nil {
+			return err
+		}
 	}
 	if err := s.refreshPackageStats(ctx, tx); err != nil {
 		return err

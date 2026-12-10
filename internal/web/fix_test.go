@@ -36,6 +36,7 @@ func fixEnv(t *testing.T) *env {
 }
 
 func TestVulnsFixFilter(t *testing.T) {
+	t.Parallel()
 	e := fixEnv(t)
 	all := []string{"CVE-2026-HFIX", "CVE-2026-HNO", "CVE-2026-CFIX", "CVE-2026-CNO"}
 	for _, tc := range []struct {
@@ -62,6 +63,7 @@ func TestVulnsFixFilter(t *testing.T) {
 }
 
 func TestVulnsFixSummary(t *testing.T) {
+	t.Parallel()
 	e := fixEnv(t)
 	const sum = "4 findings: "
 	for _, tc := range []struct {
@@ -94,6 +96,7 @@ func TestVulnsFixSummary(t *testing.T) {
 }
 
 func TestFixNote(t *testing.T) {
+	t.Parallel()
 	deb := store.ListedFinding{Finding: store.Finding{Ecosystem: "deb", FixedVersion: "1"}}
 	npm := store.ListedFinding{Finding: store.Finding{Ecosystem: "npm", FixedVersion: "1"}}
 	img := store.ListedFinding{Finding: store.Finding{FixedVersion: "1"}, Container: "c"}

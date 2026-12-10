@@ -14,6 +14,7 @@ import (
 // fix yet or sit in container images, and no update in the list fixes them. The card
 // must not say "They fix 735".
 func TestFunnelDoesNotClaimUpdatesFixEveryActNowCVE(t *testing.T) {
+	t.Parallel()
 	e := fixEnv(t)
 	// a critical remote CVE in a container image with a fix (the one without a fix is "watch"): act-now, fixed by one image update
 	b := vulnsBody(e, "/vulns")

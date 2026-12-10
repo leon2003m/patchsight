@@ -10,6 +10,7 @@ import (
 // ActNowFleetScoped counts each CVE once for the fleet, host and image findings together, and
 // follows the same rule as HostStatus.ActNow (a not_affected assessment takes a finding out).
 func TestActNowFleetCountsEachCVEOnce(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t) // hosts a, b
 	ctx := context.Background()
 	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{{Name: "a", ZabbixID: "1", ContainersKnown: true,
@@ -63,6 +64,7 @@ func TestActNowFleetCountsEachCVEOnce(t *testing.T) {
 
 // HostStatus.Upgradable is nil (unknown) when the package data cannot be trusted, never 0.
 func TestHostStatusUpgradableUnknownIsNil(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	up := []inventory.Upgradable{{Name: "curl", Current: "1", Candidate: "2"}, {Name: "bash", Current: "1", Candidate: "2"}}

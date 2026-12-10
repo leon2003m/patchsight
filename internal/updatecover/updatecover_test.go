@@ -224,6 +224,11 @@ func TestVerdictMatching(t *testing.T) {
 		{HostID{Name: "v6", IPs: []string{"::ffff:10.0.0.50"}}, Covered}, // mapped IPv4
 		{HostID{Name: "left"}, NotCovered},                               // excluded by the limit
 		{HostID{Name: "never-patched", IPs: []string{"10.9.9.9"}}, NotCovered},
+		// both sides have a domain: the short-name rule needs the same domain
+		{HostID{Name: "web1", ZabbixName: "web1.other.net"}, NotCovered},
+		{HostID{Name: "web1", ZabbixName: "web1.EXAMPLE.org"}, Covered},
+		{HostID{Name: "short2.other.net"}, Covered}, // the inventory side has no domain
+		{HostID{Name: "web1", ZabbixName: "Web 1"}, Covered},
 	}
 	for _, tc := range cases {
 		if got := c.Verdict(tc.h).State; got != tc.want {

@@ -161,8 +161,14 @@ func (s *Store) ConfirmUnmanagedScoped(ctx context.Context, sc Scope, actor stri
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		var res sql.Result
-		res, err = tx.ExecContext(ctx, `INSERT INTO unmanaged_confirmations(tenant_id,host,kind,path,product,cpe_part,cpe_vendor,cpe_product,version,confirmed_by,confirmed_at,created_by,created_at)
-VALUES(?1,?2,?3,?4,?5,'a',?6,?7,?8,?9,?10,?9,?10)`, tenant, host, in.Kind, in.Path, in.Product, in.CPEVendor, in.CPEProduct, in.Version, actor, now)
+		zid := "" // a confirmation for all hosts of the tenant has no host binding
+		if host != "" {
+			if zid, err = hostZabbixIDTx(ctx, tx, host); err != nil { // host binding (hostbind.go)
+				return UnmanagedConfirmation{}, err
+			}
+		}
+		res, err = tx.ExecContext(ctx, `INSERT INTO unmanaged_confirmations(tenant_id,host,kind,path,product,cpe_part,cpe_vendor,cpe_product,version,confirmed_by,confirmed_at,created_by,created_at,zabbix_id)
+VALUES(?1,?2,?3,?4,?5,'a',?6,?7,?8,?9,?10,?9,?10,?11)`, tenant, host, in.Kind, in.Path, in.Product, in.CPEVendor, in.CPEProduct, in.Version, actor, now, zid)
 		if err == nil {
 			c.ID, err = res.LastInsertId()
 		}

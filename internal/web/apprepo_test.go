@@ -93,6 +93,7 @@ func (e *repoEnv) effective(t *testing.T) map[string]string {
 }
 
 func TestRepoSuggestionIsShownWithEvidenceAndButtonsOnlyForGlobalAdmin(t *testing.T) {
+	t.Parallel()
 	e := newRepoEnv(t)
 	b := do(e.env, "GET", "/hosts/alpha-web/software?origin=php", rGAdmin, nil).Body.String()
 	for _, want := range []string{"Suggested repository (not confirmed, does not count yet)", `href="https://github.com/glpi-project/glpi"`,
@@ -112,6 +113,7 @@ func TestRepoSuggestionIsShownWithEvidenceAndButtonsOnlyForGlobalAdmin(t *testin
 }
 
 func TestRepoConfirmFlowAndEscaping(t *testing.T) {
+	t.Parallel()
 	e := newRepoEnv(t)
 	ctx := context.Background()
 	form := func(action, app, repo string) url.Values {
@@ -164,6 +166,7 @@ func TestRepoConfirmFlowAndEscaping(t *testing.T) {
 }
 
 func TestRepoDecisionAuthorization(t *testing.T) {
+	t.Parallel()
 	e := newRepoEnv(t)
 	okForm := func() url.Values {
 		return url.Values{"action": {"confirm"}, "app": {"glpi/glpi"}, "repo": {"glpi-project/glpi"}}
@@ -212,6 +215,7 @@ func TestRepoDecisionAuthorization(t *testing.T) {
 }
 
 func TestRepoTenantLeaks(t *testing.T) {
+	t.Parallel()
 	e := newRepoEnv(t)
 	// tenant a sees its own application, never the other tenant's or the unassigned host's
 	b := do(e.env, "GET", "/hosts/alpha-web/software?origin=php", rAViewer, nil).Body.String()

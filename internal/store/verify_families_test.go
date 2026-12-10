@@ -10,6 +10,7 @@ import (
 // patchsight -verify use them), finds nothing on consistent data, and a recorded failure
 // shows in CheckProblems until a clean run clears it.
 func TestVerifyFamiliesOnReadOnlyHandles(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := Open(filepath.Join(dir, "v.db"))
 	if err != nil {

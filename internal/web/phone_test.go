@@ -18,6 +18,7 @@ func withHeaders(h http.Header, kv ...string) http.Header {
 // client hint or the User-Agent; the desktop default stays, an explicit per= wins, and a
 // reserved key sent by a client does nothing.
 func TestPhoneDefaultPageSize(t *testing.T) {
+	t.Parallel()
 	e := locationEnv(t)
 	sel := func(h http.Header, path string) string {
 		body := do(e, "GET", path, h, nil).Body.String()
@@ -56,6 +57,7 @@ func TestPhoneDefaultPageSize(t *testing.T) {
 
 // The history lists (their parameters have a prefix) get the phone default too.
 func TestPhoneDefaultPageSizeOnHistoryLists(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	e.upgradeAll(t, 11)
 	wk := e.base.AddDate(0, 0, 11).Format("2006-01-02")

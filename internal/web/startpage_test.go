@@ -50,6 +50,7 @@ var (
 
 // Every tile of the start page links to the host list that has exactly the number of the tile.
 func TestStartPageTilesMatchTheirLists(t *testing.T) {
+	t.Parallel()
 	e := startEnv(t)
 	w := do(e, "GET", "/", viewer, nil)
 	if w.Code != 200 {
@@ -84,6 +85,7 @@ func TestStartPageTilesMatchTheirLists(t *testing.T) {
 }
 
 func TestStartPagePatchNowAndOS(t *testing.T) {
+	t.Parallel()
 	e := startEnv(t)
 	body := do(e, "GET", "/", viewer, nil).Body.String()
 	for _, s := range []string{`href="/cves/CVE-2026-7001"`, "Patch now", "Hosts by operating system", "Debian GNU/Linux 12 (bookworm)", "Ubuntu 24.04 LTS", "Unknown",
@@ -104,6 +106,7 @@ func TestStartPagePatchNowAndOS(t *testing.T) {
 
 // The old target of "/" stays reachable, and an unknown state value is ignored.
 func TestHostsKeepsItsPathAndIgnoresUnknownState(t *testing.T) {
+	t.Parallel()
 	e := startEnv(t)
 	if w := do(e, "GET", "/hosts", viewer, nil); w.Code != 200 || !strings.Contains(w.Body.String(), `<td class="hn">`) {
 		t.Fatalf("/hosts: %d", w.Code)
@@ -118,6 +121,7 @@ func TestHostsKeepsItsPathAndIgnoresUnknownState(t *testing.T) {
 }
 
 func TestStartPageEmptyFleet(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	if err := e.st.ReplaceSnapshot(context.Background(), nil); err != nil {
 		t.Skip("cannot empty the fleet: ", err)

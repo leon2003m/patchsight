@@ -7,6 +7,7 @@ import (
 )
 
 func TestAgeStaleNamesTheKey(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
 	old := now.Add(-48 * time.Hour).Format(time.RFC3339Nano)
 	cases := map[string]struct {

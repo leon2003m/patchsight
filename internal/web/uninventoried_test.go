@@ -12,6 +12,7 @@ import (
 // A Zabbix host without PatchSight items is in the collapsed section at the bottom, not in the
 // host table; the section says what it means.
 func TestHostsPageListsUninventoriedApart(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	if err := e.st.ReplaceUninventoried(context.Background(), []store.UninvHost{{Name: "lm-web-checks", ZabbixID: "77", TenantID: ""}}); err != nil {
 		t.Fatal(err)
@@ -44,6 +45,7 @@ func TestHostsPageListsUninventoriedApart(t *testing.T) {
 // The list follows the host scope: a tenant sees its own hosts only, never other tenants' or
 // hosts without a tenant; the global scope sees all.
 func TestLeakUninventoriedFollowsScope(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	err := e.st.ReplaceUninventoried(context.Background(), []store.UninvHost{
 		{Name: "a-checks", ZabbixID: "101", TenantID: "a"},
@@ -73,6 +75,7 @@ func TestLeakUninventoriedFollowsScope(t *testing.T) {
 // With the assets file on, a Zabbix host without PatchSight items that no asset names is shown
 // as not covered, with the hint to add it; one that an asset names links to the asset.
 func TestUninventoriedHostNotInAssetsFileIsNotCovered(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	e.srv.assets = true
 	e.srv.assetHosts = map[string]string{"sw-known": "asset-sw"}

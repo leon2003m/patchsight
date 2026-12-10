@@ -6,6 +6,7 @@ import (
 )
 
 func TestCryptoFirmwareOffHidesEverything(t *testing.T) {
+	t.Parallel()
 	e := setupFeatures(t, false, true, "", true)
 	seedCrypto(t, e.st, "web1")
 	for _, p := range []string{"/", "/hosts", "/hosts/web1"} {

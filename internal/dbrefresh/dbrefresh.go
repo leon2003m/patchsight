@@ -134,7 +134,7 @@ func refreshOne(ctx context.Context, o Options, k dbKind, more []string, src *so
 	args := append([]string{"image", k.flag, "--no-progress", "--cache-dir", tmp}, o.ExtraArgs...)
 	args = append(args, more...)
 	cmd := exec.CommandContext(cctx, o.Binary, args...) // #nosec G204 -- operator-configured binary and args
-	cmd.Env = append(os.Environ(), "TMPDIR="+tmp)
+	cmd.Env = childEnv(os.Environ(), tmp)
 	out := &runutil.Tail{Max: 4 << 10}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Run(); err != nil {
@@ -174,6 +174,32 @@ func refreshOne(ctx context.Context, o Options, k dbKind, more []string, src *so
 		return oldV, newV, false, fmt.Errorf("swap: %w", err)
 	}
 	return oldV, newV, true, nil
+}
+
+// childEnv builds the environment of the trivy download from an explicit list, not from
+// the whole environment of the process: secrets of other parts (tokens, passwords) never
+// reach trivy. It keeps what a download needs: PATH and HOME, the CA bundle, the proxy,
+// DOCKER_CONFIG and the TRIVY_* variables (for example TRIVY_USERNAME and TRIVY_PASSWORD
+// of a mirror). The command line (--cache-dir) has priority over TRIVY_* variables.
+// TMPDIR is always the temp dir of the run.
+func childEnv(environ []string, tmp string) []string {
+	env := make([]string, 0, 16)
+	for _, kv := range environ {
+		name, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToUpper(name) {
+		case "PATH", "HOME", "DOCKER_CONFIG", "SSL_CERT_FILE", "SSL_CERT_DIR",
+			"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY":
+			env = append(env, kv)
+			continue
+		}
+		if strings.HasPrefix(name, "TRIVY_") {
+			env = append(env, kv)
+		}
+	}
+	return append(env, "TMPDIR="+tmp)
 }
 
 type liveDB struct {

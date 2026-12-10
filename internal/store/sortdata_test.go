@@ -85,12 +85,9 @@ func rankOfVex(status string) int {
 	return 4
 }
 
-// testVexRank is set by the tests that compare the "vex" sort of the findings view: the
-// rank of a listed finding, from the vendor verdict (host groups) or the VEX status.
-var testVexRank func(ListedFinding) int
-
-// vexRankFn builds testVexRank for the findings of a list, through the public lookup
-// VerdictsOf (not the stored rank).
+// vexRankFn builds the rank function that the tests of the "vex" sort of the findings view
+// use: the rank of a listed finding, from the vendor verdict (host groups) or the VEX
+// status, through the public lookup VerdictsOf (not the stored rank).
 func vexRankFn(t *testing.T, s *Store, all []ListedFinding) func(ListedFinding) int {
 	t.Helper()
 	var hostFs []Finding
@@ -205,6 +202,7 @@ func sortKeyOracle(t *testing.T, s *Store, sc Scope) map[string]struct {
 // The sorts "pkgs" and "vendor" of the CVE view equal a stable sort of the ranking by the keys
 // computed in Go, for every scope (also several tenants), filter, direction and page.
 func TestCVEViewSortsByPackagesAndVendor(t *testing.T) {
+	t.Parallel()
 	s := cveWorld(t)
 	vendorWorld(t, s)
 	ctx := context.Background()
@@ -283,6 +281,7 @@ func TestCVEViewSortsByPackagesAndVendor(t *testing.T) {
 // The sort data follows every write that changes what it reads: a vendor feed, a changed OS
 // of a host, a scan that only changes a VEX status or a package name, a host that is gone.
 func TestSortSideDataFollowsWrites(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	host := func(name, tenant, osID, osVer string) HostSnapshot {
@@ -373,6 +372,7 @@ func TestSortSideDataFollowsWrites(t *testing.T) {
 
 // The SQL mapping of a host OS to the vendor source and release equals vendorOf.
 func TestVendorSQLMappingEqualsGo(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	for _, c := range [][2]string{{"debian", "12"}, {"debian", "8"}, {"debian", ""}, {"ubuntu", "22.04"}, {"ubuntu", "21.10"}, {"rocky", "9.3"}, {"rhel", "8"},
 		{"centos", "7.9.2009"}, {"almalinux", "10"}, {"alma", "9.3"}, {"redhat", "9"}, {"oracle", "9.3"}, {"fedora", "40"}, {"sles", "15.5"}, {"rocky", "x"}, {"rocky", "123"}, {"rocky", ""}, {"alpine", "3.19"}, {"", ""}, {"rocky", "9a"}} {

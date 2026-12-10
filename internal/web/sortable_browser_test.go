@@ -38,6 +38,7 @@ func headlessBrowser(t *testing.T) string {
 // the rows and never drop any. A 2026-11 bug appended the rows to the
 // temporary fragment instead of the table, so one click emptied every table.
 func TestSortableInBrowser(t *testing.T) {
+	t.Parallel()
 	browser := headlessBrowser(t)
 	js, err := fs.ReadFile(staticFS, "static/sortable.js")
 	if err != nil {

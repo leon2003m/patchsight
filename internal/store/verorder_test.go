@@ -10,6 +10,7 @@ import (
 
 // Each row is a pair where the dpkg rules give another answer than the rules of the host family.
 func TestVersionOrderForOSFamilyRules(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, os, a, b string
 		want           int // the family order of (a, b)
@@ -34,6 +35,7 @@ func TestVersionOrderForOSFamilyRules(t *testing.T) {
 }
 
 func TestVersionOrderForOSUnknownKeepsDpkg(t *testing.T) {
+	t.Parallel()
 	for _, id := range []string{"", "debian", "ubuntu", "plan9", "gentoo"} {
 		o := VersionOrderForOS(id)
 		for _, p := range [][2]string{{"1.2_rc1", "1.2"}, {"1:1.0-1", "2.0-1"}, {"1.0~rc1", "1.0"}} {
@@ -45,6 +47,7 @@ func TestVersionOrderForOSUnknownKeepsDpkg(t *testing.T) {
 }
 
 func TestPickVersionUsesHostOrder(t *testing.T) {
+	t.Parallel()
 	set := map[string]bool{"1.2_rc1": true, "1.2": true}
 	if got := pickVersion(set, 1, VersionOrderForOS("alpine")); got != "1.2" {
 		t.Errorf("alpine highest: %q", got)
@@ -58,6 +61,7 @@ func TestPickVersionUsesHostOrder(t *testing.T) {
 }
 
 func TestHostAptsCandidatesUseHostOrder(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	up := []inventory.Upgradable{
@@ -87,6 +91,7 @@ func TestHostAptsCandidatesUseHostOrder(t *testing.T) {
 }
 
 func TestCryptoVersionQueryUsesHostFamily(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	if err := s.ReplaceSnapshot(context.Background(), []HostSnapshot{
 		{Name: "alp", ZabbixID: "1", OS: inventory.OS{ID: "alpine", Version: "3.20"},

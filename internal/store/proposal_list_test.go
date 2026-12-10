@@ -7,6 +7,7 @@ import (
 
 // proposal_list (the slim copy the list queries read) always equals proposals.
 func TestProposalListMirrorsProposals(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, ids := rankedFixture(t)
 	check := func(step string) {

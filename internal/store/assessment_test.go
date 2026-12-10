@@ -47,6 +47,7 @@ func openCount(t *testing.T, s *Store, sc Scope, host string) (open, assessed in
 }
 
 func TestAssessValidation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := assessEnv(t)
 	long := strings.Repeat("x", MaxNoteRunes+1)
@@ -122,6 +123,7 @@ func tableRows(t *testing.T, s *Store, table string) int {
 }
 
 func TestAssessStateMachineAndEffect(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := assessEnv(t)
 	if o, a := openCount(t, s, AllScope, "a1"); o != 2 || a != 0 {
@@ -208,6 +210,7 @@ func TestAssessStateMachineAndEffect(t *testing.T) {
 }
 
 func TestAssessScopedWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := assessEnv(t)
 	a := TenantScope("a")
@@ -278,6 +281,7 @@ func TestAssessScopedWrites(t *testing.T) {
 }
 
 func TestAssessmentExpiryCountsAsOpen(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := assessEnv(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
@@ -348,6 +352,7 @@ func current(t *testing.T, s *Store, host, cve string) Assessment {
 }
 
 func TestReopenOnFactChangeRevokeAndExpiry(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := assessEnv(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
@@ -446,6 +451,7 @@ func TestReopenOnFactChangeRevokeAndExpiry(t *testing.T) {
 }
 
 func TestAssessWithNewFactChangeSkipsOwnCVE(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := assessEnv(t)
 	in := notAffected("a1", "CVE-1")
@@ -472,6 +478,7 @@ func TestAssessWithNewFactChangeSkipsOwnCVE(t *testing.T) {
 }
 
 func TestAssessAuditTenantTagAndChain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := assessEnv(t)
 	if _, err := s.AssessScoped(ctx, TenantScope("a"), "a@x", notAffected("a1", "CVE-1")); err != nil {
@@ -519,6 +526,7 @@ func TestAssessAuditTenantTagAndChain(t *testing.T) {
 }
 
 func TestAssessmentEventsAndCursor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := assessEnv(t)
 	// a new target starts at the end of the history
@@ -552,6 +560,7 @@ func TestAssessmentEventsAndCursor(t *testing.T) {
 }
 
 func TestSweepDropsOldEvents(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := assessEnv(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)

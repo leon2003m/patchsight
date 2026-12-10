@@ -189,6 +189,7 @@ func randomAssessments(t *testing.T, s *Store, seed int64) {
 }
 
 func TestFixCandidatesEqualsOld(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	type world struct {
 		name string

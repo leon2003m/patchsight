@@ -6,6 +6,7 @@ import (
 )
 
 func TestGetAssetScopedFiltersTenantInSQL(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, _ := reviewStore(t)
 	for name, want := range map[string]struct {

@@ -5,11 +5,13 @@ import (
 	"strings"
 	"testing"
 
+	"patchsight/internal/images"
 	"patchsight/internal/inventory"
 	"patchsight/internal/store"
 )
 
 func TestContainersSection(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	// Docker item not delivered (the snapshot of setup has a container but no known list): the containers
@@ -22,7 +24,7 @@ func TestContainersSection(t *testing.T) {
 	d := "sha256:" + strings.Repeat("e", 64)
 	snap := store.HostSnapshot{Name: "web1", ZabbixID: "1", ContainersKnown: true, Containers: []inventory.Container{
 		{Name: "app", ImageRef: "registry:5000/app:1", ImageDigest: d, ComposeProject: "demo", State: "running", ScanRef: "registry:5000/app@" + d},
-		{Name: "<b>local</b>", ImageRef: "x:dev", State: "running", SkipReason: "no registry digest (image built locally or never pulled)"},
+		{Name: "<b>local</b>", ImageRef: "x:dev", State: "running", SkipReason: images.ReasonNoDigest},
 		{Name: "waiting", ImageRef: "registry:5000/w:1", ImageDigest: "sha256:" + strings.Repeat("f", 64), State: "running",
 			ScanRef: "registry:5000/w@sha256:" + strings.Repeat("f", 64)},
 	}}

@@ -9,6 +9,7 @@ import (
 // first time starts at the current maximum, a cursor only moves forward, targets are independent
 // and the three tables do not touch each other.
 func TestEventCursorsShareOneContract(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	for _, c := range []struct {

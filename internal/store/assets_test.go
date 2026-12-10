@@ -20,6 +20,7 @@ func assetNames(t *testing.T, s *Store, sc Scope) []string {
 }
 
 func TestAssetsMirrorOnRestart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "a.db")
 	row := func(id, tenant, name, version string) AssetRow {
@@ -58,6 +59,7 @@ func TestAssetsMirrorOnRestart(t *testing.T) {
 }
 
 func TestListAssetsScoped(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "a.db"))
 	if err != nil {
@@ -88,6 +90,7 @@ func TestListAssetsScoped(t *testing.T) {
 }
 
 func TestAssetFindingsLifecycle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "f.db"))
 	if err != nil {

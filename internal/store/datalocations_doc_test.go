@@ -12,6 +12,7 @@ import (
 // that the migrations create must be named in the document as `table`. The shadow tables of an FTS5
 // index (package_search_data, ...) belong to their virtual table and are not listed on their own.
 func TestDataLocationsDocListsEveryTable(t *testing.T) {
+	t.Parallel()
 	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)

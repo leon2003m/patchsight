@@ -33,27 +33,36 @@
 #                        not exist) and the switch file /etc/patchsight/root-helper.enabled. It lets the unmanaged
 #                        files item look into directories that the user zabbix cannot read. Read the security
 #                        trade-off in docs/INSTALL.md ("Root helper") first. false does not remove an earlier setup.
-#   pw_docker_info     - optional, default true. On a host that has /var/run/docker.sock, the playbook installs the
-#                        PatchSight Docker info service (pw-docker-info.socket and .service, the binary
-#                        /usr/local/lib/patchsight/pw-docker-info). The docker scripts then read the socket
-#                        /run/patchsight/docker.sock and need no Docker socket proxy. A host without
-#                        /var/run/docker.sock is not touched. false turns this off.
-#   pw_docker_info_bin - optional, default ../bin/pw-docker-info next to this directory (on the control machine).
-#                        Build it first with `make build-docker-info` (a static Go binary). When the file is
-#                        missing on a Docker host, the playbook prints a warning and skips the service.
-#                        The playbook never removes an existing Docker socket proxy container. After the
-#                        service runs, remove the proxy by hand: `docker rm -f <proxy container>` and delete
-#                        /etc/patchsight/docker-host. A generic Docker socket proxy (for example tecnativa or
-#                        linuxserver socket-proxy) lets every local user read container environment variables.
-#   pw_docker_info_local_passive - optional, default false. The Docker info service is read by the items
-#                        patchsight.docker.*. Zabbix agent2 has no per-user access check on its passive port. When
-#                        Server= in the agent configuration holds a loopback address (127.0.0.0/8, ::1, localhost) or
-#                        an address of the host itself, every local user can connect to the agent and read the Docker
-#                        items (container names, images, environment-free metadata). So the playbook REFUSES a Docker
-#                        host (pw_docker_info true, /var/run/docker.sock present, not Alpine) in that case, before it
-#                        changes anything. Ways out: pw_active_only=true (deletes Server=), remove the local addresses
-#                        from Server= (the playbook never edits Server= for you), pw_docker_info=false, or
-#                        pw_docker_info_local_passive=true (you accept that every local user reads the Docker items).
+#   pw_docker_proxy    - optional, default true (older name: pw_docker_info). On a host that has /var/run/docker.sock,
+#                        the playbook runs the maintained container wollomatic/socket-proxy as the systemd unit
+#                        pw-docker-proxy.service. The proxy listens only on the unix socket
+#                        /run/patchsight-docker/docker.sock (no TCP port), mode 0660, owner pw-docker-proxy (a system
+#                        user that the playbook creates), group zabbix. It lets only GET of the container list and the
+#                        image list through (/containers/json, /images/json); every other call gets 403 or 405. The
+#                        container runs read-only, with no network, no capabilities and no new privileges. The
+#                        playbook also installs curl and jq, writes /etc/patchsight/docker-proxy.env and pulls the
+#                        image. PatchSight runs no own code on the host for Docker. Why a systemd unit and not
+#                        community.docker: the repository installs no Ansible collection, and the unit creates the
+#                        socket directory again after each boot. A host without /var/run/docker.sock is not touched.
+#                        false turns this off; the Docker items of that host are then "not covered".
+#                        The playbook always removes the Docker info service of older versions (pw-docker-info.socket,
+#                        pw-docker-info.service and the binary /usr/local/lib/patchsight/pw-docker-info).
+#                        It never removes another Docker socket proxy container. When you used one before, remove it
+#                        by hand (`docker rm -f <proxy container>`) and delete /etc/patchsight/docker-host. A generic
+#                        Docker socket proxy (for example tecnativa or linuxserver socket-proxy) lets every local user
+#                        read container environment variables.
+#   pw_docker_proxy_image - optional. The proxy image, pinned by digest (name[:tag]@sha256:...). The default is the
+#                        tested version (wollomatic/socket-proxy 1.14.0). Set a mirror here when the hosts cannot
+#                        reach Docker Hub. The playbook refuses an image without a digest.
+#   pw_docker_proxy_local_passive - optional, default false (older name: pw_docker_info_local_passive). The items
+#                        patchsight.docker.* read the proxy. Zabbix agent2 has no per-user access check on its passive
+#                        port. When Server= in the agent configuration holds a loopback address (127.0.0.0/8, ::1,
+#                        localhost) or an address of the host itself, every local user can connect to the agent and
+#                        read the Docker items (container names, images, environment-free metadata). So the playbook
+#                        REFUSES a Docker host (pw_docker_proxy true, /var/run/docker.sock present, not Alpine) in that
+#                        case, before it changes anything. Ways out: pw_active_only=true (deletes Server=), remove the
+#                        local addresses from Server= (the playbook never edits Server= for you), pw_docker_proxy=false,
+#                        or pw_docker_proxy_local_passive=true (you accept that every local user reads the Docker items).
 #                        Only the main agent config (pw_agent_conf) is checked, not other files that it includes.
 #   pw_agent_src       - optional, default ../lab/agent next to this directory. The folder with the agent files.
 #   pw_agent_conf      - optional, default /etc/zabbix/zabbix_agent2.conf.
@@ -73,7 +82,7 @@
 # Alpine: the agent scripts need bash, so the playbook runs `apk add --no-cache bash` when /bin/bash is missing
 # (it never runs `apk update` or `apk upgrade`). The agent runs under OpenRC, so the playbook restarts it with the
 # service module (rc-service). The systemd parts are skipped on Alpine with a warning: the language, crypto and
-# firmware scan timers (pw_lang_scan, pw_crypto_scan, pw_firmware_scan) and the Docker info service. Those items
+# firmware scan timers (pw_lang_scan, pw_crypto_scan, pw_firmware_scan) and the Docker socket proxy. Those items
 # stay not covered there. Run `apk update` from cron on the host (docs/INSTALL.md).
 # The input checks run first, once, in this play. A bad input stops the whole run before any change.
 # Prerequisite: zabbix-agent2 is installed. This playbook does not install it.
@@ -95,6 +104,11 @@
     pw_families: [Debian, RedHat, Suse, Archlinux, Alpine]
     pw_alpine: "{{ ansible_facts['os_family'] | default('') == 'Alpine' }}"
     pw_server_re: '^[A-Za-z0-9._:,;\[\]-]+$'
+    # pw_docker_info and pw_docker_info_local_passive are the names of older versions; they still work.
+    pw_dp_on: "{{ pw_docker_proxy | default(pw_docker_info | default(true)) }}"
+    pw_dp_local_passive: "{{ pw_docker_proxy_local_passive | default(pw_docker_info_local_passive | default(false)) }}"
+    pw_dp_image: >-
+      {{ pw_docker_proxy_image | default('wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045') }}
   tasks:
     - name: The switches and the host selector must be valid
       ansible.builtin.assert:
@@ -104,15 +118,17 @@
           - (pw_firmware_scan | default(false) | string | lower) in ['true', 'false']
           - (pw_root_helper | default(false) | string | lower) in ['true', 'false']
           - (pw_active_only | default(false) | string | lower) in ['true', 'false']
-          - (pw_docker_info | default(true) | string | lower) in ['true', 'false']
-          - (pw_docker_info_local_passive | default(false) | string | lower) in ['true', 'false']
+          - (pw_dp_on | string | lower) in ['true', 'false']
+          - (pw_dp_local_passive | string | lower) in ['true', 'false']
+          - pw_dp_image is match('^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$')
           - (pw_force_server_active | default(false) | string | lower) in ['true', 'false']
           - (pw_integration_mode | default(false) | string | lower) in ['true', 'false']
           - pw_hosts | default('all') is string
           - pw_hosts | default('all') is match('^[A-Za-z0-9._:,&!*-]+$')
         fail_msg: >-
-          refusing: pw_lang_scan, pw_crypto_scan, pw_firmware_scan, pw_root_helper, pw_docker_info, pw_docker_info_local_passive,
-          pw_active_only, pw_force_server_active and pw_integration_mode must be true or false, and pw_hosts must be an inventory host or group
+          refusing: pw_lang_scan, pw_crypto_scan, pw_firmware_scan, pw_root_helper, pw_docker_proxy, pw_docker_proxy_local_passive,
+          pw_active_only, pw_force_server_active and pw_integration_mode must be true or false, pw_hosts must be an inventory host or group,
+          and pw_docker_proxy_image must be pinned by digest (name[:tag]@sha256:<64 hex>)
         quiet: true
       run_once: true
 
@@ -245,13 +261,16 @@
       ansible.builtin.stat:
         path: /var/run/docker.sock
       register: pw_docker_sock_early
-      when: (pw_docker_info | default(true) | bool) and not (pw_alpine | bool)
+      when: pw_dp_on | bool and not (pw_alpine | bool)
 
     - name: Work out the Server= entries that the agent keeps
       ansible.builtin.set_fact:
-        pw_server_kept: "{{ '' if ((pw_active_only | default(false) | bool) and not pw_integration) else (pw_conf_text | regex_findall('(?m)^Server=([^#\\n]*)') | map('trim') | reject('equalto', '') | join(',')) }}"
+        pw_server_kept: >-
+          {{ '' if ((pw_active_only | default(false) | bool) and not pw_integration)
+             else (pw_conf_text | regex_findall('(?m)^Server=([^#\n]*)') | map('trim')
+                   | reject('equalto', '') | join(',')) }}
         pw_docker_will_install: >-
-          {{ (pw_docker_info | default(true) | bool) and not (pw_alpine | bool)
+          {{ (pw_dp_on | bool) and not (pw_alpine | bool)
              and (pw_docker_sock_early.stat.exists | default(false)) }}
 
     - name: Read the addresses of the host (only to check Server=)
@@ -264,38 +283,7 @@
         argv:
           - "{{ ansible_facts['python']['executable'] | default('python3') }}"
           - -c
-          - |
-            import ipaddress, json, socket, sys
-            server = sys.argv[1]
-            local = set()
-            for a in [x for x in sys.argv[2].split(',') if x] + ['127.0.0.1', '::1']:
-                try:
-                    local.add(ipaddress.ip_address(a.split('%')[0]))
-                except ValueError:
-                    pass
-            def is_local(ip):
-                if getattr(ip, 'ipv4_mapped', None):
-                    ip = ip.ipv4_mapped
-                return ip.is_loopback or ip in local
-            hits = []
-            for e in [x.strip() for x in server.split(',') if x.strip()]:
-                t = e.strip('[]').split('%')[0]
-                try:
-                    if '/' in t:
-                        net = ipaddress.ip_network(t, strict=False)
-                        hit = any(ip in net for ip in local if ip.version == net.version) or net.overlaps(ipaddress.ip_network('127.0.0.0/8' if net.version == 4 else '::1/128'))
-                    else:
-                        hit = is_local(ipaddress.ip_address(t))
-                except ValueError:
-                    hit = t.lower() == 'localhost'
-                    if not hit:
-                        try:
-                            hit = any(is_local(ipaddress.ip_address(r[4][0].split('%')[0])) for r in socket.getaddrinfo(t, None))
-                        except (OSError, ValueError):
-                            hit = False
-                if hit:
-                    hits.append(e)
-            print(json.dumps(hits))
+          - "{{ lookup('ansible.builtin.file', 'files/server-local.py') }}"
           - "{{ pw_server_kept }}"
           - "{{ (ansible_facts['all_ipv4_addresses'] | default([]) + ansible_facts['all_ipv6_addresses'] | default([])) | join(',') }}"
       register: pw_server_local
@@ -309,22 +297,22 @@
 
     - name: Refuse a Docker host whose passive agent port local users can reach
       ansible.builtin.assert:
-        that: (pw_server_local_hits | length == 0) or (pw_docker_info_local_passive | default(false) | bool)
+        that: (pw_server_local_hits | length == 0) or (pw_dp_local_passive | bool)
         fail_msg: >-
           refusing: {{ inventory_hostname }} has the Docker socket, and Server={{ pw_server_kept }} lets local users
           ({{ pw_server_local_hits | join(', ') }}) connect to the Zabbix agent. Every local user could then read the
           patchsight.docker.* items. Choose one way out. (1) pw_active_only=true deletes Server= (passive checks off).
           (2) Remove the local addresses from Server= yourself; the playbook never edits Server= without your opt-in.
-          (3) pw_docker_info=false does not install the Docker info service. (4) pw_docker_info_local_passive=true
+          (3) pw_docker_proxy=false does not install the Docker socket proxy. (4) pw_docker_proxy_local_passive=true
           accepts that every local user can read the Docker items.
         quiet: true
 
     - name: Warn that every local user can read the Docker items (explicit opt-in)
       ansible.builtin.debug:
         msg: >-
-          WARNING {{ inventory_hostname }}: pw_docker_info_local_passive=true. Server={{ pw_server_kept }} lets local users
+          WARNING {{ inventory_hostname }}: pw_docker_proxy_local_passive=true. Server={{ pw_server_kept }} lets local users
           connect to the Zabbix agent, so every local user can read the patchsight.docker.* items.
-      when: (pw_server_local_hits | length > 0) and (pw_docker_info_local_passive | default(false) | bool)
+      when: (pw_server_local_hits | length > 0) and (pw_dp_local_passive | bool)
 
     - name: Look for bash (the agent scripts need it)
       ansible.builtin.stat:
@@ -425,11 +413,11 @@
           {{ 'the language scan timer. ' if (pw_lang_scan | default(false) | bool) else '' }}
           {{ 'The crypto inventory timer. ' if (pw_crypto_scan | default(false) | bool) else '' }}
           {{ 'The firmware inventory timer. ' if (pw_firmware_scan | default(false) | bool) else '' }}
-          {{ 'The Docker info service. ' if (pw_docker_info | default(true) | bool) else '' }}
+          {{ 'The Docker socket proxy. ' if (pw_dp_on | bool) else '' }}
           Those items stay not covered on this host (not clean).
       when: >-
         pw_alpine | bool and ((pw_lang_scan | default(false) | bool) or (pw_crypto_scan | default(false) | bool)
-        or (pw_firmware_scan | default(false) | bool) or (pw_docker_info | default(true) | bool))
+        or (pw_firmware_scan | default(false) | bool) or (pw_dp_on | bool))
 
     - name: Language scan timer (opt-in)
       when: (pw_lang_scan | default(false) | bool) and not (pw_alpine | bool)
@@ -552,71 +540,140 @@
             state: started
           when: not (ansible_check_mode and pw_firmware_units is changed)
 
-    - name: Docker info service (Docker hosts only)
-      when: (pw_docker_info | default(true) | bool) and not (pw_alpine | bool)
+    - name: Delete the image package script of older versions (its item is gone)
+      ansible.builtin.file:
+        path: /usr/local/lib/patchsight/pw-docker-image-pkgs.sh
+        state: absent
+
+    - name: Remove the PatchSight Docker info service of older versions (pw-docker-info)
+      when: not (pw_alpine | bool)
+      block:
+        - name: Look for the old Docker info unit files
+          ansible.builtin.stat:
+            path: /etc/systemd/system/{{ item }}
+          loop: [pw-docker-info.socket, pw-docker-info.service]
+          register: pw_old_info_units
+
+        - name: Stop and disable the old Docker info socket and service
+          ansible.builtin.systemd_service:
+            name: "{{ item.item }}"
+            state: stopped
+            enabled: false
+          loop: "{{ pw_old_info_units.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+          when: item.stat.exists
+
+        - name: Delete the old Docker info binary and unit files
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /etc/systemd/system/pw-docker-info.socket
+            - /etc/systemd/system/pw-docker-info.service
+            - /usr/local/lib/patchsight/pw-docker-info
+          notify: Reload systemd
+
+    - name: Docker socket proxy (Docker hosts only)
+      when: pw_dp_on | bool and not (pw_alpine | bool)
       block:
         - name: Look for the Docker socket
           ansible.builtin.stat:
             path: /var/run/docker.sock
           register: pw_docker_sock
 
-        - name: Look for the pw-docker-info binary on the control machine
-          ansible.builtin.stat:
-            path: "{{ pw_docker_info_bin | default(playbook_dir ~ '/../bin/pw-docker-info') }}"
-          register: pw_docker_bin
-          delegate_to: localhost
-          become: false
+        - name: Install the Docker socket proxy
           when: pw_docker_sock.stat.exists
-
-        - name: Warn when the binary is missing on a Docker host
-          ansible.builtin.debug:
-            msg: >-
-              WARNING {{ inventory_hostname }}: Docker host, but no pw-docker-info binary
-              ({{ pw_docker_info_bin | default(playbook_dir ~ '/../bin/pw-docker-info') }}). Run `make build-docker-info`
-              or set pw_docker_info_bin. The docker scripts then use the legacy path, which can leak container secrets.
-          when: pw_docker_sock.stat.exists and not pw_docker_bin.stat.exists
-
-        - name: Install the Docker info service
-          when: pw_docker_sock.stat.exists and pw_docker_bin.stat.exists
           block:
-            - name: Copy the pw-docker-info binary
-              ansible.builtin.copy:
-                src: "{{ pw_docker_info_bin | default(playbook_dir ~ '/../bin/pw-docker-info') }}"
-                dest: /usr/local/lib/patchsight/pw-docker-info
+            - name: Install curl and jq (pw-docker-containers.sh needs them)
+              ansible.builtin.package:
+                name: [curl, jq]
+                state: present
+
+            - name: Create the system user of the proxy (owner of the proxy socket, no login)
+              ansible.builtin.user:
+                name: pw-docker-proxy
+                system: true
+                create_home: false
+                home: /nonexistent
+                shell: /usr/sbin/nologin
+                password: "!"
+
+            - name: Read the user of the proxy and the zabbix group
+              ansible.builtin.getent:
+                database: "{{ item }}"
+                key: "{{ 'pw-docker-proxy' if item == 'passwd' else 'zabbix' }}"
+                fail_key: "{{ not ansible_check_mode }}"
+              loop: [passwd, group]
+              check_mode: false
+
+            - name: Work out the user and group of the proxy (placeholders in check mode before the user exists)
+              ansible.builtin.set_fact:
+                pw_dp_uid: "{{ (ansible_facts['getent_passwd']['pw-docker-proxy'] | default(none) or ['x', '65534'])[1] }}"
+                pw_dp_gid: "{{ (ansible_facts['getent_group']['zabbix'] | default(none) or ['x', '65534'])[1] }}"
+
+            - name: Create the PatchSight configuration directory
+              ansible.builtin.file:
+                path: /etc/patchsight
+                state: directory
                 owner: root
                 group: root
                 mode: "0755"
-              register: pw_docker_info_binary
 
-            - name: Copy the Docker info unit files
+            - name: Write the settings of the proxy unit
               ansible.builtin.copy:
-                src: "{{ pw_src }}/{{ item }}"
-                dest: /etc/systemd/system/{{ item }}
+                dest: /etc/patchsight/docker-proxy.env
                 owner: root
                 group: root
                 mode: "0644"
-              loop:
-                - pw-docker-info.service
-                - pw-docker-info.socket
-              register: pw_docker_info_units
+                content: |
+                  # Written by playbooks/agent-install.yml. Do not edit: the next run replaces this file.
+                  PW_DOCKER_PROXY_IMAGE={{ pw_dp_image }}
+                  PW_DOCKER_PROXY_USER={{ pw_dp_uid }}:{{ pw_dp_gid }}
+                  PW_DOCKER_PROXY_DOCKER_GID={{ pw_docker_sock.stat.gid }}
+              register: pw_dp_env
+
+            - name: Copy the proxy unit file
+              ansible.builtin.copy:
+                src: "{{ pw_src }}/pw-docker-proxy.service"
+                dest: /etc/systemd/system/pw-docker-proxy.service
+                owner: root
+                group: root
+                mode: "0644"
+              register: pw_dp_unit
               notify: Reload systemd
 
-            - name: Run the systemd reload before the socket is enabled
+            - name: Look for the proxy image
+              ansible.builtin.command:
+                argv: [docker, image, inspect, --format, "{{ '{{.Id}}' }}", "{{ pw_dp_image }}"]
+              register: pw_dp_img
+              changed_when: false
+              failed_when: false
+              check_mode: false
+
+            - name: Pull the proxy image (pinned by digest)
+              ansible.builtin.command:
+                argv: [docker, pull, --quiet, "{{ pw_dp_image }}"]
+              when: pw_dp_img.rc != 0
+              changed_when: true
+
+            - name: Run the systemd reload before the proxy is enabled
               ansible.builtin.meta: flush_handlers
 
-            - name: Enable and start the Docker info socket
+            - name: Enable and start the Docker socket proxy
               ansible.builtin.systemd_service:
-                name: pw-docker-info.socket
+                name: pw-docker-proxy.service
                 enabled: true
                 state: started
-              when: not (ansible_check_mode and pw_docker_info_units is changed)
+              register: pw_dp_started
+              when: not (ansible_check_mode and pw_dp_unit is changed)
 
-            - name: Restart the Docker info service after a new binary or unit
+            - name: Restart the Docker socket proxy after a new image, setting or unit
               ansible.builtin.systemd_service:
-                name: pw-docker-info.service
+                name: pw-docker-proxy.service
                 state: restarted
               when: >-
-                (pw_docker_info_binary is changed or pw_docker_info_units is changed)
+                (pw_dp_env is changed or pw_dp_unit is changed) and pw_dp_started is not changed
                 and not ansible_check_mode
 
   handlers:

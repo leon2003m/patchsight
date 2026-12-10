@@ -10,6 +10,7 @@ import (
 
 // The "assess on several hosts" link only makes sense for a CVE on more than one host.
 func TestVulnsAssessSeveralHostsOnlyWhenManyHosts(t *testing.T) {
+	t.Parallel()
 	e := attackEnv(t)
 	host := regexp.MustCompile(`href="/hosts/([^"/]+)"`).FindStringSubmatch(vulnsBody(e, "/vulns?view=findings"))
 	if host == nil {
@@ -53,6 +54,7 @@ func checkAssessLink(t *testing.T, b string) {
 // Every CVE id of the findings view is a link, the why-now chips are plain words and
 // the display labels of the tiers are one English word each (stored values are unchanged).
 func TestVulnsFindingsViewLinksAndChips(t *testing.T) {
+	t.Parallel()
 	e := attackEnv(t)
 	b := vulnsBody(e, "/vulns?view=findings")
 	for _, r := range regexp.MustCompile(`(?s)<tr>\s*<td class="mono vid">(.*?)</td>`).FindAllStringSubmatch(b, -1) {

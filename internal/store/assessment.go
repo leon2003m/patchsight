@@ -372,10 +372,14 @@ func (s *Store) assessTx(ctx context.Context, tx *sql.Tx, sc Scope, actor string
 	if in.State == AssessNotAffected {
 		exp = expires
 	}
+	zid, err := hostZabbixIDTx(ctx, tx, in.Host) // host binding (hostbind.go)
+	if err != nil {
+		return Assessment{}, err
+	}
 	ts := s.ts()
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO assessments(host,vuln_id,state,justification,note,actor,created_at,expires_at,facts,source,reason,image) VALUES (?,?,?,?,?,?,?,?,?,?,'',?)`,
-		in.Host, in.VulnID, in.State, in.Justification, in.Note, actor, ts, exp, string(factsJSON), SourceHuman, in.Image)
+		`INSERT INTO assessments(host,vuln_id,state,justification,note,actor,created_at,expires_at,facts,source,reason,image,zabbix_id) VALUES (?,?,?,?,?,?,?,?,?,?,'',?,?)`,
+		in.Host, in.VulnID, in.State, in.Justification, in.Note, actor, ts, exp, string(factsJSON), SourceHuman, in.Image, zid)
 	if err != nil {
 		return Assessment{}, err
 	}
@@ -472,11 +476,15 @@ func (s *Store) setFactTx(ctx context.Context, tx *sql.Tx, actor, host, key, val
 			return false, invalid("too many facts on this host")
 		}
 	}
+	zid, err := hostZabbixIDTx(ctx, tx, host) // host binding (hostbind.go)
+	if err != nil {
+		return false, err
+	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO host_facts(host,key,value,source,confirmed_by,confirmed_at,expires_at) VALUES (?1,?2,?3,?4,?5,?6,?7)
+		`INSERT INTO host_facts(host,key,value,source,confirmed_by,confirmed_at,expires_at,zabbix_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
 		 ON CONFLICT(host,key) DO UPDATE SET value=excluded.value, source=excluded.source, confirmed_by=excluded.confirmed_by,
-		   confirmed_at=excluded.confirmed_at, expires_at=excluded.expires_at`,
-		host, key, value, SourceHuman, actor, s.ts(), expires); err != nil {
+		   confirmed_at=excluded.confirmed_at, expires_at=excluded.expires_at, zabbix_id=excluded.zabbix_id`,
+		host, key, value, SourceHuman, actor, s.ts(), expires, zid); err != nil {
 		return false, err
 	}
 	changed = exists && old != value
@@ -547,6 +555,10 @@ func (s *Store) reopenDependentsTx(ctx context.Context, tx *sql.Tx, host, key, w
 		return 0, err
 	}
 	_ = rows.Close()
+	zid, err := hostZabbixIDTx(ctx, tx, host) // host binding (hostbind.go)
+	if err != nil {
+		return 0, err
+	}
 	n := 0
 	for _, a := range cur {
 		if skip[[2]string{a.Image, a.VulnID}] || a.State == AssessInvestigating || a.Expired || !slices.Contains(a.Facts, key) {
@@ -555,8 +567,8 @@ func (s *Store) reopenDependentsTx(ctx context.Context, tx *sql.Tx, host, key, w
 		reason := "fact " + key + " " + why
 		ts := s.ts()
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO assessments(host,vuln_id,state,justification,note,actor,created_at,expires_at,facts,source,reason,image) VALUES (?,?,?,'','',?,?,'','[]',?,?,?)`,
-			host, a.VulnID, AssessInvestigating, SystemActor, ts, SourceSystem, reason, a.Image); err != nil {
+			`INSERT INTO assessments(host,vuln_id,state,justification,note,actor,created_at,expires_at,facts,source,reason,image,zabbix_id) VALUES (?,?,?,'','',?,?,'','[]',?,?,?,?)`,
+			host, a.VulnID, AssessInvestigating, SystemActor, ts, SourceSystem, reason, a.Image, zid); err != nil {
 			return 0, err
 		}
 		if err := s.appendAuditTx(ctx, tx, SystemActor, "assessment_reopened", host, fmt.Sprintf("cve=%s from=%s reason=%q image=%q", a.VulnID, a.State, reason, a.Image)); err != nil {
@@ -578,10 +590,12 @@ func (s *Store) reopenDependentsTx(ctx context.Context, tx *sql.Tx, host, key, w
 // SweepAssessments is the periodic job: facts whose expiry has passed are
 // removed and the assessments that rely on them reopen (with the chat alert).
 // It also drops old events. Expired assessments need no write: they count as
-// open at read time. It is not reachable from the web layer.
+// open at read time. It is not reachable from the web layer. The facts of a
+// retired host name (with '#', hostbind.go) stay for the audit trail and send
+// no alert.
 func (s *Store) SweepAssessments(ctx context.Context) (reopened int, err error) {
 	type hk struct{ host, key string }
-	expired, err := queryAll(ctx, s.q(), `SELECT host,key FROM host_facts WHERE expires_at<=?1 ORDER BY host,key`,
+	expired, err := queryAll(ctx, s.q(), `SELECT host,key FROM host_facts WHERE expires_at<=?1 AND instr(host,'#')=0 ORDER BY host,key`,
 		func(r *sql.Rows, v *hk) error { return r.Scan(&v.host, &v.key) }, s.nowStr())
 	if err != nil {
 		return 0, err

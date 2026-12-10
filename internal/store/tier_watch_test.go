@@ -23,6 +23,7 @@ func tierOf(t *testing.T, s *Store, vuln string) int {
 }
 
 func TestPriorityFixRule(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		fix, kev bool
 		want     string
@@ -44,6 +45,7 @@ func TestPriorityFixRule(t *testing.T) {
 // A would-be-now finding without a fix is watch; with a fix, or on KEV, it is
 // now at once, and the history tier tracking records the change.
 func TestTierWatchTransitions(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	ctx := context.Background()
 	e.snap(HostSnapshot{Name: "host001.example.org", ZabbixID: "z1"})
@@ -102,6 +104,7 @@ func TestTierWatchTransitions(t *testing.T) {
 }
 
 func TestNoEffectSQLMatchesGo(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	for _, n := range []string{"linux-image-6.8.0-87-generic", "linux-image-unsigned-6.8.0-87-generic", "linux-image-generic", "linux-headers-6.8.0-87", "linux-headers-generic",
 		"linux-modules-6.8.0-87-generic", "linux-modules-extra-6.8.0-87-generic", "linux-modules-iwlwifi-6.8.0-87-generic", "linux-tools-6.8.0-87", "linux-cloud-tools-6.8.0-87",
@@ -120,6 +123,7 @@ func TestNoEffectSQLMatchesGo(t *testing.T) {
 // The kernel findings of a system container are not counted and not listed in
 // the normal lists: they are listed apart ("in the host kernel").
 func TestSystemContainerKernelFindingsLeftOut(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, false)
 	ctx := context.Background()
 	h := HostSnapshot{Name: "ct001.example.org", ZabbixID: "z1", Packages: []inventory.Package{{Name: "linux-image-6.8.0-87-generic", Version: "6.8.0-87.88"}, {Name: "libssl3", Version: "1.0"}}}

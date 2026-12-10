@@ -8,6 +8,7 @@ import (
 )
 
 func TestOverviewScoped(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	full := func(name, id, tenant string, pkgs ...string) HostSnapshot {

@@ -9,6 +9,7 @@ import (
 // without a candidate) was shown as "Updates to install now: 3" and "Install 3 package
 // updates" with a "Nothing to install" banner under it.
 func TestHostOverviewDoesNotPromiseAnInstallThatIsNotPossible(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	withProposal(t, e)
 	b := getBody(t, e, viewer, "/hosts/web1")

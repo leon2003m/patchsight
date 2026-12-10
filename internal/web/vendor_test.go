@@ -58,6 +58,7 @@ func newVendorEnv(t *testing.T) *env {
 }
 
 func TestVendorColumnEscapedScopedAndSortable(t *testing.T) {
+	t.Parallel()
 	e := newVendorEnv(t)
 	body := do(e, "GET", "/vulns?view=findings", hdr("g@x", "patchsight-viewer"), nil).Body.String()
 	if !strings.Contains(body, "sort=vex") {
@@ -93,6 +94,7 @@ func TestVendorColumnEscapedScopedAndSortable(t *testing.T) {
 }
 
 func TestVendorVerdictsNeverChangeCounts(t *testing.T) {
+	t.Parallel()
 	e := newVendorEnv(t)
 	before := do(e, "GET", "/vulns?view=findings", hdr("g@x", "patchsight-viewer"), nil).Body.String()
 	if err := e.st.ClearVendorSource(context.Background(), store.VendorDebian); err != nil {

@@ -86,6 +86,7 @@ func cryptoGet(t *testing.T, e *env, path string) string {
 }
 
 func TestCryptoOverviewAndFilters(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	seedCrypto(t, e.st, "web1")
 	body := cryptoGet(t, e, "/cryptography")
@@ -146,6 +147,7 @@ func TestCryptoOverviewAndFilters(t *testing.T) {
 }
 
 func TestCryptoSortingAndPaging(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	seedCrypto(t, e.st, "web1")
 	asc := cryptoRowHosts(cryptoGet(t, e, "/cryptography?e_sort=host&e_dir=asc"))
@@ -201,6 +203,7 @@ func TestCryptoSortingAndPaging(t *testing.T) {
 }
 
 func TestCryptoEmptyState(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	b := cryptoGet(t, e, "/cryptography")
 	if !strings.Contains(b, "No cryptography scan result yet.") || !strings.Contains(b, "not a clean result") {
@@ -224,6 +227,7 @@ func cryptoEndpointID(t *testing.T, st *store.Store, owner string, port int) int
 }
 
 func TestCryptoEndpointDetail(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	seedCrypto(t, e.st, "web1")
 	id := cryptoEndpointID(t, e.st, "host-c.example.test", 22)
@@ -251,6 +255,7 @@ func TestCryptoEndpointDetail(t *testing.T) {
 }
 
 func TestCryptoEndpointLongListFolds(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	var obs []store.CryptoObsIn
 	for i := 0; i < 20; i++ {
@@ -271,6 +276,7 @@ func TestCryptoEndpointLongListFolds(t *testing.T) {
 }
 
 func TestCryptoHostCardAndStartTile(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	seedCrypto(t, e.st, "web1")
 	id := cryptoEndpointID(t, e.st, "web1", 443)
@@ -297,6 +303,7 @@ func TestCryptoHostCardAndStartTile(t *testing.T) {
 }
 
 func TestCryptoHostCardUnprobedHost(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	seedCrypto(t, e.st, "web2")
 	b := cryptoGet(t, e, "/hosts/web1")
@@ -306,6 +313,7 @@ func TestCryptoHostCardUnprobedHost(t *testing.T) {
 }
 
 func TestCryptoPlaintextEndpoint(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	seedCrypto(t, e.st, "web1")
 	b := cryptoGet(t, e, "/cryptography?host=host-f")

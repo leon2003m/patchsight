@@ -246,3 +246,36 @@ func TestOpenHandleSurvivesSwap(t *testing.T) {
 		t.Fatalf("read %q %v", b, err)
 	}
 }
+
+// The download child gets an explicit environment: no secrets of the parent process.
+func TestChildEnvIsMinimal(t *testing.T) {
+	cache := t.TempDir()
+	dir := t.TempDir()
+	envFile := filepath.Join(dir, "env")
+	bin := filepath.Join(dir, "trivy")
+	script := "#!/bin/sh\nenv > " + envFile + "\nexit 1\n"
+	must(t, os.WriteFile(bin, []byte(script), 0o700)) // #nosec G306 -- test script
+	t.Setenv("PATCHSIGHT_SEMAPHORE_TOKEN", "s3cret-token")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "s3cret-aws")
+	t.Setenv("HTTPS_PROXY", "http://proxy.example:3128")
+	t.Setenv("no_proxy", "localhost")
+	t.Setenv("TRIVY_USERNAME", "mirror-user")
+	t.Setenv("SSL_CERT_DIR", "/etc/ssl/certs")
+	if _, err := Run(context.Background(), Options{Binary: bin, CacheDir: cache, SkipJavaDB: true}); err == nil {
+		t.Fatal("fake trivy failed, Run must fail")
+	}
+	b, err := os.ReadFile(envFile)
+	must(t, err)
+	env := string(b)
+	for _, bad := range []string{"s3cret-token", "s3cret-aws", "PATCHSIGHT_SEMAPHORE_TOKEN"} {
+		if strings.Contains(env, bad) {
+			t.Errorf("child env has %q:\n%s", bad, env)
+		}
+	}
+	for _, want := range []string{"HTTPS_PROXY=http://proxy.example:3128", "no_proxy=localhost",
+		"TRIVY_USERNAME=mirror-user", "SSL_CERT_DIR=/etc/ssl/certs", "TMPDIR=" + cache + "/" + tmpPrefix} {
+		if !strings.Contains(env, want) {
+			t.Errorf("child env lacks %q:\n%s", want, env)
+		}
+	}
+}

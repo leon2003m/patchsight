@@ -72,7 +72,7 @@ const MaxImageFindingsShown = 200
 const NotInRegistryPrefix = "image not in registry"
 
 // NotInRegistryHint is the fixed sentence the UI shows for ImageMissing.
-const NotInRegistryHint = "Image no longer in the registry: redeploy the container on a current image"
+const NotInRegistryHint = "Image not in the registry (built locally, or removed from the registry): push it to a scanned registry or redeploy the container on a registry image"
 
 // containerNotScanned is a SQL condition on a row c of containers: no
 // successful scan covers the container. Skipped, pending and failed all

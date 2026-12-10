@@ -10,6 +10,7 @@ import (
 )
 
 func TestHostsSortedByUpgradable(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	no := false
 	up := func(n int) []inventory.Upgradable {
@@ -43,6 +44,7 @@ func TestHostsSortedByUpgradable(t *testing.T) {
 }
 
 func TestFaviconLinkedAndServed(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	if body := do(e, "GET", "/hosts", viewer, nil).Body.String(); !strings.Contains(body, `<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">`) {
 		t.Error("favicon link missing")

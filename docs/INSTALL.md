@@ -148,7 +148,7 @@ the RHEL family (including Fedora), SUSE, Arch Linux and Alpine. It skips a host
 Gentoo), prints a message and changes nothing there. On Alpine the playbook installs `bash` when it is missing (the
 agent scripts need it) and restarts the agent with OpenRC (`rc-service`). It does not run `apk update` or
 `apk upgrade`: run `apk update` from cron on the host. Alpine has no systemd, so the playbook skips the language,
-crypto and firmware scan timers and the Docker info service there and prints a warning. Those items stay not covered
+crypto and firmware scan timers and the Docker socket proxy there and prints a warning. Those items stay not covered
 on an Alpine host. `lab/agent/install.sh` (Way 2) also works on Alpine and refuses the scan options there.
 PatchSight shows a host with an OS that it cannot match as "unsupported OS".
 The host is not covered, and it is not clean. Run it from a PatchSight checkout, with your own inventory:
@@ -171,8 +171,9 @@ The playbook does these steps on each host:
   The passive agent port checks only the source address, not the user. Every local user could then read the
   `patchsight.docker.*` items (containers, images, compose paths). This includes the upstream default
   `Server=127.0.0.1`. Do one of these: set `pw_active_only=true` (recommended), remove the local entries from
-  `Server=`, set `pw_docker_info=false`, or accept the exposure with `pw_docker_info_local_passive=true`.
+  `Server=`, set `pw_docker_proxy=false`, or accept the exposure with `pw_docker_proxy_local_passive=true`.
   The playbook checks only the main agent config, not included files.
+- On a Docker host (not Alpine) it installs the Docker socket proxy. See "Docker hosts" below.
 - It does not change an existing active `Hostname=` line, so the host keeps its name in Zabbix.
   A host with no active `Hostname=` line gets the inventory host name.
 - It restarts `zabbix-agent2` only when it changed something.
@@ -187,13 +188,39 @@ These variables change the behavior:
 | `pw_integration_mode` | `false` | `true` writes only drop-in files and never changes the main config. See "Integration mode" below. |
 | `pw_zabbix_hostname` | not set | The host name in Zabbix (`Hostname=`). When set, it replaces an existing `Hostname=` line. When not set, an existing active line stays, and a host with none gets the inventory host name. |
 | `pw_active_only` | `false` | `true` deletes the `Server=` line. This turns passive checks off. Use it only when no other check on the host is passive. |
-| `pw_docker_info_local_passive` | `false` | `true` accepts that every local user can read the Docker items through a local `Server=` entry (see above). The playbook then prints a warning. |
+| `pw_docker_proxy` | `true` | `false` does not install the Docker socket proxy. The Docker items then stay not covered. The older name `pw_docker_info` still works. |
+| `pw_docker_proxy_image` | `wollomatic/socket-proxy:1.14.0@sha256:fead…b045` | The proxy image. It must have a digest (`name[:tag]@sha256:<64 hex>`). Use it for a registry mirror. |
+| `pw_docker_proxy_local_passive` | `false` | `true` accepts that every local user can read the Docker items through a local `Server=` entry (see above). The playbook then prints a warning. The older name `pw_docker_info_local_passive` still works. |
 | `pw_lang_scan` | `false` | `true` also installs and enables the language scan timer (step 4 below). |
 | `pw_crypto_scan` | `false` | `true` also installs and enables the daily cryptography scan timer (for the cryptography inventory; see [ZABBIX-KEYS.md](ZABBIX-KEYS.md), step 3b). |
 | `pw_hosts` | `all` | An inventory host or group. Use it to start with a few hosts. |
 | `pw_agent_src` | `lab/agent` of the checkout | The folder with the agent files. |
 
 Set `pw_zabbix_hostname` per host in the inventory only when you must change the Zabbix name of a host.
+
+#### Docker hosts
+
+A Docker host is a host with `/var/run/docker.sock`. On a Docker host (not Alpine) the playbook installs the Docker
+socket proxy. The proxy is the maintained container `wollomatic/socket-proxy`. PatchSight runs no own daemon on the host.
+
+- The image is pinned by tag and digest. Set `pw_docker_proxy_image` to use a mirror. The playbook pulls the image
+  only when it is not on the host.
+- The systemd unit `pw-docker-proxy.service` starts the container with `docker run`.
+- The proxy listens only on the unix socket `/run/patchsight-docker/docker.sock` (mode 0660). It has no TCP port and
+  no network (`--network none`).
+- The container runs as the system user `pw-docker-proxy`, with the group `zabbix` and the extra group of
+  `docker.sock`. Only `root`, `pw-docker-proxy` and the `zabbix` group can open the socket.
+- The container has a read-only root file system, no Linux capabilities (`--cap-drop ALL`), `no-new-privileges`,
+  a memory limit of 32 MB and a process limit. `docker.sock` is mounted read-only.
+- The proxy allows only `GET /containers/json` and `GET /images/json` (with or without an API version prefix).
+  It refuses all other paths with 403 and all other methods with 405.
+- The agent script `pw-docker-containers.sh` reads the two lists with `curl` and keeps only the fields that
+  PatchSight needs. The playbook installs `curl` and `jq`.
+- The playbook deletes the old Docker info service (`pw-docker-info.socket`, `pw-docker-info.service` and the binary)
+  and the old script `pw-docker-image-pkgs.sh`. A second run changes nothing.
+
+PatchSight does not copy package files out of containers. It scans the images in your registry. A container whose
+image is not in a registry (for example an image built on the host) is "not covered". It is not clean.
 
 The playbook checks all inputs first, once, before it changes any host. A wrong value stops the whole run.
 This also works under Semaphore and AWX, where the inventory has no `localhost`.
@@ -227,6 +254,7 @@ The script does the same steps as the playbook for this one host. `--hostname` r
 and a host with none gets the output of `hostname`. `--active-only` deletes the `Server=` line (passive checks off).
 Without it, `Server=` stays. On a Docker host the script stops before any change when `Server=` admits a local
 address, the same check as the playbook. `--allow-local-passive` accepts the exposure and prints a warning.
+The script does not install the Docker socket proxy. On a Docker host, use the playbook, or do step 4b by hand.
 `--lang-scan` installs the language scan timer. `--crypto-scan` installs the daily cryptography scan timer. `--root-helper` turns on the optional root helper (see "Root helper" above). `--no-restart` stops the agent restart. A second run changes nothing.
 Run the script again after each PatchSight update: a host keeps its old scripts until you do. The item `patchsight.agent.bundle` reports a fingerprint of the installed scripts. PatchSight shows a host with another fingerprint, or without the item, as "agent scripts outdated" (docs/ZABBIX-KEYS.md).
 Do not pipe the script from the network into a shell. Copy the folder and read the script first.
@@ -250,6 +278,15 @@ Do these steps as the root user on each host. Replace `<repo>` with the path of 
 
         systemctl daemon-reload
         systemctl enable --now pw-lang-scan.timer
+
+4b. Optional, on Docker hosts: install the Docker socket proxy. The playbook does this step for you (see "Docker
+   hosts" above). By hand: make the system user `pw-docker-proxy`. Write `/etc/patchsight/docker-proxy.env` with
+   `PW_DOCKER_PROXY_IMAGE` (the pinned image), `PW_DOCKER_PROXY_USER` (`<uid of pw-docker-proxy>:<gid of zabbix>`)
+   and `PW_DOCKER_PROXY_DOCKER_GID` (the group of `/var/run/docker.sock`). Install `curl` and `jq`. Copy
+   `lab/agent/pw-docker-proxy.service` to `/etc/systemd/system/`, then run:
+
+        systemctl daemon-reload
+        systemctl enable --now pw-docker-proxy.service
 
 5. By hand only: open `zabbix_agent2.conf` on each host. Its usual path is `/etc/zabbix/zabbix_agent2.conf`.
    Use active checks only:
@@ -392,6 +429,8 @@ The command does these things. It finds each object by name, so you can run it a
   An existing secret macro stays as it is. Add `-update-password` to write it again.
 
 A host group that does not exist is an error, and nothing changes. An admin token without rights is an error too.
+An `http://` Zabbix URL is an error: the Super admin token would go over the network in clear text. Use `https://`.
+For a lab only, add `-allow-http` to accept an `http://` URL.
 Use `-status-host`, `-status-user`, `-inventory-template` and `-status-template` to change the defaults.
 
 By hand:
@@ -437,7 +476,7 @@ makes. You can skip the manual steps in sections 3 to 6 when you use the script.
 
         git clone <repository url> /opt/patchsight/src
         cd /opt/patchsight/src
-        git checkout v0.3.0                        # use a release tag
+        git checkout v0.3.1                        # use a release tag
 
 2. Get your Zabbix API token (section 2.2) and your OIDC client secret (section 5). Have them ready.
 3. Run the script as the root user. The script needs `docker` and `openssl`.
@@ -505,7 +544,7 @@ With the mode `proxy` the bundled Traefik does not run. The script prints a comp
 ### The image
 
 By default, `deploy/.env` names the release image `ghcr.io/<owner>/patchsight:latest`. `docker compose up` pulls it.
-Use `--image` to set a fixed tag, for example `ghcr.io/<owner>/patchsight:0.3.0`. A fixed tag is better for production.
+Use `--image` to set a fixed tag, for example `ghcr.io/<owner>/patchsight:0.3.1`. A fixed tag is better for production.
 A release tag `vX.Y.Z` publishes the image tags `X.Y.Z` (no `v`) and `latest` (linux/amd64). The `main` branch publishes no image.
 
 To build the image on the host instead, run the script with `--build`. It sets `PW_IMAGE` to `patchsight:local`.
@@ -532,9 +571,9 @@ If you do not use the script, do these steps instead of step 3 to step 5 above.
    - **Option B: pull.** A release tag `vX.Y.Z` publishes the image tags `X.Y.Z` (no `v`) and `latest` (linux/amd64). The `main` branch publishes no image.
      Replace `<owner>` with the name of the GitHub account that owns the repository.
 
-         docker pull ghcr.io/<owner>/patchsight:0.3.0
+         docker pull ghcr.io/<owner>/patchsight:0.3.1
 
-     Then set `PW_IMAGE` in `deploy/.env` to `ghcr.io/<owner>/patchsight:0.3.0`.
+     Then set `PW_IMAGE` in `deploy/.env` to `ghcr.io/<owner>/patchsight:0.3.1`.
 
    The compose file pulls a registry image when it is not on the host. It never pulls `patchsight:local`. Build that image first.
    If you build, you do not need to change `PW_IMAGE`. Its default is `patchsight:local`.

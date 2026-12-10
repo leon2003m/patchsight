@@ -66,6 +66,7 @@ func hasTable(t *testing.T, s *Store, name string) bool {
 }
 
 func TestNotifyBackoffMigrationOnPreviousSchema(t *testing.T) {
+	t.Parallel()
 	path := oldSchema(t, "0009_advisories.sql")
 	// Data of the old release that must survive.
 	db, _ := sql.Open("sqlite", "file:"+path)
@@ -92,6 +93,7 @@ func TestNotifyBackoffMigrationOnPreviousSchema(t *testing.T) {
 }
 
 func TestNotifyBackoffRoundTrip(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 8, 12, 0, 0, 123, time.UTC)
@@ -117,6 +119,7 @@ func TestNotifyBackoffRoundTrip(t *testing.T) {
 }
 
 func TestTenantsMigrationOnPreviousSchema(t *testing.T) {
+	t.Parallel()
 	path := oldSchema(t, "0021_finding_source.sql")
 	db, _ := sql.Open("sqlite", "file:"+path)
 	if _, err := db.Exec(`INSERT INTO hosts(name, zabbix_id, updated_at) VALUES ('web1','10','x')`); err != nil {
@@ -149,6 +152,7 @@ func TestTenantsMigrationOnPreviousSchema(t *testing.T) {
 }
 
 func TestItemClockBackfillAgesOldHosts(t *testing.T) {
+	t.Parallel()
 	path := oldSchema(t, "0028_item_clocks.sql")
 	old := time.Now().Add(-30 * time.Hour).UTC().Format(time.RFC3339Nano)
 	db, _ := sql.Open("sqlite", "file:"+path)
@@ -191,6 +195,7 @@ func TestItemClockBackfillAgesOldHosts(t *testing.T) {
 // that was migrated up to the release before it (every migration but 0050), keeps
 // the data, and leaves the derived tables the image facts read verifiable.
 func TestDropLegacyPairsMigrationOnPreviousSchema(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {

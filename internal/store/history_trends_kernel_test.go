@@ -10,6 +10,7 @@ import (
 // A kernel update closes thousands of CVEs in one week. The trends read gives the kernel
 // part of opened and fixed apart, so the page can draw the other weeks readable.
 func TestHistoryTrendsKernelPart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	s.SetHistory(HistoryOptions{Enabled: true})

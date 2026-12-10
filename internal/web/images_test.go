@@ -39,6 +39,7 @@ func imagesFixture(t *testing.T) (*env, string, string, string) {
 }
 
 func TestContainersImageViewActNowAndScan(t *testing.T) {
+	t.Parallel()
 	e, d1, _, _ := imagesFixture(t)
 	b := do(e, "GET", "/containers", viewer, nil).Body.String()
 	for _, want := range []string{`href="/images/` + d1 + `"`, ">Act now", ">Last scan", `class="sortlink" href="/containers?dir=desc&amp;sort=actnow"`,
@@ -65,6 +66,7 @@ func TestContainersImageViewActNowAndScan(t *testing.T) {
 }
 
 func TestContainerFlatList(t *testing.T) {
+	t.Parallel()
 	e, d1, _, _ := imagesFixture(t)
 	b := do(e, "GET", "/containers?view=containers", viewer, nil).Body.String()
 	for _, want := range []string{"4 container(s)", `href="/images/` + d1 + `"`, `<a href="/hosts/web1">web1</a>`, `<a href="/hosts/web2">web2</a>`, "<strong>app2</strong>",
@@ -84,6 +86,7 @@ func TestContainerFlatList(t *testing.T) {
 }
 
 func TestImageDetailPage(t *testing.T) {
+	t.Parallel()
 	e, d1, d2, d3 := imagesFixture(t)
 	b := do(e, "GET", "/images/"+d1, viewer, nil).Body.String()
 	for _, want := range []string{d1, "reg/app:1", `href="/hosts/web1"`, `href="/hosts/web2"`, `href="/cves/CVE-2099-1"`, `href="/cves/CVE-2099-2"`, "2 container(s) on 2 host(s)",
@@ -117,6 +120,7 @@ func TestImageDetailPage(t *testing.T) {
 // Language package findings of an image show on its detail page and in the image list with
 // ecosystem, fixed version and location, apart from the OS findings. A Java DB limit shows as not covered.
 func TestImageLangFindingsDisplay(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	d := "sha256:" + strings.Repeat("4", 64)
 	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "web1", ZabbixID: "1", ContainersKnown: true,

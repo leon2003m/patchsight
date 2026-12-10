@@ -97,6 +97,7 @@ func TestBlockedIP(t *testing.T) {
 		"::1": true, "::": true, "fc00::1": true, "fd12:3456::1": true, "fe80::1": true, "ff02::1": true,
 		"::ffff:127.0.0.1": true, "::ffff:10.0.0.1": true, "64:ff9b::7f00:1": true, "2002:7f00:1::1": true,
 		"fec0::1": true, "64:ff9b:1::1": true, "2001::1": true, "::1.2.3.4": true, "192.88.99.1": true,
+		"::ffff:0:7f00:1": true, "::ffff:0:808:808": true,
 		"8.8.8.8": false, "93.184.216.34": false, "2606:4700::1111": false, "172.32.0.1": false,
 	} {
 		if got := BlockedIP(net.ParseIP(ip)); got != want {
@@ -415,7 +416,7 @@ func TestOffListDomainsNotFetched(t *testing.T) {
 
 func TestArticleCacheTTL(t *testing.T) {
 	now := t0
-	st, err := OpenState(t.TempDir(), func() time.Time { return now })
+	st, err := OpenState(privateDir(t), func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,5 +466,26 @@ func TestFetcherRefusesOtherPorts(t *testing.T) {
 		if err := f.check(u); err != nil {
 			t.Errorf("%s: %v", raw, err)
 		}
+	}
+}
+
+// A redirector hop gets the same port rule as an article fetch: a chat sender
+// cannot make the bot connect to another port of a redirector host.
+func TestResolveRefusesOtherPorts(t *testing.T) {
+	var lookups atomic.Int32
+	f := &Fetcher{Domains: mustAllow(t, "heise.de"), Redirectors: mustAllow(t, "t.co"), Timeout: 2 * time.Second,
+		Resolver: func(context.Context, string) ([]net.IP, error) {
+			lookups.Add(1)
+			return nil, errors.New("nxdomain")
+		}}
+	for _, raw := range []string{"https://t.co:8443/x", "https://t.co:22/x", "https://t.co:80/x"} {
+		u, _ := url.Parse(raw)
+		var na *NotAllowedError
+		if _, err := f.Resolve(context.Background(), u); !errors.As(err, &na) || na.Reason != "port" || na.Via != "t.co" {
+			t.Errorf("%s: got %v, want a port refusal", raw, err)
+		}
+	}
+	if n := lookups.Load(); n != 0 {
+		t.Errorf("%d lookups for refused ports, want 0", n)
 	}
 }

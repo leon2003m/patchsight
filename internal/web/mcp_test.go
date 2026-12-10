@@ -16,6 +16,7 @@ import (
 )
 
 func TestMCPIdentify(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	req := func(h http.Header) (mcpapi.Caller, int) {
 		r := httptest.NewRequest("POST", "/mcp", nil)
@@ -79,6 +80,7 @@ func (e *leakEnv) mcpCall(t *testing.T, h http.Header, tool string, args any) (s
 // user and every tool, requested with the names and ids of the other side,
 // nothing of the other tenants, the unassigned or the ambiguous hosts shows up.
 func TestMCPToolsLeakNothing(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	ctx := context.Background()
 	for _, h := range []string{"bravo-web", "orphan-x", "ambig-x"} {
@@ -153,6 +155,7 @@ func TestMCPToolsLeakNothing(t *testing.T) {
 // Feedback shows on the proposal page, labelled with actor and time, escaped,
 // and only for users who may see the proposal.
 func TestProposalPageShowsFeedbackEscaped(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	ctx := context.Background()
 	id := e.proposal["alpha-web"]

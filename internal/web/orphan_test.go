@@ -15,6 +15,7 @@ import (
 // list labels them "orphaned" (own count, linked to the orphan filter), the
 // vulns list says remove-or-replace, and the actionable link excludes them.
 func TestOrphanedRendering(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	if err := e.st.ReplaceSnapshot(ctx, []store.HostSnapshot{{Name: "proxy", ZabbixID: "1", OS: inventory.OS{ID: "debian", Version: "12"},

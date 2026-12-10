@@ -65,6 +65,7 @@ func sameFunnelUnits(t *testing.T, what string, a, b Funnel) {
 // The stored units give the units of the live computation, for the scopes and host filters of
 // the funnel, on a world with inactive kernels, container hosts, assessments and images.
 func TestFunnelUnitsEqualLive(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	for _, sc := range []Scope{AllScope, TenantScope("a"), TenantScope("a", "b"), TenantScope("b")} {
 		for _, host := range []string{"", "h00", "h01", "h02", "h04", "nosuchhost"} {

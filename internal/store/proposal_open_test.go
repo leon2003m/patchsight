@@ -6,6 +6,7 @@ import (
 )
 
 func TestListOpenAndNonOpenProposalsScoped(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	ids := feedbackFixture(t, s)

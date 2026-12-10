@@ -14,6 +14,7 @@ func fullHost(name, id string) HostSnapshot {
 }
 
 func TestSandboxedCoverage(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	off, none, missing, with := fullHost("a-off", "1"), fullHost("b-none", "2"), fullHost("c-missing", "3"), fullHost("d-with", "4")
@@ -60,6 +61,7 @@ func TestSandboxedCoverage(t *testing.T) {
 }
 
 func TestSandboxedSoftwareView(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	h := fullHost("h", "1")
@@ -119,6 +121,7 @@ func TestSandboxedSoftwareView(t *testing.T) {
 
 // Directories the agent could not read are not covered (counted, shown) but never unknown and never clean.
 func TestSandboxedUnreadableIsNotCoveredNotUnknown(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	h := fullHost("u-host", "1")
@@ -145,6 +148,7 @@ func TestSandboxedUnreadableIsNotCoveredNotUnknown(t *testing.T) {
 
 // A host with a sandboxed app and an unreadable path shows both states: both count as not covered.
 func TestSandboxedAndUnreadableTogether(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	h := fullHost("both", "1")

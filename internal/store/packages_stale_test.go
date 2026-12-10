@@ -12,6 +12,7 @@ import (
 // are gone and the host is marked incomplete (stale item), never clean. (The container list has its own
 // rule: the last known rows stay, see containers_stale.go.)
 func TestPackageListUnknownKeepsFindings(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	s.SetHistory(HistoryOptions{Enabled: true})
 	ctx := context.Background()

@@ -10,6 +10,7 @@ import (
 )
 
 func TestStaleItemsMarkerAndBanner(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	snap := []store.HostSnapshot{{Name: "web1", ZabbixID: "1", Stale: []string{"patchsight.dpkg"},
 		Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{},
@@ -34,6 +35,7 @@ func TestStaleItemsMarkerAndBanner(t *testing.T) {
 
 // Many stale items are one collapsed line with plain names; the raw keys are in the detail.
 func TestStaleItemsCollapsedWithPlainNames(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	keys := []string{"patchsight.dpkg", "patchsight.apt.upgradable", "patchsight.docker.containers", "patchsight.lang", "system.sw.os.get"}
 	snap := []store.HostSnapshot{{Name: "web1", ZabbixID: "1", Stale: keys}}

@@ -8,6 +8,7 @@ import (
 )
 
 func TestActNowBreakdown(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	c1 := ctr("web", digA, "r/web", "")

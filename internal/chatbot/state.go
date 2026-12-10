@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"syscall"
 	"time"
 
 	"patchsight/internal/assetfeed"
@@ -51,6 +52,8 @@ type State struct {
 
 // OpenState reads (or starts) the state file in dir, which is created 0700.
 // An unreadable file is started over: the state is only a cache and a position.
+// A dir that is not owned by the process user, or that the group or others
+// can write, is refused: another local user could then replace the state file.
 func OpenState(dir string, now func() time.Time) (*State, error) {
 	if dir == "" {
 		return nil, errors.New("chatbot: state_dir is not set")
@@ -60,6 +63,9 @@ func OpenState(dir string, now func() time.Time) (*State, error) {
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, errors.New("chatbot: cannot create state_dir")
+	}
+	if err := checkStateDir(dir); err != nil {
+		return nil, err
 	}
 	s := &State{path: filepath.Join(dir, stateFile), now: now}
 	s.d = stateData{CVEs: map[string]cveEntry{}, Articles: map[string]ArticleEntry{}}
@@ -82,18 +88,51 @@ func OpenState(dir string, now func() time.Time) (*State, error) {
 	return s, nil
 }
 
+// checkStateDir refuses a state directory that is not a directory, not owned
+// by the process user, or writable by the group or others.
+func checkStateDir(dir string) error {
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() {
+		return errors.New("chatbot: state_dir is not a directory")
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || int(st.Uid) != os.Getuid() {
+		return errors.New("chatbot: state_dir must be owned by the user of the bot")
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return errors.New("chatbot: state_dir must not be writable by the group or others (use mode 0700)")
+	}
+	return nil
+}
+
+// save writes the state to a new temporary file and renames it over the state
+// file. The temporary file is created exclusively and never through a symlink.
 func (s *State) save() error {
 	s.prune()
 	b, err := json.Marshal(s.d)
 	if err != nil {
 		return err
 	}
+	fail := errors.New("chatbot: cannot write the state file")
 	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return errors.New("chatbot: cannot write the state file")
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fail
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- the state_dir from the admin config, checked by checkStateDir; O_NOFOLLOW
+	if err != nil {
+		return fail
+	}
+	_, werr := f.Write(b)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+		return fail
 	}
 	if err := os.Rename(tmp, s.path); err != nil {
-		return errors.New("chatbot: cannot write the state file")
+		_ = os.Remove(tmp)
+		return fail
 	}
 	return nil
 }

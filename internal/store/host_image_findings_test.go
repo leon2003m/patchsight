@@ -8,6 +8,7 @@ import (
 )
 
 func TestImageFindingsByHostEqualsDigestCounts(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	read := func(q, scope string) map[string]int {
@@ -38,6 +39,7 @@ func TestImageFindingsByHostEqualsDigestCounts(t *testing.T) {
 
 // The "now" count of a container (stored tier rank) equals the count by the priority rule row by row.
 func TestContainerNowCountEqualsPriorityRule(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	if err := s.ReplaceKEV(ctx, []KEVRow{{CVE: "CVE-2026-0003", DateAdded: "2024-01-01"}, {CVE: "CVE-2026-0007", DateAdded: "2024-01-01"}}, "2024-01-01"); err != nil {
@@ -87,6 +89,7 @@ func TestContainerNowCountEqualsPriorityRule(t *testing.T) {
 // The findings badge of the host header (counted from image_summary) equals the open findings of
 // the findings tab (counted row by row), also with an image assessment that takes findings out.
 func TestHostTabFindingsEqualsOpenSummary(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	hosts, err := s.ListHostNamesScoped(ctx, AllScope)

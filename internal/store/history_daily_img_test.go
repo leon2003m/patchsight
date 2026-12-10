@@ -13,6 +13,7 @@ import (
 // comes from digest_counts x the containers of each host: the rows equal the plain
 // join of containers, image scans and image findings, and VerifyHistory is clean.
 func TestSnapshotDailyContainersFromImageFacts(t *testing.T) {
+	t.Parallel()
 	s, _ := histClock(t, HistoryOptions{})
 	ctx := context.Background()
 	ctr := func(name, d string, scan bool) inventory.Container {

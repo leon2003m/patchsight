@@ -13,6 +13,7 @@ import (
 
 // A host whose container list is not reported: every page keeps its last known containers and says so.
 func TestStaleContainerListIsShownEverywhere(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	d := "sha256:" + strings.Repeat("a", 64)

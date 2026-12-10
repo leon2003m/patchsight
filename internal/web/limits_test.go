@@ -10,6 +10,7 @@ import (
 )
 
 func TestScanLimitsBannerAndMarker(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	snap := []store.HostSnapshot{{Name: "web1", ZabbixID: "1",
@@ -44,6 +45,7 @@ func TestScanLimitsBannerAndMarker(t *testing.T) {
 }
 
 func TestLimitedContainerRow(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	d := "sha256:" + strings.Repeat("a", 64)
@@ -72,6 +74,7 @@ func TestLimitedContainerRow(t *testing.T) {
 
 // A failed scan (trivy output cap, timeout, killed) shows on the host page: the host has no scan.
 func TestFailedScanShowsOnHostPage(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	page := func() string { return do(e, "GET", "/hosts/web1", viewer, nil).Body.String() }

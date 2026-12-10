@@ -8,6 +8,7 @@ import (
 )
 
 func TestNotCoveredAppsScoped(t *testing.T) {
+	t.Parallel()
 	e := newAdvEnv(t, false) // advisories off: every application is not covered
 	ctx := context.Background()
 	a, b := appSnapshot("host-a", "1.0"), appSnapshot("host-b", "2.0")
@@ -31,6 +32,7 @@ func TestNotCoveredAppsScoped(t *testing.T) {
 
 // A lockfile that could not be read is a "not scanned" marker and counts as not covered.
 func TestUnparsedLockfileCountsAsNotCovered(t *testing.T) {
+	t.Parallel()
 	e := newAdvEnv(t, false)
 	ctx := context.Background()
 	h := appSnapshot("host-a", "1.0")
@@ -56,6 +58,7 @@ func TestUnparsedLockfileCountsAsNotCovered(t *testing.T) {
 // A host with only a "not scanned" marker lists it in NotCoveredAppsScoped, labelled with ecosystem and
 // path, inside the scope. The marker is not an application.
 func TestNotCoveredAppsScopedListsMarkersOnly(t *testing.T) {
+	t.Parallel()
 	e := newAdvEnv(t, false)
 	ctx := context.Background()
 	mk := func(name, tenant, eco, path string) HostSnapshot {

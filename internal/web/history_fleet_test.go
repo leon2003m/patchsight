@@ -14,6 +14,7 @@ import (
 )
 
 func TestHistoryChangesPage(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	wk := e.base.AddDate(0, 0, 5).Format("2006-01-02") // alpha-1 is fixed on day 5
 	a := e.get(t, histA, "/history/changes?week="+wk, 200)
@@ -87,6 +88,7 @@ func (e *histEnv) upgradeAll(t *testing.T, n int) {
 }
 
 func TestHistoryChangesPackages(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	e.upgradeAll(t, 11)
 	wk := e.base.AddDate(0, 0, 11).Format("2006-01-02")
@@ -117,6 +119,7 @@ func TestHistoryChangesPackages(t *testing.T) {
 }
 
 func TestHistoryChangesSortEveryHeader(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	e.upgradeAll(t, 11)
 	wk := e.base.AddDate(0, 0, 11).Format("2006-01-02")
@@ -144,6 +147,7 @@ func TestHistoryChangesSortEveryHeader(t *testing.T) {
 }
 
 func TestHistoryTrendsPage(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	for _, rg := range []string{"", "30d", "90d", "180d", "365d", "all", "bogus"} {
 		b := e.get(t, histG, "/history/trends?range="+rg, 200)
@@ -199,6 +203,7 @@ func TestHistoryTrendsPage(t *testing.T) {
 }
 
 func TestHistoryTrendsEmpty(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	b := do(e.env, "GET", "/history/trends", uGAdmin, nil)
 	if b.Code != 200 || !strings.Contains(b.Body.String(), "No history recorded yet") {
@@ -220,6 +225,7 @@ func allSVG(b string) []string {
 }
 
 func TestFleetChartShapes(t *testing.T) {
+	t.Parallel()
 	week := func(n int, o, f, snap, hosts int) store.HistTrendWeek {
 		w := store.HistTrendWeek{Start: int64(n) * 7 * 86400, Opened: o, Fixed: f, ActNowHosts: hosts}
 		if snap > 0 {
@@ -285,6 +291,7 @@ func TestFleetChartShapes(t *testing.T) {
 // TestHistoryFleetChartPalette: the fleet charts draw with the ramp tokens only,
 // no literal colour, nothing red/orange/green by hue; series differ by pattern.
 func TestHistoryFleetChartPalette(t *testing.T) {
+	t.Parallel()
 	css, err := os.ReadFile("static/style.css")
 	if err != nil {
 		t.Fatal(err)

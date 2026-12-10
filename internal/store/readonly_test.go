@@ -8,6 +8,7 @@ import (
 )
 
 func TestOpenReadOnlyRefusesWrites(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "t.db")
 	w, err := Open(path)
 	if err != nil {
@@ -91,6 +92,7 @@ func TestOpenReadOnlyWALReadOnlyDir(t *testing.T) {
 // Temp data (sorts, temporary indexes) must stay in memory: the bot's /tmp is a
 // small tmpfs and a spill there fails as "database or disk is full".
 func TestOpenReadOnlyTempStoreMemory(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "t.db")
 	w, err := Open(path)
 	if err != nil {

@@ -50,6 +50,7 @@ func hasScopeParam(m reflect.Method) bool {
 // reaches for the all-hosts scope, or the unscoped *store.Store, outside the
 // two places that may (scope.go builds scopes, server.go receives the Store).
 func TestWebCallsOnlyScopedStoreReads(t *testing.T) {
+	t.Parallel()
 	fset := token.NewFileSet()
 	ents, err := os.ReadDir(".")
 	if err != nil {
@@ -130,6 +131,7 @@ func TestWebCallsOnlyScopedStoreReads(t *testing.T) {
 // includes a tenant where the user is only a viewer, and a global viewer with
 // one tenant admin group does not get the all-hosts scope for writes.
 func TestAdminStoreOnlyAdministeredTenants(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		sc   Scope

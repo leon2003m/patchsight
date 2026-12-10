@@ -8,6 +8,7 @@ import (
 // A host name that comes back with a different Zabbix id is a new host: it must
 // not inherit the old hist_hosts row (and with it the old tenant's history).
 func TestHistorySyncHostsNameReuseNewZabbixID(t *testing.T) {
+	t.Parallel()
 	s, clock := histPkgStore(t, true)
 	mustSnap(t, s, HostSnapshot{Name: "h", ZabbixID: "1", TenantID: "A", Packages: debs("x", "1")})
 	var oldID int64

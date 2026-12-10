@@ -11,6 +11,7 @@ import (
 // Programs from /tmp, /dev/shm, a user folder and deleted programs count as not covered, and the software
 // tab marks the ones that are a security signal.
 func TestUnmanagedTmpHomeDeletedNotCovered(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	err := s.ReplaceSnapshot(ctx, []HostSnapshot{{Name: "h1", ZabbixID: "1",

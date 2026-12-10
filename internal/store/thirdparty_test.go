@@ -79,6 +79,7 @@ func thirdSplitOf(t *testing.T, s *Store, host string) [6]int {
 }
 
 func TestThirdPartyDerivationAndLowering(t *testing.T) {
+	t.Parallel()
 	for _, on := range []bool{true, false} {
 		s := thirdEnv(t, on)
 		ctx := context.Background()
@@ -171,6 +172,7 @@ func TestThirdPartyDerivationAndLowering(t *testing.T) {
 
 // The read pool copies the switch, whichever order it and the setter run in.
 func TestThirdPartyReadPool(t *testing.T) {
+	t.Parallel()
 	for _, before := range []bool{true, false} {
 		s := open(t)
 		if before {

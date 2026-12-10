@@ -45,6 +45,7 @@ func proposalBody(t *testing.T, e *env, c *playbook.Checker) string {
 }
 
 func TestProposalPagePlaybookVerdicts(t *testing.T) {
+	t.Parallel()
 	good := []semaphore.RemoteTemplate{{ID: 12, Name: "Update", Playbook: "system-update.yml"}, {ID: 20, Name: "Stop", Playbook: "disable-service.yml"}}
 	for name, tc := range map[string]struct {
 		entries  []playbook.Entry
@@ -113,6 +114,7 @@ func TestProposalPagePlaybookVerdicts(t *testing.T) {
 }
 
 func TestProposalPagePlaybookNoNoFixFindings(t *testing.T) {
+	t.Parallel()
 	// Without findings lacking a fix there is no mitigation block.
 	e := setupAnalysis(t, "")
 	p := withProposal(t, e)
@@ -129,6 +131,7 @@ func TestProposalPagePlaybookNoNoFixFindings(t *testing.T) {
 }
 
 func TestProposalPagePlaybookEscapesAndApprovalsMode(t *testing.T) {
+	t.Parallel()
 	// Approvals enabled: the approve form and the check line both show, the form is unchanged.
 	e := setup(t, true)
 	body := proposalBody(t, e, pbChecker(pbEntries, stubLister{list: []semaphore.RemoteTemplate{{ID: 12, Name: "Update", Playbook: "system-update.yml"}}}))
@@ -139,6 +142,7 @@ func TestProposalPagePlaybookEscapesAndApprovalsMode(t *testing.T) {
 }
 
 func TestProposalPageWithoutCheckerHasNoPlaybookLines(t *testing.T) {
+	t.Parallel()
 	e := setupAnalysis(t, "")
 	body := proposalBody(t, e, nil)
 	if strings.Contains(body, "playbook") || strings.Contains(body, "Semaphore template") {

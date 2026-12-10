@@ -44,6 +44,7 @@ func sysContHosts(t *testing.T, s *Store, names ...string) {
 // effect in a container": one with only kernel targets is superseded, a mixed one loses
 // the kernel targets. Both get an event that says why, and the repair runs once.
 func TestEnsureSystemContainerProposals(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	sysContHosts(t, s, "ct-only", "ct-mixed", "plain")
@@ -83,6 +84,7 @@ func TestEnsureSystemContainerProposals(t *testing.T) {
 
 // The migration records the counting rule changes that the charts mark.
 func TestHistoryRuleDaysSeeded(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ds, err := s.HistoryRuleDays(context.Background())
 	if err != nil || len(ds) < 2 {

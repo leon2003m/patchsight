@@ -65,6 +65,7 @@ func tiersOf(t *testing.T, s *Store, host string) map[string]string {
 }
 
 func TestVEXLowersOnlyNotAffectedAndFixed(t *testing.T) {
+	t.Parallel()
 	s := vexEnv(t, true)
 	got := tiersOf(t, s, "a1")
 	want := map[string]string{"CVE-1": TierPlan, "CVE-2": TierPlan, "CVE-3": TierNow, "CVE-4": TierNow, "CVE-5": TierNow}
@@ -106,6 +107,7 @@ func TestVEXLowersOnlyNotAffectedAndFixed(t *testing.T) {
 }
 
 func TestVEXOffChangesNothing(t *testing.T) {
+	t.Parallel()
 	s := vexEnv(t, false)
 	for k, v := range tiersOf(t, s, "a1") {
 		if v != TierNow {
@@ -119,6 +121,7 @@ func TestVEXOffChangesNothing(t *testing.T) {
 }
 
 func TestVEXNeverLowersKEVOrHighEPSS(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := vexEnv(t, true)
 	if err := s.ReplaceKEV(ctx, []KEVRow{{CVE: "CVE-1", DateAdded: "2024-01-01"}}, "d"); err != nil {
@@ -145,6 +148,7 @@ func TestVEXNeverLowersKEVOrHighEPSS(t *testing.T) {
 }
 
 func TestVEXHumanAssessmentWins(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := vexEnv(t, true)
 	in := imgNA("a1", "CVE-1")
@@ -173,6 +177,7 @@ func TestVEXHumanAssessmentWins(t *testing.T) {
 }
 
 func TestVEXTextIsCleanedAndCapped(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := vexEnv(t, true)
 	f := vexFinding("CVE-1", VexNotAffected)

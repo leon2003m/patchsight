@@ -24,6 +24,7 @@ func sampleCells() cellSet {
 }
 
 func TestCellsRoundTrip(t *testing.T) {
+	t.Parallel()
 	for _, cs := range []cellSet{{}, sampleCells()} {
 		b := encodeCells(cs)
 		got, err := decodeCells(b)
@@ -52,6 +53,7 @@ func TestCellsRoundTrip(t *testing.T) {
 }
 
 func TestCellsAddSubtract(t *testing.T) {
+	t.Parallel()
 	cs := sampleCells()
 	k := cellKey{loc: 1, tier: 0, sev: 1, kind: 2, rem: 1, vec: "network", imp: "code-exec"}
 	if err := cs.add(k, 3, -2); err != nil {
@@ -72,6 +74,7 @@ func TestCellsAddSubtract(t *testing.T) {
 }
 
 func TestCellsDecodeRejectsGarbage(t *testing.T) {
+	t.Parallel()
 	good := encodeCells(sampleCells())
 	for name, b := range map[string][]byte{
 		"empty":     {},
@@ -87,6 +90,7 @@ func TestCellsDecodeRejectsGarbage(t *testing.T) {
 }
 
 func TestCellStats(t *testing.T) {
+	t.Parallel()
 	cs := sampleCells()
 	st := cs.stats()
 	if st.n != 2+1+12345+1 || st.hosts != 4 || st.t[0] != 12348 || st.t[2] != 1 || st.s[1] != 12348 || st.s[4] != 1 ||
@@ -146,6 +150,7 @@ func FuzzCellsRoundTrip(f *testing.F) {
 // The tier, severity and impact ranks of image_findings (migration 0049) are the
 // Go functions for every input.
 func TestImageFindingsRanksMatchGo(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	var fs []Finding
@@ -208,6 +213,7 @@ func randImageFindings(r *rand.Rand, pool, n int) []Finding {
 // recomputation from the rows (VerifyAggregates after each step: the plain join
 // of containers, image scans and image findings).
 func TestImageFactsRandomEvents(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	r := rand.New(rand.NewSource(11))
@@ -377,7 +383,7 @@ func checkFindingReads(t *testing.T, s *Store, step string) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					want := expectedPage(base.Findings, srt, false, max(0, pg[0]), pg[1])
+					want := expectedPage(base.Findings, nil, srt, false, max(0, pg[0]), pg[1])
 					g, w := normalizeList(CombinedList{Findings: got.Findings}), normalizeList(CombinedList{Findings: want})
 					if fmt.Sprint(keysOf(g.Findings)) != fmt.Sprint(keysOf(w.Findings)) {
 						t.Fatalf("%s: scope %v filter %+v sort %q page %v:\n got  %v\n want %v", step, sc, f, srt, pg, keysOf(g.Findings), keysOf(w.Findings))
@@ -390,6 +396,7 @@ func checkFindingReads(t *testing.T, s *Store, step string) {
 
 // the check notices a wrong row of every new table
 func TestVerifyAggregatesNoticesImageFactsDrift(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	drift := []string{
@@ -545,6 +552,7 @@ func fleetWithImages(t *testing.T, n int) *Store {
 // summary row, and a new digest costs the same number of row changes in a small
 // and in a large fleet (it depends on the digest, not on the fleet).
 func TestImageScanWriteAmplification(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	measure := func(n int) (rows map[string]int, total, unchanged int, unchangedTotal int) {
 		s := fleetWithImages(t, n)
@@ -615,6 +623,7 @@ func fsOf(t *testing.T, s *Store, digest string) []Finding {
 // A digest that runs only in tenant b gives tenant a no row and no count, and a
 // tenant row holds only hosts of that tenant.
 func TestImageFactsTenantIsolation(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	d := "sha256:onlyb"

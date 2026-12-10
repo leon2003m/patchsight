@@ -8,6 +8,7 @@ import (
 )
 
 func TestHostStatusStaleItems(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	full := func(name, id string, stale []string, origin *inventory.Origins) HostSnapshot {

@@ -14,6 +14,7 @@ import (
 // "What to do now" said nothing while 1712 of them had a fix. The overview must say that
 // the fixable findings are in images and that a package update does not fix them.
 func TestHostOverviewSeparatesContainerFindings(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	d := "sha256:" + strings.Repeat("c", 64)

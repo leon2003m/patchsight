@@ -9,6 +9,7 @@ import (
 )
 
 func TestHostStatus(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t) // hosts a, b
 	ctx := context.Background()
 	yes := true
@@ -76,6 +77,7 @@ func TestHostStatus(t *testing.T) {
 }
 
 func TestHostStatusVerifiedWindow(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "2"))

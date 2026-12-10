@@ -26,6 +26,7 @@ func fresh(h time.Duration) store.FeedState {
 }
 
 func TestAssetsPageShowsFindingsScopedAndNeverClean(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	for name, tc := range map[string]struct {
 		h         http.Header
@@ -49,6 +50,7 @@ func TestAssetsPageShowsFindingsScopedAndNeverClean(t *testing.T) {
 }
 
 func TestAssetsPageFeedStates(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	real := e.srv.store
 	e.srv.assetsNVD = true
@@ -89,6 +91,7 @@ func TestAssetsPageFeedStates(t *testing.T) {
 }
 
 func TestAssetsPageNoMatchingAdvisoryWording(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	// remove alpha's finding: with fresh feeds the best state is "no matching advisory known as of"
 	if err := e.st.ReplaceAssetFindings(context.Background(), "alpha-fw", nil); err != nil {

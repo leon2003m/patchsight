@@ -23,6 +23,7 @@ func open(t *testing.T) *Store {
 }
 
 func TestSnapshotRoundTrip(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	yes := true
@@ -64,6 +65,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 }
 
 func TestReopenKeepsData(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "t.db")
 	s, err := Open(p)
 	if err != nil {
@@ -84,6 +86,7 @@ func TestReopenKeepsData(t *testing.T) {
 }
 
 func TestApprovalFlow(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	id, err := s.CreateApproval(ctx, "admin@x", "web1", "os_update", `{"target_host":"web1"}`)
@@ -122,6 +125,7 @@ func fill(t *testing.T, s *Store, n int) {
 }
 
 func TestAuditVerifyOK(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	if err := s.Verify(context.Background()); err != nil {
 		t.Fatal("empty log must verify:", err)
@@ -133,6 +137,7 @@ func TestAuditVerifyOK(t *testing.T) {
 }
 
 func TestAuditAppendOnlyTriggers(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	fill(t, s, 2)
 	if _, err := s.db.Exec(`UPDATE audit_log SET actor='evil' WHERE id=1`); err == nil {
@@ -146,6 +151,7 @@ func TestAuditAppendOnlyTriggers(t *testing.T) {
 // Tampering by someone who bypasses the triggers (e.g. editing the file
 // offline) must be caught by Verify.
 func TestAuditDetectsTampering(t *testing.T) {
+	t.Parallel()
 	tamper := map[string]string{
 		"edit content":    `UPDATE audit_log SET actor='evil' WHERE id=3`,
 		"edit and rehash": `UPDATE audit_log SET actor='evil', hash='` + strings.Repeat("a", 64) + `' WHERE id=3`,
@@ -174,6 +180,7 @@ func TestAuditDetectsTampering(t *testing.T) {
 }
 
 func TestCanonicalUnambiguous(t *testing.T) {
+	t.Parallel()
 	a := AuditEntry{ID: 1, TS: "t", Actor: "ab", Action: "c"}
 	b := AuditEntry{ID: 1, TS: "t", Actor: "a", Action: "bc"}
 	if computeHash(a) == computeHash(b) {
@@ -182,6 +189,7 @@ func TestCanonicalUnambiguous(t *testing.T) {
 }
 
 func TestStartedApprovalsToFinal(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	a, _ := s.CreateApproval(ctx, "u", "h", "os_update", "{}")
@@ -208,6 +216,7 @@ func TestStartedApprovalsToFinal(t *testing.T) {
 }
 
 func TestHostRolloutTargetExcludesDerivedNames(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	if err := s.ReplaceSnapshot(ctx, []HostSnapshot{
@@ -231,6 +240,7 @@ func TestHostRolloutTargetExcludesDerivedNames(t *testing.T) {
 }
 
 func TestNewDatabaseFilesAre0600(t *testing.T) {
+	t.Parallel()
 	old := syscall.Umask(0o022)
 	defer syscall.Umask(old)
 	p := filepath.Join(t.TempDir(), "perm.db")

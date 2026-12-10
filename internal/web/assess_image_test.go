@@ -40,6 +40,7 @@ func imageRows(t *testing.T, e *leakEnv, host, cve, repo string) int {
 }
 
 func TestAssessImageSingleFlow(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	// the page: the form carries the image, container rows link to it
 	w := do(e.env, "GET", imgURL("alpha-web", imgCVE, leakSharedRepo), uAAdmin, nil)
@@ -110,6 +111,7 @@ func TestAssessImageSingleFlow(t *testing.T) {
 func uViewerOfA() http.Header { return uAViewer }
 
 func TestAssessImageOutputIsEscaped(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	f := imgForm(imgCVE, leakSharedRepo, store.AssessNotAffected)
 	f.Set("note", `<script>alert(1)</script>`)
@@ -132,6 +134,7 @@ func bulkForm(cve, state string, targets ...string) url.Values {
 }
 
 func TestBulkAssessPage(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	// a tenant admin sees its own hosts only, with the image scope
 	b := do(e.env, "GET", bulkURL(imgCVE), uAAdmin, nil).Body.String()
@@ -182,6 +185,7 @@ func TestBulkAssessPage(t *testing.T) {
 }
 
 func TestBulkAssessSave(t *testing.T) {
+	t.Parallel()
 	a := func(h, repo string) string { return "i:" + h + "|" + repo }
 	t.Run("writes every target in one transaction, one batch, one redirect", func(t *testing.T) {
 		e := newLeakEnv(t)
@@ -328,6 +332,7 @@ func tableCount(t *testing.T, e *leakEnv, table string) int {
 
 // Tenant B's assessments never reach tenant A's pages, whatever the page.
 func TestLeakImageAssessmentsAndBulk(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	note := "zzbravonote"
 	f := bulkForm(imgCVE, store.AssessNotAffected, "i:bravo-web|"+leakSharedRepo, "i:bravo-db|"+leakSharedRepo, "i:orphan-x|"+leakSharedRepo)

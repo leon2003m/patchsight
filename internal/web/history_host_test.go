@@ -112,6 +112,7 @@ func newHostHistEnv(t *testing.T) *env {
 const histRangeQ = "from=2026-10-01&to=2026-10-31"
 
 func TestHostHistoryTab(t *testing.T) {
+	t.Parallel()
 	e := newHostHistEnv(t)
 	w := do(e, "GET", "/hosts/alpha-1/history?"+histRangeQ, viewer, nil)
 	if w.Code != 200 {
@@ -156,6 +157,7 @@ func rowOrder(body, prefix string, n int) []int {
 }
 
 func TestHostHistorySortEveryHeader(t *testing.T) {
+	t.Parallel()
 	e := newHostHistEnv(t)
 	tables := []struct {
 		pre   string
@@ -208,6 +210,7 @@ func TestHostHistorySortEveryHeader(t *testing.T) {
 }
 
 func TestHostHistoryPerAndPages(t *testing.T) {
+	t.Parallel()
 	e := newHostHistEnv(t)
 	body := do(e, "GET", "/hosts/alpha-1/history?"+histRangeQ+"&p_per=25", viewer, nil).Body.String()
 	if !strings.Contains(body, "Page 1 of 2") || !strings.Contains(body, `<option value="25" selected>`) || !strings.Contains(body, `name="p_per"`) {
@@ -238,6 +241,7 @@ func TestHostHistoryPerAndPages(t *testing.T) {
 }
 
 func TestHostHistoryDateRange(t *testing.T) {
+	t.Parallel()
 	e := newHostHistEnv(t)
 	empty := do(e, "GET", "/hosts/alpha-1/history?from=2026-09-01&to=2026-09-02", viewer, nil).Body.String()
 	for _, want := range []string{"No package change was recorded in this range.", "No finding was opened or closed in this range.", "Package changes (0)"} {
@@ -263,6 +267,7 @@ func TestHostHistoryDateRange(t *testing.T) {
 }
 
 func TestHostHistoryLeak(t *testing.T) {
+	t.Parallel()
 	e := newHostHistEnv(t)
 	// a tenant-a viewer has the group pw-a-viewer
 	e.srv.tenants = []TenantAccess{{ID: "a", ViewerGroup: "pw-a-viewer"}, {ID: "b", ViewerGroup: "pw-b-viewer"}}
@@ -309,6 +314,7 @@ func TestHostHistoryLeak(t *testing.T) {
 }
 
 func TestHostCVEAnswerOnAssessPage(t *testing.T) {
+	t.Parallel()
 	e := newHostHistEnv(t)
 	ctx := context.Background()
 	if err := e.st.SaveScan(ctx, "alpha-1", "h", "db", []store.Finding{{Pkg: "openssl", Installed: "1", VulnID: "CVE-2026-5000", Severity: "HIGH", FixedVersion: "2", Status: "fixed", Title: "t"}}); err != nil {
@@ -323,6 +329,7 @@ func TestHostCVEAnswerOnAssessPage(t *testing.T) {
 }
 
 func TestHistCVEViewSentences(t *testing.T) {
+	t.Parallel()
 	i64 := func(v int64) *int64 { return &v }
 	at := func(h int) int64 { return histBase + int64(h)*3600 }
 	closedLife := func(reason int, chg *store.HistChangeRef) store.HistCVELife {
@@ -374,6 +381,7 @@ func TestHistCVEViewSentences(t *testing.T) {
 }
 
 func TestHistRangeParsing(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 15, 0, 0, 0, time.UTC)
 	f, to, fs, ts := histRange(url.Values{}, now)
 	if ts != "2026-11-20" || fs != "2026-10-22" || !to.Equal(time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)) || f.Format("2006-01-02") != fs {

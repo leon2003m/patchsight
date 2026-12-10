@@ -20,6 +20,7 @@ func (f fakeCover) Verdict(h updatecover.HostID) updatecover.Verdict {
 }
 
 func TestUpdateCoverageOffShowsNothing(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	for _, p := range []string{"/hosts", "/hosts?update=missing", "/hosts/alpha-web"} {
 		b := do(e.env, "GET", p, uGViewer, nil).Body.String()
@@ -36,6 +37,7 @@ func TestUpdateCoverageOffShowsNothing(t *testing.T) {
 }
 
 func TestUpdateCoverageUI(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	e.srv.updateCover = fakeCover{"alpha-web": updatecover.Covered, "alpha-db": updatecover.NotCovered, "bravo-web": updatecover.Unknown}
 	b := do(e.env, "GET", "/hosts", uGViewer, nil).Body.String()
@@ -64,6 +66,7 @@ func TestUpdateCoverageUI(t *testing.T) {
 
 // The count, the filter and the reasons only ever cover the user's own hosts.
 func TestLeakUpdateCoverage(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	e.srv.updateCover = fakeCover{} // everything NOT COVERED
 	for name, h := range map[string]http.Header{"a-viewer": uAViewer, "a-admin": uAAdmin} {

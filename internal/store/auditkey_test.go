@@ -63,6 +63,7 @@ func rewriteFrom(t *testing.T, s *Store, from int64, keyed bool) {
 // The audit finding: without a key, a writer can edit a row, recompute the
 // chain and pass Verify. (Documents the limit of the unkeyed mode.)
 func TestAuditUnkeyedChainCanBeRecomputed(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	fill(t, s, 5)
 	rewriteFrom(t, s, 3, false)
@@ -77,6 +78,7 @@ func TestAuditUnkeyedChainCanBeRecomputed(t *testing.T) {
 // The same attack against a keyed chain fails, whichever way the forger
 // labels the rewritten rows.
 func TestAuditKeyedChainResistsRecomputation(t *testing.T) {
+	t.Parallel()
 	for name, keyed := range map[string]bool{"labelled keyed": true, "labelled unkeyed": false} {
 		for _, from := range []int64{1, 3, 6} {
 			t.Run(fmt.Sprintf("%s from row %d", name, from), func(t *testing.T) {
@@ -98,6 +100,7 @@ func TestAuditKeyedChainResistsRecomputation(t *testing.T) {
 }
 
 func TestAuditKeyedRowsAreMarkedAndVerify(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	if err := s.SetAuditKey(auditKey("k")); err != nil {
@@ -121,6 +124,7 @@ func TestAuditKeyedRowsAreMarkedAndVerify(t *testing.T) {
 // A key change, a removed key and a key on a chain that never had one are all
 // reported, never silently accepted.
 func TestAuditKeyChangeIsNotSilent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	_ = s.SetAuditKey(auditKey("a"))
@@ -164,6 +168,7 @@ func mustList(t *testing.T, s *Store) []AuditEntry {
 // keyed row covers them, and tampering with an old row afterwards is caught
 // even though the forger recomputes the unkeyed part.
 func TestAuditAdoptKeyKeepsExistingRows(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	fill(t, s, 4) // written by a release without the key
@@ -199,6 +204,7 @@ func TestAuditAdoptKeyKeepsExistingRows(t *testing.T) {
 }
 
 func TestAuditAdoptKeyRefusesBrokenChain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	fill(t, s, 4)
@@ -221,6 +227,7 @@ func TestAuditAdoptKeyRefusesBrokenChain(t *testing.T) {
 // Migration 0012 on a database at 0011: rows written by the previous release
 // stay valid, with and without a key.
 func TestAuditKeyedMigrationOnPreviousSchema(t *testing.T) {
+	t.Parallel()
 	path := oldSchema(t, "0011_ai_summary_hash.sql")
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {

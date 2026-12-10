@@ -13,6 +13,7 @@ import (
 // Inventory data older than MaxItemAge is unknown when it is read, even though
 // nothing was rewritten (a refresh that keeps succeeding cannot hide it).
 func TestReadTimeStaleness(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "a.db"))
 	if err != nil {
@@ -53,6 +54,7 @@ func TestReadTimeStaleness(t *testing.T) {
 // flag stored at T0 and never refreshed is stale at T0+25h, and an item dated
 // far in the future is stale too.
 func TestReadTimeStalenessOfOtherItems(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "a.db"))
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 // A host without the bundle item, or with another fingerprint, is shown as "agent scripts outdated"
 // on its page and in the host list. A host with the fingerprint of this server is not.
 func TestAgentScriptsOutdatedShown(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	snap := []store.HostSnapshot{
 		{Name: "web1", ZabbixID: "1", PackagesAt: time.Now(), AgentBundle: agentbundle.Expected},

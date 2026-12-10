@@ -64,7 +64,6 @@ UserParameter=patchsight.reboot.required,/usr/local/lib/patchsight/pw-reboot-req
 UserParameter=patchsight.virt.container,/usr/local/lib/patchsight/pw-virt-container.sh
 UserParameter=patchsight.virt.machine,/usr/local/lib/patchsight/pw-virt-machine.sh
 UserParameter=patchsight.docker.containers,/usr/local/lib/patchsight/pw-compress.sh pw-docker-containers.sh
-UserParameter=patchsight.docker.image.pkgs,/usr/local/lib/patchsight/pw-compress.sh pw-docker-image-pkgs.sh
 UserParameter=patchsight.dpkg.origin,/usr/local/lib/patchsight/pw-compress.sh pw-dpkg-origin.sh
 UserParameter=patchsight.unmanaged.files,/usr/local/lib/patchsight/pw-compress.sh pw-unmanaged-files.sh
 UserParameter=patchsight.unmanaged.procs,/usr/local/lib/patchsight/pw-compress.sh pw-unmanaged-procs.sh
@@ -244,8 +243,7 @@ The old template `patchwarden status` keeps working until you link the new templ
 | `patchsight.virt.machine` | UserParameter `pw-virt-machine.sh`, virtual machine type (`kvm`, `vmware`, ... or `none` = physical), exit 1 = unknown | 1h |
 | `patchsight.agent.bundle` | UserParameter `pw-bundle.sh`, fingerprint of the installed agent scripts (see "Agent bundle fingerprint") | 1h |
 | `system.sw.os.get` | Built into Zabbix, JSON | 1h |
-| `patchsight.docker.containers` | UserParameter or Docker plugin, see below | 10m |
-| `patchsight.docker.image.pkgs` | UserParameter `pw-docker-image-pkgs.sh`, OS packages of images built on the host, see below | 1h |
+| `patchsight.docker.containers` | UserParameter `pw-docker-containers.sh`, through the Docker socket proxy, see below | 10m |
 | `patchsight.pacman` | UserParameter, `pacman -Qi` and `pacman -Qm` (Arch Linux only, see "Arch Linux hosts") | 1h |
 | `patchsight.pacman.upgradable` | UserParameter, `checkupdates` from `pacman-contrib` (Arch Linux only, changes nothing on the system) | 6h |
 | `patchsight.apk` | UserParameter, reads `/lib/apk/db/installed` (Alpine Linux only, see "Alpine Linux hosts") | 1h |
@@ -664,8 +662,7 @@ What the tracker covers, and what it does not:
 ### Alpine Linux hosts (`patchsight.apk`, `patchsight.apk.upgradable`)
 
 Why: [Trivy](GLOSSARY.md#trivy) has the Alpine secdb advisories, but a host had no way to send its apk packages. These
-two items close the gap. PatchSight matches the packages like the packages of an Alpine image (see
-`patchsight.docker.image.pkgs`): Trivy offline, with an apk SBOM that names the origin package of each row.
+two items close the gap. PatchSight matches the packages with Trivy offline, with an apk SBOM that names the origin package of each row.
 
 **How PatchSight knows the host is an Alpine Linux host.** The OS item `system.sw.os.get` must report
 `Alpine Linux v<major>.<minor>` (for example `Alpine Linux v3.21`; this is `PRETTY_NAME` of `/etc/os-release`). The
@@ -753,10 +750,10 @@ project* is a group of containers that one Docker Compose file starts.
 
 - `compose_working_dir` and `compose_config_files` are the Docker labels `com.docker.compose.project.working_dir` and
   `com.docker.compose.project.config_files`. They are empty for a container that has no such label.
-- `image_id` is the local image ID (`sha256:` and 64 hex characters), or empty. It links the container to its block in
-  `patchsight.docker.image.pkgs`. A value of another shape makes the line invalid.
+- `image_id` is the local image ID (`sha256:` and 64 hex characters), or empty. A value of another shape makes the line
+  invalid.
 - Older agents send only the first five or seven fields. PatchSight accepts that: the missing fields are then empty. A
-  container without an image ID is never linked to a package list. Update PatchSight before the agent scripts: a
+  Update PatchSight before the agent scripts: a
   PatchSight that is too old rejects a line with eight fields.
 - The two labels are host input and are not trusted. `compose_working_dir` must be an absolute path of at most 512
   bytes. `compose_config_files` is a comma separated list of such paths, at most 2048 bytes in all. A path must have
@@ -768,139 +765,38 @@ project* is a group of containers that one Docker Compose file starts.
 - A missing, unsupported or invalid item is **unknown**. It does not mean "no containers".
 - Only the header without any line means: no containers.
 - The item counts like the coverage items below. An "unsupported" item with an old history value is unknown.
-- If the host has another container program but **no** `docker` command, the host is shown as not covered. The other
-  programs are podman, nerdctl or containerd, CRI-O, k3s or crictl, LXD or incus, and `dockerd` or its socket without a
-  command line tool. In this case the script ends without a header and with an exit status that is not 0.
+- The script reads only two calls: `GET /containers/json?all=1` and `GET /images/json`. It sends them with `curl` to
+  the Docker socket proxy (`/run/patchsight-docker/docker.sock`, see [INSTALL.md](INSTALL.md), "Docker hosts"). The
+  proxy refuses all other calls. `jq` keeps only the fields of the line above and the RepoDigests. The script never
+  prints the command, the environment, the other labels or the mounts of a container. It needs `curl` and `jq`.
+- Legacy source: when the proxy socket is missing, the script uses the address in `/etc/patchsight/docker-host` (only
+  `tcp://` or `unix://`). It sends the same two calls and prints a warning on stderr. Treat this path as insecure.
+- The script does not use the `docker` command and never opens `docker.sock` itself.
+- If the host has a container program but no proxy socket and no legacy source, the host is shown as not covered. The
+  container programs are docker (command, daemon or socket), podman, nerdctl or containerd, CRI-O, k3s or crictl, and
+  LXD or incus. In this case the script ends without a header and with an exit status that is not 0.
+- A proxy that cannot be reached, or an error answer, also makes the script fail. The host is then not covered.
 - One signal is enough to detect a container program: a program file in the usual bin directories or on `PATH`, a
   runtime socket, or a running runtime process.
 - Only a host without any container program gives the bare header, which means "no containers".
 
-Test: `lab/scripts/test-pw-docker-runtimes.sh`.
+Tests: `lab/scripts/test-pw-docker-runtimes.sh` and `lab/scripts/test-pw-agent-failures.sh` (a fake `curl`, no daemon needed).
 
-### `patchsight.docker.image.pkgs`
+### Images built on the host (no item)
 
-Why: an image that was built on the host (`docker build`, Compose `build:`) has no registry digest. PatchSight cannot pull
-it, and PatchSight never connects to a host. So the agent reads the list of OS packages of such an image, and PatchSight
-matches the list with the vulnerability database, as it does for the packages of a host. The item is optional. Without it,
-such a container stays "not scanned".
+Older versions had the item `patchsight.docker.image.pkgs`. It copied the package database files out of the containers.
+This item is removed. The agent does not copy files out of containers.
 
-```
-#pw-v1 docker-image-pkgs
-@image\t<image_id>\t<status>\t<format>\t<pretty_name>
-<package row>
-...
-@skipped\t<n>
-@end
-```
+An image that was built on the host is in no registry, so PatchSight cannot scan it. Its container is **not covered**.
+It is never clean:
 
-- One `@image` block for each image ID (not for each container). The blocks of the images without a registry digest come
-  first, then the blocks of the images with a registry digest. Each group is sorted by image ID. The first container of the
-  image is the source of the files. The images with a registry digest are in the list because Docker with the containerd
-  image store gives an image that was built on the host a digest that looks like the one of a pulled image. The host cannot
-  tell them apart. PatchSight decides (see "How PatchSight reads the item").
-- `image_id` is `sha256:` and 64 hex characters. It is the `image_id` field of `patchsight.docker.containers`.
-- `format` is the package database that was read: `deb` (`/var/lib/dpkg/status`), `rpm` (the rpm database), `pacman`
-  (`/var/lib/pacman/local`) or `apk` (`/lib/apk/db/installed`). It is `-` when no database was read.
-- `pretty_name` is `PRETTY_NAME` of `/etc/os-release` (or `/usr/lib/os-release`) of the image. PatchSight maps it with the
-  same rules as the `PRETTY_NAME` of a host (Debian, Ubuntu, the Red Hat family, SUSE, Arch Linux, Alpine Linux
-  `Alpine Linux v3.20`, release `3.20`). The name must match
-  `[A-Za-z0-9 ._/()+-]{1,128}`.
-- `status` is `ok` or the reason why the image has no list. Only the status `ok` has package rows.
+- A container without a registry digest has the state `skipped` with the reason "no registry digest: image not in a
+  registry (built locally or never pulled), so it is not scanned".
+- Docker with the containerd image store gives a local image a digest. The registry then answers "not found". The
+  container shows "not in registry" with the hint "Image not in the registry (built locally, or removed from the
+  registry): push it to a scanned registry or redeploy the container on a registry image".
 
-| Status | Meaning | Result in PatchSight |
-|---|---|---|
-| `ok` | The package rows follow. | Scanned (OS packages only, see below). |
-| `cut` | The list is longer than a limit of the agent. | Not scanned. |
-| `no-os-release` | The image has no usable `os-release` file. | Not scanned. |
-| `no-pkg-db` | The image has no package database that the agent knows. | Not scanned. |
-| `unsupported-db` | A package database that PatchSight does not know. The current script does not send it. | Not scanned. |
-| `rpm-no-tool` | The image has an rpm database, but the host has no `rpm` command. | Not scanned. |
-| `rpm-unreadable` | The `rpm` command of the host could not read the database. | Not scanned. |
-| `copy-failed` | `docker cp` failed for a reason other than "file not found". | Not scanned. |
-
-The package rows have the fields of the host items, separated by a tab:
-
-| Format | Fields |
-|---|---|
-| `deb` | `name`, `version`, `arch`, `source`, `source_version` (as `patchsight.dpkg`). A package counts when it has files on disk (not `not-installed`, not `config-files`). |
-| `rpm` | `name`, `epoch`, `version`, `release`, `arch`, `source_rpm` (as `patchsight.rpm`). The key pseudo packages `gpg-pubkey` are left out. |
-| `pacman` | `name`, `version`, `arch` (as `patchsight.pacman` without the origin). |
-| `apk` | `name`, `version`, `arch`, `origin`. The origin is the source package (`o:` in the database); it is the package name when the package has none. |
-
-How the agent reads the image:
-
-- With the Docker info service, the service reads the paths from the container and returns them as a tar. On the legacy
-  path the script uses `docker cp -L <container>:<path> -`. This is a read-only call of the Docker API. It writes a tar stream
-  to the standard output. The script does not start the image and does not run a command in the container. No code of
-  the image runs. PatchSight and the script pull no image.
-- It reads these paths: `/etc/os-release`, `/usr/lib/os-release`, `/var/lib/dpkg/status`, `/var/lib/pacman/local` (only
-  the `desc` files, read from the stream), `/var/lib/rpm` and `/usr/lib/sysimage/rpm`, and `/lib/apk/db/installed` (a
-  text file).
-- The rpm database is a binary file (sqlite, Berkeley DB or ndb). The script unpacks it into a private temporary
-  directory and reads it with the `rpm` command of the host (`rpm --dbpath <dir> -qa`). It unpacks the tar only when it
-  has regular files and directories. A link, a device or any other entry gives `rpm-unreadable`. A host without the `rpm`
-  command reports `rpm-no-tool`. It never reports such an image as empty.
-- The agent user needs the same Docker access as for `pw-docker-containers.sh`: the PatchSight Docker info service
-  (`/run/patchsight/docker.sock`). The service copies only the package database paths that this list names. The
-  insecure legacy path (`/etc/patchsight/docker-host`) needs a proxy that allows `GET` and `HEAD` for
-  `/containers/<id>/archive`. The script warns when it uses that path.
-- A daemon that fails makes the script fail. The value then has no header and the item is not covered. A host without the
-  `docker` command prints only the header and `@end`.
-- Test hook: `PW_CONTAINER_FILTER` (a `docker container ls --filter` expression).
-
-Limits (the script and PatchSight both enforce them):
-
-| Limit | Value | Setting of the script |
-|---|---|---|
-| Images for each host | 10 | `PW_IMAGES_MAX`. The images over the limit are counted in `@skipped`. The images without a registry digest are read first. |
-| Package rows for each image | 4000 | `PW_IMAGE_PKGS_MAX` |
-| Bytes of all package rows | 160000 | `PW_IMAGES_BYTES`. The compressed value must fit in 65530 bytes (Zabbix cuts a text item at 65535). |
-| Bytes of one tar stream | 128 MiB | `PW_TAR_MAX` |
-
-A limit never gives a list that is partly silent: the image gets the status `cut` and no rows. PatchSight reads at most 50
-blocks and 10000 rows for each block, and 20000 lines in all.
-
-How PatchSight reads the item (all of it is host input and is not trusted):
-
-- The value must have the header `#pw-v1 docker-image-pkgs` and the last line `@end`. A value without `@end` is
-  rejected: it can be cut. A malformed `@image` or `@skipped` line rejects the value. A value that is missing, old (more
-  than `MaxItemAge`), unsupported, cut or invalid is **unknown**: the containers that need the list then stay "not scanned"
-  (or keep their registry result). It does not change the coverage state of the host itself.
-- The rows pass the same checks as the rows of the host items. A row that fails the check is dropped and counted. The
-  scan then has the limit `findings-rejected`.
-- The image is scanned only if its `pretty_name` is a supported OS, its `format` fits that OS (`deb` for Debian and
-  Ubuntu, `rpm` for the RPM distributions, `pacman` for Arch Linux, `apk` for Alpine Linux) and it has at least one row.
-  Else it is "not scanned"
-  with a fixed reason.
-- PatchSight builds one CycloneDX SBOM for each image (the same builder as for a host) and runs `trivy sbom` offline.
-  An Arch Linux image goes to the Arch Linux Security Tracker, as an Arch Linux host does. An Alpine image uses
-  `pkg:apk` purls with the operating system `alpine` (release as `major.minor`) and the origin as the source package. This
-  was checked with Trivy 0.75 and its database: for example the package `libcrypto1.1` is matched through its origin
-  `openssl`.
-- A container **without** a registry digest uses the list when the block is usable. A container **with** a registry digest
-  goes to the registry scan first, and a successful registry scan always wins. PatchSight uses the list for such a
-  container only when the block is usable and one of these is true: the registry of the image is not in `[images]
-  registries`; registry scanning is not configured; the registry scan ended with "not found" (the registry does not
-  have the digest: the normal case of an image that was built on the host); or the registry scan failed for another
-  reason (login, network). In the last case the scan has the limit `registry-scan-failed` with the cleaned error text,
-  so the error stays visible and the container is never clean. The registry scan of such a container goes on (a failure
-  every 15 minutes, "not found" every 24 hours). When it works, the registry result wins at the next poll.
-- The scan is stored under a key that is the SHA-256 of the image ID, the OS and the sorted rows. The same list on
-  two hosts gives one scan. A host that sends another list for an image ID gets its own key: it cannot change the
-  result of another host. The scan runs again only when the Trivy database (or the tracker data) is newer.
-- The list is what the package database of the image says. A container that changes its own database can hide a
-  package. This is the same for the host items.
-
-What the scan covers: **only the OS packages** of the package database. Language packages (Python, npm, Go, Java),
-binaries that were copied into the image and all other files of the image are **not** scanned. So the container is
-"scanned: OS packages only". It always counts as **not covered** (the scan limit `local-os-packages-only`), and it is never
-shown as clean. The findings are shown anyway. They are container findings (source `container`): they appear on the
-"Vulnerabilities" tab of the host, on `/vulns`, in the `findings` of the status API and in Zabbix. There are no fix
-proposals and no rollouts: build the image again.
-
-Test: `lab/scripts/test-pw-docker-image-pkgs.sh` (a fake `docker`, no daemon needed). With a real Docker daemon:
-`PW_CONTAINER_FILTER=name=<prefix> bash lab/agent/pw-docker-image-pkgs.sh`.
-The Alpine SBOM against the real Trivy: `PW_TRIVY_BIN=<trivy> PW_TRIVY_CACHE=<cache dir with the DB> go test ./internal/vuln -run APK`.
+To cover such a container, push its image to a registry that PatchSight scans.
 
 ### Container scan (visibility only, no fix proposals)
 
@@ -937,8 +833,8 @@ The state of each container is one of these:
 | `scanned` | The scan worked. The counts are real, also when they are 0. |
 | `pending` | PatchSight can scan the image. There is no result yet. |
 | `failed` | The last attempt failed. |
-| `skipped` | PatchSight cannot scan the image. Reasons: no digest because the image was built on the host (and no usable package list, see `patchsight.docker.image.pkgs`), the registry is not in the allowlist, the reference is invalid, or the container scan is off. |
-| `limited` | The scan worked, and the findings are shown, but PatchSight could not judge the image completely (end-of-life OS, no OS found, rejected entries, or a locally built image: only OS packages are scanned). It counts as not covered. |
+| `skipped` | PatchSight cannot scan the image. Reasons: no digest because the image was built on the host or never pulled (see "Images built on the host"), the registry is not in the allowlist, the reference is invalid, or the container scan is off. |
+| `limited` | The scan worked, and the findings are shown, but PatchSight could not judge the image completely (end-of-life OS, no OS found, rejected entries). It counts as not covered. |
 
 **Every state except `scanned` means "not scanned". It never means "clean".** Such a container counts in `not_covered`
 (status API). The "Containers" tab of the host page lists it with the reason. `not_covered` counts containers, not images. Two containers of

@@ -99,6 +99,7 @@ func rebuiltDump(t testing.TB, s *Store) string {
 
 // A sequence of per-CVE saves leaves the sort data equal to a full rebuild.
 func TestSaveVendorCVEEqualsFullRebuild(t *testing.T) {
+	t.Parallel()
 	s := cveSortFleet(t, 24, 12, 30)
 	ctx := context.Background()
 	vv := func(src, rel, pkg string, c int, verdict string) VendorVerdict {

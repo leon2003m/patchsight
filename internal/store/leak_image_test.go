@@ -15,6 +15,7 @@ import (
 // search, cve= or host= request (design 2.5). The tenant of a host comes only
 // from hosts.tenant_id; the zero scope matches nothing.
 func TestImageFactsNeverLeakAcrossTenants(t *testing.T) {
+	t.Parallel()
 	s := cveWorld(t)
 	ctx := context.Background()
 	snaps := perfSnapshots(t, s)

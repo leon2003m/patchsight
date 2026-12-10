@@ -9,6 +9,7 @@ import (
 
 // The first-seen time stays while the check keeps failing and resets on a clean run.
 func TestRecordHistoryCheckFirstSeen(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	t0 := time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return t0 }
@@ -31,6 +32,7 @@ func TestRecordHistoryCheckFirstSeen(t *testing.T) {
 // not report every non-Monday daily row of the last year as older than the daily
 // window: a zero window used to end the daily resolution today.
 func TestVerifyHistoryWithoutSetHistory(t *testing.T) {
+	t.Parallel()
 	if raw := open(t); raw.hist.RetainDailyHostCounts != defaultHistRetainDaily || raw.hist.RetainFindings != defaultHistRetain {
 		t.Fatalf("a fresh store has no default history window: %+v", raw.hist)
 	}

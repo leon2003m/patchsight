@@ -9,6 +9,7 @@ import (
 )
 
 func TestPlanFactsNothingToInstall(t *testing.T) {
+	t.Parallel()
 	ts := []store.ProposalTarget{{VulnID: "CVE-1"}, {VulnID: "CVE-1"}, {VulnID: "CVE-2"}}
 	none := fixplan.Plan{Groups: []fixplan.Group{{Upgrades: []fixplan.Upgrade{
 		{Pkg: "a", Action: fixplan.ActionRemove},
@@ -23,6 +24,7 @@ func TestPlanFactsNothingToInstall(t *testing.T) {
 }
 
 func TestProposalPageSummaryAndList(t *testing.T) {
+	t.Parallel()
 	e := setup(t, true)
 	withProposal(t, e)
 	b := do(e, "GET", "/proposals", admin, nil).Body.String()
@@ -47,6 +49,7 @@ func TestProposalPageSummaryAndList(t *testing.T) {
 }
 
 func TestApprovalsEmptyState(t *testing.T) {
+	t.Parallel()
 	e := setup(t, true)
 	b := do(e, "GET", "/approvals", admin, nil).Body.String()
 	if !strings.Contains(b, "No approvals yet") || !strings.Contains(b, `href="/proposals"`) {

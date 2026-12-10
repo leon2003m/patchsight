@@ -5,6 +5,7 @@ import "testing"
 // The image life opens once per digest for the whole fleet. A tenant that
 // deployed the digest later must not see a "first seen" before its own deploy.
 func TestHistoryCVEFirstSeenIsPerScope(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	d := imgDig(7)
 	other := host("other", ctrOf("web", "r/x", d, ""))

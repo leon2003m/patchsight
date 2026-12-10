@@ -12,6 +12,7 @@ import (
 // The host list has one Data column (fresh, incomplete or unknown) instead of the columns
 // Upgradable and Not covered; the reason is the tooltip and a line on the phone card.
 func TestHostListDataColumn(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	no := false
 	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{

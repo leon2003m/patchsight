@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -1605,6 +1606,9 @@ func (c *Config) validateNotifyTargets() error {
 			return fmt.Errorf("%s: kind must be rocketchat, matrix or email", where)
 		}
 	}
+	if err := n.checkDistinctTargets(); err != nil {
+		return err
+	}
 	usedBy := map[string]string{}
 	for _, tn := range c.Tenants {
 		for _, name := range tn.Notify {
@@ -1620,6 +1624,38 @@ func (c *Config) validateNotifyTargets() error {
 	for name := range targets {
 		if _, ok := usedBy[name]; !ok {
 			return fmt.Errorf("config: notify target %q is not used by any tenant", name)
+		}
+	}
+	return nil
+}
+
+// checkDistinctTargets refuses a tenant target that sends to the global Matrix
+// room or Rocket.Chat webhook, or to the room or webhook of another target: the
+// findings of one tenant would go to the channel of all tenants or of another
+// tenant. The webhook URLs themselves are compared when the files are read
+// (TenantNotifiers).
+func (n Notify) checkDistinctTargets() error {
+	rooms := map[string]string{} // room id -> owner
+	hooks := map[string]string{} // cleaned webhook file -> owner
+	if n.Matrix.RoomID != "" {
+		rooms[n.Matrix.RoomID] = "the global [notify.matrix]"
+	}
+	if n.RocketChat.WebhookFile != "" {
+		hooks[filepath.Clean(n.RocketChat.WebhookFile)] = "the global [notify.rocketchat]"
+	}
+	for _, t := range n.Targets {
+		switch t.Kind {
+		case "matrix":
+			if other, ok := rooms[t.RoomID]; ok {
+				return fmt.Errorf("config: notify.target %q: room_id %s is also used by %s (each tenant target needs its own room)", t.Name, t.RoomID, other)
+			}
+			rooms[t.RoomID] = fmt.Sprintf("notify.target %q", t.Name)
+		case "rocketchat":
+			f := filepath.Clean(t.WebhookFile)
+			if other, ok := hooks[f]; ok {
+				return fmt.Errorf("config: notify.target %q: webhook_file %s is also used by %s (each tenant target needs its own webhook)", t.Name, t.WebhookFile, other)
+			}
+			hooks[f] = fmt.Sprintf("notify.target %q", t.Name)
 		}
 	}
 	return nil
@@ -1696,6 +1732,9 @@ func (c *Config) TenantNotifiers() ([]TenantNotifier, error) {
 	for _, t := range n.Targets {
 		byName[t.Name] = t
 	}
+	if err := n.checkDistinctWebhooks(); err != nil {
+		return nil, err
+	}
 	var out []TenantNotifier
 	for _, tn := range c.Tenants {
 		for _, name := range tn.Notify {
@@ -1717,6 +1756,35 @@ func (c *Config) TenantNotifiers() ([]TenantNotifier, error) {
 		}
 	}
 	return out, nil
+}
+
+// checkDistinctWebhooks reads the webhook files and refuses a tenant target
+// whose webhook URL is the global one or the one of another target (two files
+// with the same URL).
+func (n Notify) checkDistinctWebhooks() error {
+	seen := map[string]string{} // webhook URL -> owner
+	if n.RocketChat.WebhookFile != "" {
+		hook, err := secret.FromFile(n.RocketChat.WebhookFile)
+		if err != nil {
+			return fmt.Errorf("notify.rocketchat: %w", err)
+		}
+		seen[hook.Reveal()] = "the global [notify.rocketchat]"
+	}
+	for _, t := range n.Targets {
+		if t.Kind != "rocketchat" {
+			continue
+		}
+		hook, err := secret.FromFile(t.WebhookFile)
+		if err != nil {
+			return fmt.Errorf("notify.target %q: %w", t.Name, err)
+		}
+		u := hook.Reveal()
+		if other, ok := seen[u]; ok {
+			return fmt.Errorf("notify.target %q: the webhook URL in %s is also used by %s (each tenant target needs its own webhook)", t.Name, t.WebhookFile, other)
+		}
+		seen[u] = fmt.Sprintf("notify.target %q", t.Name)
+	}
+	return nil
 }
 
 // TenantRouter builds the router for direct sends: global targets plus each

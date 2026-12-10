@@ -5,6 +5,7 @@ import "testing"
 // Findings without an exception come from the index count, the ones with an assessment or a KEV
 // entry from the full computation. The sum and the item list must hold both.
 func TestSLAMixedExceptionsAndPlain(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1", "h2")
 	e.scan("h1", false, nil, slaFinding("h1", "CVE-1", 0, "2"), slaFinding("h1", "CVE-2", 1, "2"), slaFinding("h1", "CVE-3", 0, "2"))
 	e.scan("h2", false, nil, slaFinding("h2", "CVE-1", 0, "2"), slaFinding("h2", "CVE-2", 1, "2"))

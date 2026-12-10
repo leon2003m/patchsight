@@ -8,6 +8,7 @@ import (
 // An open proposal that only targets kernel packages of a host that turns out
 // to be a system container is superseded by the normal reconcile.
 func TestSystemContainerKernelProposalSuperseded(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, false)
 	ctx := context.Background()
 	h := HostSnapshot{Name: "ct002.example.org", ZabbixID: "z2"}

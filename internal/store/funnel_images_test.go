@@ -48,6 +48,7 @@ func imageUnitEnv(t *testing.T) *propEnv {
 }
 
 func TestFunnelImageUnits(t *testing.T) {
+	t.Parallel()
 	e := imageUnitEnv(t)
 	fn := funnelOf(t, e.s, CombinedFilter{Park: true})
 	// one action per image digest, not one per finding or per container
@@ -84,6 +85,7 @@ func TestFunnelImageUnits(t *testing.T) {
 // A finding that a person assessed as not affected is not in a unit; the container that has
 // no other counted finding leaves the unit, and a unit without a counted finding is gone.
 func TestFunnelImageUnitsAssessed(t *testing.T) {
+	t.Parallel()
 	e := imageUnitEnv(t)
 	ctx := context.Background()
 	for _, cve := range []string{"CVE-X1", "CVE-X2"} {
@@ -240,6 +242,7 @@ func TestFunnelImagesStoredEqualsLive(t *testing.T) {
 // With OpenLazy a stale funnel_images is not built at Open: the page computes the units from the
 // findings (the same answer) until FinishStartup has built the table.
 func TestFunnelImagesLazyStart(t *testing.T) {
+	t.Parallel()
 	e := imageUnitEnv(t)
 	ctx := context.Background()
 	want := unitsDump(t, e.s, false)

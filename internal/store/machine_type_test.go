@@ -8,6 +8,7 @@ import (
 )
 
 func TestMachineTypeOf(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ vc, vm, want string }{
 		{"lxc", "", MachLXC}, {"lxc", "kvm", MachLXC}, {"lxc", "none", MachLXC}, {"docker", "", MachLXC}, {"container-other", "none", MachLXC},
 		{"none", "kvm", MachVM}, {"none", "vmware", MachVM}, {"none", "vm-other", MachVM},
@@ -27,6 +28,7 @@ func TestMachineTypeOf(t *testing.T) {
 }
 
 func TestHostsOfMachineType(t *testing.T) {
+	t.Parallel()
 	hs := []HostSummary{
 		{Name: "ct", VirtContainer: "lxc"}, {Name: "vm", VirtContainer: "none", VirtMachine: "kvm"},
 		{Name: "bm", VirtContainer: "none", VirtMachine: "none"}, {Name: "u"}, {Name: "ctvm", VirtContainer: "lxc", VirtMachine: "kvm"},
@@ -49,6 +51,7 @@ func TestHostsOfMachineType(t *testing.T) {
 // the chosen type): the findings query and the finding_groups query of the /vulns
 // pages must be served by the host indexes, never a full scan.
 func TestMachineTypeHostsFilterPlan(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	f := FindingFilter{Hosts: []string{"h01", "h05"}, scope: AllScope}
 	where, args := f.where(true)
@@ -64,6 +67,7 @@ func TestMachineTypeHostsFilterPlan(t *testing.T) {
 
 // ListCombined with the hosts of a type returns exactly the unrestricted rows of those hosts.
 func TestMachineTypeFilterResult(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	hosts, err := s.ListHostNamesScoped(ctx, AllScope)
@@ -106,6 +110,7 @@ func TestMachineTypeFilterResult(t *testing.T) {
 // A host with an OS that PatchSight cannot read says "unsupported OS" in the Data column, not
 // "incomplete" or fresh. A supported host and a host with no OS item keep their old labels.
 func TestDataStateUnsupportedOS(t *testing.T) {
+	t.Parallel()
 	h := HostSummary{Name: "a"}
 	h.OS.Pretty = "Gentoo Linux"
 	h.StaleItems = []string{keyPackages}

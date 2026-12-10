@@ -56,6 +56,7 @@ func get(e *env, path string) (int, string) {
 }
 
 func TestOverdueHiddenWhenSLAOff(t *testing.T) {
+	t.Parallel()
 	e, d := slaEnv(t, false)
 	if code, _ := get(e, "/overdue"); code != http.StatusNotFound {
 		t.Errorf("/overdue with [sla] off: %d", code)
@@ -69,6 +70,7 @@ func TestOverdueHiddenWhenSLAOff(t *testing.T) {
 }
 
 func TestOverdueOnEveryPage(t *testing.T) {
+	t.Parallel()
 	e, d := slaEnv(t, true)
 	_, start := get(e, "/")
 	for _, want := range []string{`aria-label="Overdue"`, `href="/overdue?tier=0"`, `href="/overdue?source=images&amp;tier=0"`} {
@@ -92,6 +94,7 @@ func TestOverdueOnEveryPage(t *testing.T) {
 }
 
 func TestOverdueList(t *testing.T) {
+	t.Parallel()
 	e, d := slaEnv(t, true)
 	_, b := get(e, "/overdue")
 	for _, want := range []string{"CVE-2099-1", "CVE-2099-2", "u1", "Act now", `data-serversort`, `aria-sort="ascending"`, "Items per page", "Overdue by (days)"} {

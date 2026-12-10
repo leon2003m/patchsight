@@ -23,6 +23,7 @@ func ctr(name, digest, ref, skip string) inventory.Container {
 }
 
 func TestContainerScanStates(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	snap := HostSnapshot{
@@ -128,6 +129,7 @@ func TestContainerScanStates(t *testing.T) {
 }
 
 func TestImageScanSurvivesSnapshotReplace(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	snap := HostSnapshot{Name: "a", ZabbixID: "1", ContainersKnown: true, Lang: &inventory.LangScan{}, Containers: []inventory.Container{ctr("c", digA, "r/c", "")}}
@@ -144,6 +146,7 @@ func TestImageScanSurvivesSnapshotReplace(t *testing.T) {
 }
 
 func TestProxiedContainerView(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	c := inventory.Container{Name: "dovecot", ImageRef: "ghcr.io/mailcow/dovecot:2", ImageDigest: digA, State: "running",
@@ -171,5 +174,15 @@ func TestProxiedContainerView(t *testing.T) {
 	}
 	if v = view(); v.Scan != ImageFailed || !strings.Contains(v.Reason, "proxy failed") || v.Total != 0 {
 		t.Errorf("failed: %+v", v)
+	}
+}
+
+// The hint of ImageMissing must also fit an image that was built on the host and so was never in
+// the registry (Docker with the containerd store gives it a digest), not only an image that left it.
+func TestNotInRegistryHintNamesLocalBuilds(t *testing.T) {
+	for _, s := range []string{"not in the registry", "built locally"} {
+		if !strings.Contains(NotInRegistryHint, s) {
+			t.Errorf("NotInRegistryHint %q does not contain %q", NotInRegistryHint, s)
+		}
 	}
 }

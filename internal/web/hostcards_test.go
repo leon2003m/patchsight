@@ -38,6 +38,7 @@ func hostHintEnv(t *testing.T) *leakEnv {
 }
 
 func TestHostAIHintsFilterSortsBySeverity(t *testing.T) {
+	t.Parallel()
 	e := hostHintEnv(t)
 	code, body := e.get(t, uAAdmin, "/hosts/alpha-web/vulns?status=ai&sort=severity")
 	if code != 200 {
@@ -58,6 +59,7 @@ func TestHostAIHintsFilterSortsBySeverity(t *testing.T) {
 }
 
 func TestHostPageSectionsAreCards(t *testing.T) {
+	t.Parallel()
 	e := aiEnv(t, true)
 	for path, ids := range map[string][]string{
 		"/hosts/alpha-web":       {"todo"},

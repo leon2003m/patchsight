@@ -15,6 +15,7 @@ import (
 // The findings table has one closed details per row and keeps every sort key:
 // the columns as header links, the detail fields in the "Also sort by" bar.
 func TestVulnsFindingsCompactRow(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	ctx := context.Background()
 	if err := e.st.ReplaceSnapshot(ctx, []store.HostSnapshot{{Name: "c1", ZabbixID: "1"}}); err != nil {
@@ -61,6 +62,7 @@ func TestVulnsFindingsCompactRow(t *testing.T) {
 
 // A version on many hosts shows the first names and folds the rest in a closed details.
 func TestPackagesHostListFolds(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	var snaps []store.HostSnapshot
 	for i := 0; i < 10; i++ {

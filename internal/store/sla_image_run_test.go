@@ -29,6 +29,7 @@ func (e *imgEnv) listKeys(f OverdueFilter) string {
 // opens lives with run=0, a redeploy sets run=1 on all of them again. The SLA views count only the running ones
 // and give the same answer by the sorted path and by the walk of an index.
 func TestImageLifeRunFollowsDeployments(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	a, b, c := imgDig(1), imgDig(2), imgDig(3)
 	e.snap(host("h1", ctr("web", a, "r/a", ""), ctr("db", b, "r/b", ""), ctr("job", c, "r/c", "")))
@@ -118,6 +119,7 @@ func (e *imgEnv) sameByWalk(step string, want int, digests string) {
 
 // VerifyHistory finds a run flag that disagrees with the deployments.
 func TestVerifyHistoryFindsWrongRun(t *testing.T) {
+	t.Parallel()
 	e := newImgEnv(t, true)
 	a, b := imgDig(1), imgDig(2)
 	e.snap(host("h1", ctr("web", a, "r/a", ""), ctr("db", b, "r/b", "")))

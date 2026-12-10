@@ -51,6 +51,7 @@ func (e *lifeEnv) rowCounts() [4]int {
 }
 
 func TestHistoryBackfillPast(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	created := e.clock.Add(-30 * 24 * time.Hour)
 	verified := created.Add(6 * time.Hour)
@@ -113,6 +114,7 @@ func TestHistoryBackfillPast(t *testing.T) {
 }
 
 func TestHistoryBackfillPastNoApproval(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	created := e.clock.Add(-10 * 24 * time.Hour)
 	e.addPastFix("h1", false, created, created.Add(time.Hour), pt("CVE-1", "libx", "1.0", "1.1"))
@@ -131,6 +133,7 @@ func TestHistoryBackfillPastNoApproval(t *testing.T) {
 // Real data wins: an open life, a still-present finding, an overlapping real life
 // and a real package change are never closed, replaced or duplicated.
 func TestHistoryBackfillPastRealDataWins(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1", "h2", "h3")
 	created := e.clock.Add(-20 * 24 * time.Hour)
 	verified := created.Add(2 * time.Hour)
@@ -197,6 +200,7 @@ func TestHistoryBackfillPastRealDataWins(t *testing.T) {
 
 // Targets of an unknown host, with a bad time or without a fixed version are skipped.
 func TestHistoryBackfillPastSkipsUnusable(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	created := e.clock.Add(-5 * 24 * time.Hour)
 	e.addPastFix("ghost", false, created, created.Add(time.Hour), pt("CVE-1", "libx", "1.0", "1.1"))
@@ -214,6 +218,7 @@ func TestHistoryBackfillPastSkipsUnusable(t *testing.T) {
 }
 
 func TestHistoryBackfillPastDisabled(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	st, err := s.HistoryBackfillPast(t.Context())
 	if err != nil || st.Total() != 0 {
@@ -227,6 +232,7 @@ func TestHistoryBackfillPastDisabled(t *testing.T) {
 // The start-up entry waits for the open-life backfill, marks the fix part done and
 // still picks up the rollouts of approvals made later.
 func TestHistoryBackfillPastFixesStartup(t *testing.T) {
+	t.Parallel()
 	e := newLifeEnv(t, "h1")
 	created := e.clock.Add(-3 * 24 * time.Hour)
 	aid := e.addPastFix("h1", true, created, created.Add(time.Hour), pt("CVE-1", "libx", "1.0", "1.1"))
@@ -272,6 +278,7 @@ func TestHistoryBackfillPastFixesStartup(t *testing.T) {
 
 // 0058 applies on an existing database and keeps its rows readable.
 func TestHistoryBackfillMigrationOnPreviousSchema(t *testing.T) {
+	t.Parallel()
 	path := oldSchema(t, "0057_image_cve_cover.sql")
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
@@ -297,6 +304,7 @@ func TestHistoryBackfillMigrationOnPreviousSchema(t *testing.T) {
 
 // The day view count of backfilled fixes must use the partial index, not scan finding_life.
 func TestHistoryBackfilledDayCountUsesIndex(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	rows, err := s.db.Query(`EXPLAIN QUERY PLAN SELECT COUNT(*) FROM finding_life l INDEXED BY fl_backfilled_closed JOIN hist_hosts h ON h.id=l.host_id
  WHERE l.flags & 1 <> 0 AND l.reason = 1 AND l.closed_at>=?1 AND l.closed_at<?2 AND `+histScopeCond, 0, 86400, "null")

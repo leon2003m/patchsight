@@ -76,6 +76,7 @@ func parkEnv(t *testing.T) *propEnv {
 }
 
 func TestParkedClassificationBoundary(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		age    time.Duration
@@ -110,6 +111,7 @@ func TestParkedClassificationBoundary(t *testing.T) {
 }
 
 func TestParkedBucketAndMainList(t *testing.T) {
+	t.Parallel()
 	e := parkEnv(t)
 	def := listPark(t, e.s, AllScope, CombinedFilter{})
 	if got, want := parkIDs(def), []string{"CVE-NEW-CRIT", "CVE-OLD-FIX"}; !slices.Equal(got, want) {
@@ -167,6 +169,7 @@ func TestParkedBucketAndMainList(t *testing.T) {
 }
 
 func TestParkedReturnsWhenFixAppears(t *testing.T) {
+	t.Parallel()
 	e := parkEnv(t)
 	if got := parkIDs(listPark(t, e.s, AllScope, CombinedFilter{Fix: FixParked, FindingFilter: FindingFilter{Host: "b"}})); len(got) != 1 {
 		t.Fatalf("setup: %v", got)
@@ -184,6 +187,7 @@ func TestParkedReturnsWhenFixAppears(t *testing.T) {
 }
 
 func TestParkingOff(t *testing.T) {
+	t.Parallel()
 	e := parkEnv(t)
 	e.s.SetParkDays(0)
 	def := listPark(t, e.s, AllScope, CombinedFilter{})
@@ -212,6 +216,7 @@ func TestParkingOff(t *testing.T) {
 }
 
 func TestParkedHostCountsOverviewAndStatus(t *testing.T) {
+	t.Parallel()
 	e := parkEnv(t)
 	ctx := context.Background()
 	hs, err := e.s.ListHostsScoped(ctx, AllScope)
@@ -276,6 +281,7 @@ func TestParkedHostCountsOverviewAndStatus(t *testing.T) {
 }
 
 func TestParkedTenantScope(t *testing.T) {
+	t.Parallel()
 	e := parkEnv(t)
 	sc := TenantScope("nobody")
 	l := listPark(t, e.s, sc, CombinedFilter{Fix: FixParked})
@@ -293,6 +299,7 @@ func TestParkedTenantScope(t *testing.T) {
 
 // Container image findings carry no first_seen: they are never parked, whatever their fix state.
 func TestParkedContainerFindingsStayInTheMainList(t *testing.T) {
+	t.Parallel()
 	e := combinedEnv(t)
 	e.s.SetParkDays(30)
 	e.advance(40 * day)
@@ -325,6 +332,7 @@ func TestParkedContainerFindingsStayInTheMainList(t *testing.T) {
 
 // A finding assessed not affected is not open: it is neither in the bucket nor in the parked counts.
 func TestParkedAssessedIsNotCounted(t *testing.T) {
+	t.Parallel()
 	e := parkEnv(t)
 	ctx := context.Background()
 	if _, err := e.s.AssessScoped(ctx, AllScope, "admin@x", AssessInput{Host: "b", VulnID: "CVE-B-ONLY", State: AssessNotAffected, Justification: "component_not_present", Note: "n"}); err != nil {

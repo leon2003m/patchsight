@@ -6,6 +6,7 @@ import (
 )
 
 func TestScopedReads(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	snaps := []HostSnapshot{

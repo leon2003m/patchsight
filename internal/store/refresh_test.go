@@ -8,6 +8,7 @@ import (
 )
 
 func TestRefreshStatePersists(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "r.db")
 	st, err := Open(path)
@@ -51,6 +52,7 @@ func TestRefreshStatePersists(t *testing.T) {
 }
 
 func TestRefreshProblemNeedsTwoFailures(t *testing.T) {
+	t.Parallel()
 	st, err := Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)

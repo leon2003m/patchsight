@@ -72,6 +72,7 @@ func (e *staleEnv) one(t *testing.T, q string, args ...any) int {
 // A container list that is not reported keeps the last known containers and their findings in
 // every count, marked; nothing is closed in the history; the list coming back unchanged clears the mark.
 func TestContainerListUnknownThenBackUnchanged(t *testing.T) {
+	t.Parallel()
 	e := newStaleEnv(t)
 	if err := e.s.ReplaceSnapshot(e.ctx, e.snap(true, e.ctr(e.d1))); err != nil {
 		t.Fatal(err)
@@ -121,6 +122,7 @@ func TestContainerListUnknownThenBackUnchanged(t *testing.T) {
 
 // The list comes back with another image: the real state replaces the last known one.
 func TestContainerListUnknownThenBackChanged(t *testing.T) {
+	t.Parallel()
 	e := newStaleEnv(t)
 	if err := e.s.ReplaceSnapshot(e.ctx, e.snap(true, e.ctr(e.d1))); err != nil {
 		t.Fatal(err)
@@ -146,6 +148,7 @@ func TestContainerListUnknownThenBackChanged(t *testing.T) {
 
 // The host leaves the inventory while its list is missing: its last known containers go with it.
 func TestContainerListUnknownThenHostRetired(t *testing.T) {
+	t.Parallel()
 	e := newStaleEnv(t)
 	if err := e.s.ReplaceSnapshot(e.ctx, e.snap(true, e.ctr(e.d1))); err != nil {
 		t.Fatal(err)
@@ -170,6 +173,7 @@ func TestContainerListUnknownThenHostRetired(t *testing.T) {
 
 // A host that never had a list has nothing to keep.
 func TestContainerListNeverKnown(t *testing.T) {
+	t.Parallel()
 	e := newStaleEnv(t)
 	if err := e.s.ReplaceSnapshot(e.ctx, e.snap(false)); err != nil {
 		t.Fatal(err)

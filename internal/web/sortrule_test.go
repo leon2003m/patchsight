@@ -25,6 +25,7 @@ var knownUnsortable = map[string]bool{}
 // column). A table the script sorts must have a header row of <th> only (sortable.js
 // then adds a button to each header that is not nosort).
 func TestEveryRenderedHeaderIsSortableOrNosort(t *testing.T) {
+	t.Parallel()
 	e := locationEnv(t)
 	withProposal(t, e)
 	_, csrf := login(t, e)

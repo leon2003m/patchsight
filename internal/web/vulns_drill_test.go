@@ -8,6 +8,7 @@ import (
 // A filtered /vulns is a drill-down: the result list comes first under a heading that
 // names the filters, with a way back to the overview and no overview blocks.
 func TestVulnsDrillDownLeadsWithList(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	body := do(e.env, "GET", "/vulns?host=bravo-web&severity=CRITICAL&fix=available", uGViewer, nil).Body.String()
 	for _, want := range []string{
@@ -53,6 +54,7 @@ func TestVulnsDrillDownLeadsWithList(t *testing.T) {
 }
 
 func TestVulnsPlainKeepsOverview(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	body := do(e.env, "GET", "/vulns", uGViewer, nil).Body.String()
 	if strings.Contains(body, `id="drill-title"`) || strings.Contains(body, "Back to the overview") {

@@ -33,6 +33,7 @@ func sourcesFixture(t *testing.T) *env {
 }
 
 func TestSourcesPages(t *testing.T) {
+	t.Parallel()
 	e := sourcesFixture(t)
 	b := do(e, "GET", "/sources", viewer, nil).Body.String()
 	for _, want := range []string{`href="/sources/Docker"`, `href="/sources/Zabbix"`, `href="/sources/dpkg-status"`, "1 of 3 host(s) did not report package origins",
@@ -80,6 +81,7 @@ func TestSourcesPages(t *testing.T) {
 }
 
 func TestSourcesReadableNames(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{
 		{Name: "h1", ZabbixID: "1", Origin: &inventory.Origins{Known: true, Packages: []inventory.OutOfDistro{

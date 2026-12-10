@@ -23,6 +23,7 @@ func runSetupZabbix(args []string, w io.Writer) int {
 	o := zabbixsetup.Options{}
 	var groups, adminFile, passFile string
 	fs.StringVar(&o.URL, "url", "", "Zabbix API URL, for example https://zabbix.example.com/api_jsonrpc.php")
+	fs.BoolVar(&o.AllowHTTP, "allow-http", false, "accept an http:// Zabbix URL (lab only: the admin token goes in clear text)")
 	fs.StringVar(&adminFile, "admin-token-file", "", "file with a one-time admin API token (Super admin)")
 	fs.StringVar(&groups, "host-group", "", "host group names (comma separated): read access, and the inventory template link")
 	fs.BoolVar(&o.NoTemplateLink, "no-template-link", false, "do not link the inventory template to the hosts")

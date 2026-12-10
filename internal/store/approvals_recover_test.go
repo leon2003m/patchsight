@@ -11,6 +11,7 @@ import (
 // approval "approved" and the proposal "approved". It must not stay there, must
 // not look like a success, and must free the host.
 func TestRecoverInterruptedApproval(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newPropEnv(t)
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "6"))
@@ -63,6 +64,7 @@ func TestRecoverInterruptedApproval(t *testing.T) {
 // Started tasks nobody watches (semaphore disabled) are closed as unknown; with
 // a poller running they are left alone.
 func TestRecoverStartedWithoutPoller(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newPropEnv(t)
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "6"))
@@ -86,6 +88,7 @@ func TestRecoverStartedWithoutPoller(t *testing.T) {
 
 // A proposal that points at no live approval is failed too.
 func TestRecoverOrphanApprovedProposal(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newPropEnv(t)
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "6"))

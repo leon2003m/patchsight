@@ -27,6 +27,7 @@ func tenantCVEs(t *testing.T, s *Store, tenant string) map[string]bool {
 // A scope reads only the CVEs of its own hosts, also from the summary rows: the
 // empty scope reads nothing, and a host that changes its tenant takes its CVEs along.
 func TestSummaryScopesNeverWiden(t *testing.T) {
+	t.Parallel()
 	s := cveWorld(t)
 	ctx := context.Background()
 	idsOf := func(sc Scope, f CombinedFilter) map[string]bool {

@@ -13,6 +13,7 @@ import (
 
 // Most hosts first: a package on three hosts leads, though its name sorts last.
 func TestPackagesDefaultOrderMostHostsFirst(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	snap := func(name, id string, ps ...inventory.Package) store.HostSnapshot {
 		return store.HostSnapshot{Name: name, ZabbixID: id, Packages: ps}
@@ -41,6 +42,7 @@ func TestPackagesDefaultOrderMostHostsFirst(t *testing.T) {
 }
 
 func TestShortDigest(t *testing.T) {
+	t.Parallel()
 	full := "sha256:" + strings.Repeat("ab12", 16)
 	if got := shortDigest("reg/app@" + full); got != "reg/app@sha256:ab12ab12ab12…" {
 		t.Errorf("got %q", got)
@@ -51,6 +53,7 @@ func TestShortDigest(t *testing.T) {
 }
 
 func TestContainersPageShortensDigests(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	d1 := "sha256:" + strings.Repeat("c", 64)
 	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{
@@ -70,6 +73,7 @@ func TestContainersPageShortensDigests(t *testing.T) {
 }
 
 func TestProposalsColumnOrderWithoutRank(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	withProposal(t, e)
 	b := do(e, "GET", "/proposals", viewer, nil).Body.String()
@@ -97,6 +101,7 @@ func TestProposalsColumnOrderWithoutRank(t *testing.T) {
 }
 
 func TestAssetsReviewWordingCapAndHowTo(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	var fs []store.AssetFinding
 	for i := 0; i < 12; i++ {

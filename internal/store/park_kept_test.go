@@ -8,6 +8,7 @@ import (
 // TestParkCutoffKeptStep: the park cutoff of the kept reads changes once an hour (not once a minute), is never later than the exact
 // cutoff (a finding is parked up to one hour late, never early), and is exact with a clock set by SetClock.
 func TestParkCutoffKeptStep(t *testing.T) {
+	t.Parallel()
 	s := cveWorld(t)
 	s.SetParkDays(30)
 	t0 := time.Date(2026, 12, 3, 10, 5, 7, 0, time.UTC)

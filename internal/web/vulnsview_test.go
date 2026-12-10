@@ -30,6 +30,7 @@ func plainHeads(b string) string {
 }
 
 func TestVulnsActNowCount(t *testing.T) {
+	t.Parallel()
 	e := attackEnv(t)
 	ctx := context.Background()
 	b := vulnsBody(e, "/vulns")
@@ -69,6 +70,7 @@ func TestVulnsActNowCount(t *testing.T) {
 }
 
 func TestVulnsDefaultViewIsGroupedByCVE(t *testing.T) {
+	t.Parallel()
 	e := attackEnv(t)
 	b := vulnsBody(e, "/vulns")
 	for _, want := range []string{"<th>Hosts</th>", "<th>Packages</th>", "<th>Fix available</th>", "<th>Findings</th>"} {
@@ -98,6 +100,7 @@ func TestVulnsDefaultViewIsGroupedByCVE(t *testing.T) {
 }
 
 func TestVulnsCVEViewRowsAndOrder(t *testing.T) {
+	t.Parallel()
 	e := attackEnv(t)
 	ctx := context.Background()
 	// KEV on the Soon CVE-2026-0003: KEV first, then the Immediate one, then the rest
@@ -121,6 +124,7 @@ func TestVulnsCVEViewRowsAndOrder(t *testing.T) {
 }
 
 func TestVulnsIDIsFirstColumn(t *testing.T) {
+	t.Parallel()
 	e := attackEnv(t)
 	for path, header := range map[string]string{
 		"/vulns?view=findings": `<tr><th>CVE</th><th>Priority</th><th>Severity</th><th>Host and location</th><th>Package</th><th>Fixed in</th>`,
@@ -150,6 +154,7 @@ func TestVulnsIDIsFirstColumn(t *testing.T) {
 }
 
 func TestVulnsDrillDown(t *testing.T) {
+	t.Parallel()
 	e := attackEnv(t)
 	ctx := context.Background()
 	// a longer id that starts like another one: the q search alone would match both
@@ -186,6 +191,7 @@ func TestVulnsDrillDown(t *testing.T) {
 // Tenant a must see only its own hosts and CVEs in the CVE view and the headline;
 // the global user sees all hosts.
 func TestLeakCVEViewIsScoped(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	ctx := context.Background()
 	// CVE-2026-2000 (only the non-a hosts have it) is on KEV: it must count for them only
@@ -220,6 +226,7 @@ func TestLeakCVEViewIsScoped(t *testing.T) {
 }
 
 func TestVulnsHeroBreakdown(t *testing.T) {
+	t.Parallel()
 	e := fixEnv(t)
 	// CNO has no fix: it is act-now only because it is on KEV (without KEV it would be "watch")
 	if err := e.st.ReplaceKEV(context.Background(), []store.KEVRow{{CVE: "CVE-2026-HFIX", DateAdded: "2026-01-01"}, {CVE: "CVE-2026-CNO", DateAdded: "2026-01-01"}}, "2026-01-01"); err != nil {

@@ -8,6 +8,7 @@ import (
 )
 
 func TestCoverageStates(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	err := s.ReplaceSnapshot(ctx, []HostSnapshot{
@@ -63,6 +64,7 @@ func TestCoverageStates(t *testing.T) {
 // covered, with or without a version and with or without findings; bundled
 // libraries do not count. With the lang inventory unknown nothing is counted.
 func TestCoverageComposerApps(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	const php, js = "/vendor/composer/installed.php", "/vendor/composer/installed.json"

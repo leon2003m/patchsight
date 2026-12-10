@@ -54,8 +54,8 @@ A database file that you back up always includes the derived and cached tables. 
 | Backup | **Yes.** Use the SQLite backup function or an offline copy. |
 
 A check of the derived tables (`VerifyAggregatesOnCopy`) makes a temporary copy of the database.
-The copy is named `pw-verify-*.db`. PatchSight puts it in the folder of the database file and removes it before the check ends.
-You can delete a `pw-verify-*.db` file that stays behind after a crash. Make sure PatchSight does not run first.
+The copy is the file `copy.db` in a new folder `pw-verify-*` with mode 0700. The file has mode 0600. PatchSight puts the folder in the folder of the database file and removes it before the check ends.
+You can delete a `pw-verify-*` folder that stays behind after a crash. Make sure PatchSight does not run first.
 The copy is about as big as the database. Keep enough free space.
 
 ## 2. Tables by feature
@@ -108,7 +108,7 @@ PatchSight replaces these tables as a whole in each inventory refresh.
 |---|---|---|---|---|
 | Image scans and findings | `image_scans`, `image_findings` | `vuln` | Pruned when no container uses the digest any more (`PruneImages`). | Rebuildable (scan) |
 | Scan tries of each image reference | `image_ref_scans` | `vuln` | Pruned with the digest, and a failed try when no container names the reference any more (`PruneImages`). | Rebuildable (scan) |
-| Image of a local build (package list) | `local_image_pkgs` | `store`, from the Zabbix item `patchsight.docker.image.pkgs` | Replaced with the container data. | Rebuildable (Zabbix) |
+| Image of a local build (package list) | `local_image_pkgs` | `store`, from the Zabbix item `patchsight.docker.image.pkgs` of older agents. Current agents do not send this item, so the table stays empty. | Replaced with the container data. | Rebuildable (Zabbix) |
 | Counts of image findings | `image_summary`, `digest_counts`, `image_class_cells` | `store` | Kept with the image scan. | Rebuildable (derived) |
 | First time a container finding was seen | `container_seen` | `store` | Rows go with the container. | Rebuildable (derived) |
 
@@ -274,7 +274,7 @@ Secret files are secret. Keep them out of git and out of unencrypted backups.
 | Refresh lock | `<cache_dir>/.db-refresh.lock` | `dbrefresh` | PatchSight never removes it on purpose. The lock is on the open file, not on its existence. | No |
 | Refresh work folders | `<cache_dir>/.db-refresh-*` and `<cache_dir>/.vex-refresh-*` | `dbrefresh`, `vexrefresh` | PatchSight removes stale ones at the next run. | No |
 | Chat bot state | `<state_dir>/chatbot-state.json` | `chatbot` | Keeps at most 2000 CVE answers and 200 article extractions. The oldest go first. It also holds the Matrix sync position. Without it the bot syncs again. | No (cache). It is small. |
-| Scanner debug files | The folder in the environment variable `PATCHSIGHT_SCAN_DEBUG_DIR`. Off when empty. | `vuln` | Files `<hash>.<n>.cdx.json` and `<hash>.summary.json`. PatchSight replaces the files of a host at each scan. Delete the folder when you finish debugging. | No |
+| Scanner debug files | The folder in the environment variable `PATCHSIGHT_SCAN_DEBUG_DIR`. Off when empty. | `vuln` | Files `<hash>.<n>.cdx.json` and `<hash>.summary.json`. PatchSight replaces the files of a host at each scan. Delete the folder when you finish debugging. The files contain the hosts of all tenants. PatchSight writes a warning to the log at start when the variable is set. | No |
 | Scan work files | A temporary folder `patchsight-trivy-*` in the system temp folder (`/tmp` in the image) | `vuln` | Removed at the end of each scan. | No |
 | Zabbix setup token | The path of the option `TokenOut` of the setup command | `zabbixsetup` | Written once through a temporary file and a rename. It is a secret. | Yes (secret) |
 | Sockets | `/run/pw/web.sock`, `/run/pwstatus/status.sock`, and the MCP socket when `[mcp] listen` names one | `web`, `statusapi`, `mcpapi` | PatchSight removes a stale socket at start-up. | No |
@@ -333,7 +333,7 @@ The process also reads one variable that is not in `.env`: `PATCHSIGHT_SCAN_DEBU
 | `<cache_dir>/.db-refresh-*`, `<cache_dir>/.vex-refresh-*` (when no refresh runs) | None. |
 | `<state_dir>/chatbot-state.json` | The bot loses its caches and syncs again. |
 | The volume `traefik-acme` | Traefik requests new certificates. |
-| A leftover `pw-verify-*.db` (when PatchSight is stopped) | None. |
+| A leftover `pw-verify-*` folder (when PatchSight is stopped) | None. |
 | The scanner debug folder | None. |
 
 | You must not delete | Why |

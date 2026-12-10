@@ -14,6 +14,7 @@ import (
 // on the host page, for every family without support. A supported host (Alpine with the apk items too)
 // shows neither.
 func TestUnsupportedOSShown(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	hosts := map[string]string{
 		"gentoo1": "Gentoo Linux", "tw1": "openSUSE Tumbleweed", "amzn1": "Amazon Linux 2023.6.20241010",

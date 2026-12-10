@@ -13,6 +13,7 @@ import (
 // The host page lists the plugins of web applications inside the PHP applications section,
 // each one as not scanned, never as clean.
 func TestHostPagePluginsNotScanned(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	lang := &inventory.LangScan{GeneratedAt: time.Now(), Plugins: []inventory.AppPlugin{
 		{App: "wordpress", Kind: "plugin", Slug: "akismet", Version: "5.3.1", Path: "/var/www/wp/wp-content/plugins/akismet/akismet.php", Count: 1},

@@ -30,6 +30,7 @@ func fwHosts(t *testing.T, s *Store, names ...string) {
 }
 
 func TestFirmwareRecordHistoryAndRemoval(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	fwHosts(t, s, "h1")
@@ -65,6 +66,7 @@ func TestFirmwareRecordHistoryAndRemoval(t *testing.T) {
 }
 
 func TestFirmwareFailedPartIsNoRemoval(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	fwHosts(t, s, "h1")
@@ -81,6 +83,7 @@ func TestFirmwareFailedPartIsNoRemoval(t *testing.T) {
 }
 
 func TestFirmwareCoverageNeverUpToDateWithoutData(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	fwHosts(t, s, "ok1", "vm1", "old1", "silent1")
@@ -135,6 +138,7 @@ func TestFirmwareCoverageNeverUpToDateWithoutData(t *testing.T) {
 }
 
 func TestFirmwareListFilterSortPage(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	ctx := context.Background()
 	fwHosts(t, s, "a", "b", "c")

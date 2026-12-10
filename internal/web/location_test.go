@@ -49,6 +49,7 @@ func locationEnv(t *testing.T) *env {
 }
 
 func TestVulnsListsHostAndContainerFindings(t *testing.T) {
+	t.Parallel()
 	e := locationEnv(t)
 	body := vulnsBody(e, "/vulns?view=findings")
 	for _, want := range []string{"<th>Priority</th>", "<th>Host and location</th>", "host package", "container shop",
@@ -81,6 +82,7 @@ func TestVulnsListsHostAndContainerFindings(t *testing.T) {
 }
 
 func TestHostAndProposalPagesShowPriority(t *testing.T) {
+	t.Parallel()
 	e := locationEnv(t)
 	body := do(e, "GET", "/hosts/web1/vulns", viewer, nil).Body.String()
 	if !strings.Contains(body, `<a class="sortlink"`) || !strings.Contains(body, `prio prio-now`) || !strings.Contains(body, "Container shop") {

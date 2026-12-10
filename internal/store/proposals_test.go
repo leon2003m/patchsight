@@ -66,6 +66,7 @@ func (e *propEnv) approveAndFinish(t *testing.T, p Proposal, finals ...string) i
 }
 
 func TestProposalCreateUpdateIdempotent(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	e.scan(t, "a", fnd("CVE-1", "HIGH", ""), fnd("CVE-2", "LOW", "6"))
@@ -116,6 +117,7 @@ func TestProposalCreateUpdateIdempotent(t *testing.T) {
 }
 
 func TestProposalVerifiedOnlyAfterNewerPackageList(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "6"))
@@ -165,6 +167,7 @@ func TestProposalVerifiedOnlyAfterNewerPackageList(t *testing.T) {
 }
 
 func TestProposalStillVulnerableNotRetried(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "6"), fnd("CVE-2", "LOW", "6"))
@@ -188,6 +191,7 @@ func TestProposalStillVulnerableNotRetried(t *testing.T) {
 }
 
 func TestProposalApprovalGuards(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "6"))
@@ -231,6 +235,7 @@ func TestProposalApprovalGuards(t *testing.T) {
 }
 
 func TestProposalStaleAndOrphan(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "6"))
@@ -270,6 +275,7 @@ func TestProposalStaleAndOrphan(t *testing.T) {
 }
 
 func TestProposalAISummaryNullable(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "6"))
 	p := e.only(t)
@@ -286,6 +292,7 @@ func TestProposalAISummaryNullable(t *testing.T) {
 
 // Analysis-only: findings that vanish without a newer package list prove nothing.
 func TestAnalysisOnlyOlderPackageListIsNoProof(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	e.s.SetAnalysisOnly(true)
 	ctx := context.Background()
@@ -306,6 +313,7 @@ func TestAnalysisOnlyOlderPackageListIsNoProof(t *testing.T) {
 }
 
 func TestAnalysisOnlyVerifiedFixedAfterNewerScan(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	e.s.SetAnalysisOnly(true)
 	ctx := context.Background()
@@ -338,6 +346,7 @@ func TestAnalysisOnlyVerifiedFixedAfterNewerScan(t *testing.T) {
 
 // A remaining CVE that lost its fix is not fixed.
 func TestAnalysisOnlyNoFixIsNotVerified(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	e.s.SetAnalysisOnly(true)
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "6"))
@@ -350,6 +359,7 @@ func TestAnalysisOnlyNoFixIsNotVerified(t *testing.T) {
 
 // Without analysis-only mode an open proposal whose CVEs vanish stays superseded.
 func TestOpenProposalGoneIsSupersededWhenApprovalsExist(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	e.scan(t, "a", fnd("CVE-1", "HIGH", "6"))
 	e.advance(time.Hour)

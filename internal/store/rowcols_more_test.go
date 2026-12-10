@@ -54,6 +54,7 @@ func TestOpenGroupsByPackageCopyEqualsTables(t *testing.T) {
 // TestFeedMemoFollowsFeedWrites: the memory of the feed values sees every write of the tables kev and epss,
 // also a plain SQL write.
 func TestFeedMemoFollowsFeedWrites(t *testing.T) {
+	t.Parallel()
 	s := cveWorld(t)
 	ctx := context.Background()
 	ids := []string{"CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003", "CVE-2026-4242"}

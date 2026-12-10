@@ -44,6 +44,7 @@ func directHostActNow(t *testing.T, s *Store) map[string]int {
 // the direct count, through scans, feed writes, assessments (host and image), an expiry, a failed
 // scan and a prune.
 func TestHostActNowEqualsTheDirectCount(t *testing.T) {
+	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
 	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{
@@ -154,6 +155,7 @@ func TestHostActNowEqualsTheDirectCount(t *testing.T) {
 
 // the plan of the host part reads the small tables: no scan of the finding rows
 func TestHostActNowPlans(t *testing.T) {
+	t.Parallel()
 	s := open(t)
 	act := actNowSet(0.5)
 	for name, q := range map[string]string{

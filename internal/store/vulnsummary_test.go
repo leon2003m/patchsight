@@ -33,6 +33,7 @@ func summaryRows(t *testing.T, s *Store, where string) int {
 // The derived tables of /vulns equal a recomputation from the rows after every
 // kind of write.
 func TestAggregatesEqualRecomputation(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	verifyAggregates(t, s, "after the world was built")
@@ -186,6 +187,7 @@ func perfSnapshots(t *testing.T, s *Store) []HostSnapshot {
 // A scope never reads another tenant's summary rows, and the rows of hosts
 // without a tenant only through the * scope.
 func TestSummaryTenantCopyFollowsHosts(t *testing.T) {
+	t.Parallel()
 	s := perfWorld(t)
 	ctx := context.Background()
 	// every row's sc is '*' or the tenant of at least one host that has that CVE

@@ -9,6 +9,7 @@ import (
 )
 
 func TestPaletteCookieSet(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	e.srv.cookieSecure = true
 	e.h = e.srv.Handler()
@@ -43,6 +44,7 @@ func TestPaletteCookieSet(t *testing.T) {
 }
 
 func TestPaletteControlAndAttribute(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	body := do(e, "GET", "/hosts", viewer, nil).Body.String()
 	if strings.Contains(body, "data-palette") {
@@ -122,6 +124,7 @@ func classicBlocks(t *testing.T) (light, dark, autoDark map[string]string) {
 }
 
 func TestClassicPaletteCoversEveryToken(t *testing.T) {
+	t.Parallel()
 	defLight, defDark := cssBlock(t, ":root {"), cssBlock(t, `:root[data-theme="dark"] {`)
 	clLight, clDark, clAuto := classicBlocks(t)
 	for _, c := range []struct {
@@ -160,6 +163,7 @@ func contrast(t *testing.T, a, b string) float64 {
 }
 
 func TestClassicPaletteContrast(t *testing.T) {
+	t.Parallel()
 	defLight, defDark := cssBlock(t, ":root {"), cssBlock(t, `:root[data-theme="dark"] {`)
 	clLight, clDark, _ := classicBlocks(t)
 	for name, c := range map[string]struct{ def, cls map[string]string }{"light": {defLight, clLight}, "dark": {defDark, clDark}} {

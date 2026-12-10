@@ -1,7 +1,7 @@
 #!/bin/bash
 # Self-test: a failed call inside an agent script fails the run and the script
 # prints no "#pw-v1" header (so PatchSight reads "not covered", never a valid
-# empty or partial list). Fake docker and find on PATH, no real runtime needed:
+# empty or partial list). Fake curl and find on PATH, no real runtime needed:
 #   bash lab/scripts/test-pw-agent-failures.sh
 set -uo pipefail
 here=$(dirname -- "$(readlink -f -- "$0")")
@@ -23,26 +23,33 @@ check() {
   fi
 }
 
-# docker: the daemon answers "container ls" with an error
-printf '#!/bin/sh\necho "Cannot connect to the Docker daemon" >&2\nexit 1\n' >"$d/bin/docker"
-chmod +x "$d/bin/docker"
-check "docker ls fails" fail "$d/bin" pw-docker-containers.sh
-
-# docker: ls works, inspect fails midway (partial output must not carry a header)
-mkdir -p "$d/bin2"
-cat >"$d/bin2/docker" <<'EOT'
+# docker: fake curl answers the two list calls of the proxy (legacy unix:// path, so no real
+# socket is needed). FAKE_C / FAKE_I: answer for /containers/json and /images/json, "FAIL" = error.
+fakecurl() {  # fakecurl <dir> <containers answer> <images answer>
+  mkdir -p "$1"
+  cat >"$1/curl" <<EOT
 #!/bin/sh
-case "$2" in
-  ls) echo abc123 ;;
-  inspect) printf 'a\037img\037sha\037\037running\n'; exit 1 ;;
+for a; do u=\$a; done
+case "\$u" in
+  */containers/json*) a='$2' ;;
+  */images/json*) a='$3' ;;
+  *) echo "unexpected call \$u" >&2; exit 22 ;;
 esac
+[ "\$a" = FAIL ] && { echo "curl: (7) Couldn't connect" >&2; exit 7; }
+printf '%s\n' "\$a"
 EOT
-chmod +x "$d/bin2/docker"
-check "docker inspect fails midway" fail "$d/bin2" pw-docker-containers.sh
-
-# docker: healthy and empty
-printf '#!/bin/sh\nexit 0\n' >"$d/ok/docker"; chmod +x "$d/ok/docker"
+  chmod +x "$1/curl"
+}
+export PW_DOCKER_SOCK=$d/none/docker.sock PW_DOCKER_HOST=unix:///nonexistent/docker.sock
+fakecurl "$d/bin" FAIL '[]'
+check "docker container list fails" fail "$d/bin" pw-docker-containers.sh
+fakecurl "$d/bin2" '{"message":"oops"}' '[]'
+check "docker container list is not a list" fail "$d/bin2" pw-docker-containers.sh
+fakecurl "$d/bin4" '[{"Names":["/a"],"Image":"x:1","ImageID":"sha256:'"$(printf 'a%.0s' {1..64})"'","State":"running"}]' FAIL
+check "docker image list fails (rows without digest)" ok "$d/bin4" pw-docker-containers.sh
+fakecurl "$d/ok" '[]' '[]'
 check "docker empty list" ok "$d/ok" pw-docker-containers.sh
+unset PW_DOCKER_SOCK PW_DOCKER_HOST
 
 # unmanaged-files: a find that fails for another reason than an unreadable entry (a Permission
 # denied on a depth-1 entry is tolerated, see test-pw-unmanaged-files.sh)

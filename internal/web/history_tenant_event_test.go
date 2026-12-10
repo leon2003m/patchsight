@@ -8,6 +8,7 @@ import (
 )
 
 func TestHistEventTenantIDsOnlyForGlobalScope(t *testing.T) {
+	t.Parallel()
 	e := store.HistEvent{Kind: "tenant", Subject: "tenant-a-secret", Detail: "tenant-b"}
 	r := histEventRowOf(e, false)
 	if strings.Contains(r.Detail+r.Subject, "tenant-a-secret") || r.Kind != "tenant changed" {

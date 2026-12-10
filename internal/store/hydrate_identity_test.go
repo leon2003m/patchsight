@@ -8,6 +8,7 @@ import (
 // A finding group rowid can be reused by another host between the page pick
 // and the hydrate read: such a row must be dropped, not shown.
 func TestHydrateRowsDropsReusedRowid(t *testing.T) {
+	t.Parallel()
 	e := combinedEnv(t)
 	ctx := context.Background()
 	var id int64
@@ -40,6 +41,7 @@ func TestHydrateRowsDropsReusedRowid(t *testing.T) {
 
 // The same for container pairs: the image finding rowid is reused.
 func TestHydrateRowsDropsReusedImageFinding(t *testing.T) {
+	t.Parallel()
 	e := combinedEnv(t)
 	ctx := context.Background()
 	var id int64

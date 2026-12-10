@@ -16,6 +16,7 @@ import (
 // tenant sees only that tenant's hosts, and an id none of the visible hosts has
 // is a 404 (the same page as an unknown id: nothing is revealed).
 func TestCVEDetailPageAndScope(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	b := do(e.env, "GET", "/cves/CVE-2026-2000", uGViewer, nil)
 	if b.Code != 200 {
@@ -122,6 +123,7 @@ func TestEveryCVEIDLinksToItsPage(t *testing.T) {
 // A CVE without any open finding in scope but with a record in the history is a page
 // with a state line, not a dead end; with no record in scope it stays a 404.
 func TestCVEDetailFixedCVEFromHistory(t *testing.T) {
+	t.Parallel()
 	e := newHistEnv(t)
 	e.srv.history = true // the History link and nav entry
 	e.h = e.srv.Handler()

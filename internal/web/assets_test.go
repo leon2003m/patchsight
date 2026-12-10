@@ -7,6 +7,7 @@ import (
 )
 
 func TestAssetsPageScopeAndState(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	for name, tc := range map[string]struct {
 		h         http.Header
@@ -47,6 +48,7 @@ func TestAssetsPageScopeAndState(t *testing.T) {
 }
 
 func TestAssetsOffHasNoRouteAndNoNav(t *testing.T) {
+	t.Parallel()
 	e := setup(t, false)
 	if w := do(e, "GET", "/assets", admin, nil); w.Code != http.StatusNotFound {
 		t.Errorf("assets off: %d, want 404", w.Code)
@@ -57,6 +59,7 @@ func TestAssetsOffHasNoRouteAndNoNav(t *testing.T) {
 }
 
 func TestAssetsNavLinkWhenOn(t *testing.T) {
+	t.Parallel()
 	e := newLeakEnv(t)
 	if b := do(e.env, "GET", "/hosts", uGViewer, nil).Body.String(); !strings.Contains(b, `href="/assets"`) {
 		t.Error("nav link missing with the feature on")

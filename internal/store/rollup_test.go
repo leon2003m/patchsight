@@ -81,6 +81,7 @@ func codeExec(id, sev, fixed string, remote bool) Finding {
 // rollup equals a recomputation from the rows, and the pages read from it show
 // exactly what they show without it.
 func TestHostRollupEqualsRecomputation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := imageEnv(t) // a1, a2 (tenant a), b1 (tenant b), n1 (none); one image on a1, a2, b1
 	clock := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
@@ -239,6 +240,7 @@ func TestHostRollupEqualsRecomputation(t *testing.T) {
 // hosts, also when the host page narrows the scope to one host, and a host of
 // another tenant or without tenant is never computed or returned for it.
 func TestHostRollupTenantScope(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := imageEnv(t)
 	for _, tc := range []struct {
@@ -305,6 +307,7 @@ func TestHostRollupTenantScope(t *testing.T) {
 // critical split of a host (a no-fix critical of a third-party package is
 // lowered until the CVE is on KEV), so it must rewrite the rollup.
 func TestHostRollupKEVMovesThirdPartyCritical(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := open(t)
 	s.SetThirdPartyRepos(true)

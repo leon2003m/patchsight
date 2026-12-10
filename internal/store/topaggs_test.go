@@ -11,6 +11,7 @@ import (
 // TestTopAggsEqualsTheSortedPrefix: the rows of a page cut from topAggs are the rows of a full sort, for every sort, both
 // directions and page sizes below and above a quarter of the rows.
 func TestTopAggsEqualsTheSortedPrefix(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(1))
 	mk := func(n int) []*cveAgg {
 		as := make([]*cveAgg, n)

@@ -32,6 +32,7 @@ func finding(asset, cve, state, hash string) AssetFinding {
 }
 
 func TestAssetReviewValidationScopeAndAudit(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, _ := reviewStore(t)
 	if err := s.ReplaceAssetFindings(ctx, "a", []AssetFinding{finding("a", "CVE-1", AssetAffected, "h1")}); err != nil {
@@ -79,6 +80,7 @@ func TestAssetReviewValidationScopeAndAudit(t *testing.T) {
 }
 
 func TestAssetReviewsAreAppendOnlyLatestWins(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, clock := reviewStore(t)
 	_ = s.ReplaceAssetFindings(ctx, "a", []AssetFinding{finding("a", "CVE-1", AssetAffected, "h1")})
@@ -131,6 +133,7 @@ func TestAssetReviewsAreAppendOnlyLatestWins(t *testing.T) {
 }
 
 func TestAssetFindingEventsOncePerPair(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, clock := reviewStore(t)
 	events := func() []AssetEvent {
@@ -188,6 +191,7 @@ func TestAssetFindingEventsOncePerPair(t *testing.T) {
 }
 
 func TestAssetCursorStartsAtTheEnd(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, _ := reviewStore(t)
 	_ = s.ReplaceAssetFindings(ctx, "a", []AssetFinding{finding("a", "CVE-1", AssetAffected, "h")})
@@ -210,6 +214,7 @@ func TestAssetCursorStartsAtTheEnd(t *testing.T) {
 }
 
 func TestReviewDueFlagAndEvents(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, clock := reviewStore(t)
 	now := *clock
