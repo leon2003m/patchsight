@@ -41,7 +41,7 @@ func (s *Store) verifyImageFacts(ctx context.Context, tx *sql.Tx, cmp func(name,
 	if err := exec(`CREATE TEMP TABLE chk_pair AS SELECT c.host host, COALESCE(h.tenant_id,'') t, i.vuln_id v, ` + tierRankSQL("i.") + ` tier, ` + sevRankSQL("i.severity") + ` sev,
  CASE WHEN i.fixed_version<>'' THEN 2 ELSE 0 END kind, i.remote_unauth rem, i.attack_vector vec, i.impact imp, i.severity severity, i.fixed_version<>'' hf
 FROM containers c JOIN hosts h ON h.name=c.host JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1 JOIN image_findings i ON i.digest=c.image_digest
-WHERE c.scan_ref<>''`); err != nil { // #nosec G202 -- constant SQL fragments
+WHERE c.ref_ok=1`); err != nil { // #nosec G202 -- constant SQL fragments
 		return err
 	}
 	// digest_counts

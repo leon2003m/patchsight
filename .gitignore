@@ -6,7 +6,8 @@
 
 # runtime data and secrets
 /data/
-/secrets/
+# secrets/ at any depth (deploy/init.sh writes them outside the repository, but a local copy must not be added)
+secrets/
 *.db
 *.db-wal
 *.db-shm
@@ -14,7 +15,13 @@
 /config.toml
 *.key
 *.pem
+*.p12
+credentials*.json
 .env
+.env.*
+# examples and lab fixtures without secrets stay tracked
+!.env.example
+!lab/targets/stacks/demo/.env
 
 # lab/auth runtime secrets
 lab/auth/.secrets/

@@ -1,0 +1,7 @@
+# PatchSight root helper (optional, off by default). Install as /etc/sudoers.d/patchsight-root-read,
+# mode 0440, owner root, and check it with: visudo -cf /etc/sudoers.d/patchsight-root-read
+# The user zabbix may run ONE root-owned, read-only script. The empty "" after the path means: no
+# argument is allowed. The script takes its directory list from /etc/patchsight/root-read.paths.
+# Do not widen this rule (no wildcard, no other script, no argument). See docs/INSTALL.md, "Root helper".
+Defaults!/usr/local/lib/patchsight/pw-root-read.sh !requiretty, env_reset, secure_path="/usr/bin:/bin"
+zabbix ALL=(root) NOPASSWD: /usr/local/lib/patchsight/pw-root-read.sh ""

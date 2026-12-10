@@ -422,6 +422,14 @@ func histEventRowOf(e store.HistEvent, global bool) histEventRow {
 			row.Window = "still open"
 		}
 		row.Detail = "state unknown, not clean, while the gap lasts"
+	case "churn_limit":
+		row.Kind = "change limit reached (changes merged)"
+		// a = stream (deb, lang) or "state" (reboot and OS events), b = rows of the day
+		if e.Subject == "state" {
+			row.Detail = e.Detail + " reboot or OS events today; later ones of the day replace the last one"
+		} else {
+			row.Detail = e.Detail + " package changes today; the inventory gap ends with the net changes of the next day"
+		}
 	case "deploy", "update", "stop":
 		if e.After > 0 && e.After < e.At {
 			row.Window = "between " + histTime(e.After) + " and " + histTime(e.At)

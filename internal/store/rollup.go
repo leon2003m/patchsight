@@ -330,7 +330,7 @@ func (s *Store) rollupImg(ctx context.Context, sc Scope, out map[string]*hostRol
 SELECT c.host, SUM(d.crit), SUM(d.high), SUM(d.med), SUM(d.low), SUM(d.unk), MAX(d.ce) FROM containers c
   JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1
   JOIN image_summary d ON d.digest=c.image_digest
-WHERE c.scan_ref<>''`+sc.hostEq("c.host")+` GROUP BY c.host`, sc.with()...) // #nosec G202 -- constant fragments
+WHERE c.ref_ok=1`+sc.hostEq("c.host")+` GROUP BY c.host`, sc.with()...) // #nosec G202 -- constant fragments
 	if err != nil {
 		return err
 	}

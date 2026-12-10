@@ -244,7 +244,7 @@ func (cs *contSide) fetchKeyedClasses(ctx context.Context, sortKey string, desc 
 	args := append(slices.Clone(a9), f.CVE)
 	digests := digestsOf(cs.edges)
 	const cols = `c.host,c.name,i.rowid,i.pkg,i.vuln_id,i.installed,i.tier_rank,i.sevrank,i.remote_unauth,i.impact_rank`
-	from := ` FROM image_findings i CROSS JOIN image_scans s ON s.digest=i.digest AND s.ok=1 CROSS JOIN containers c ON c.image_digest=i.digest AND c.scan_ref<>''`
+	from := ` FROM image_findings i CROSS JOIN image_scans s ON s.digest=i.digest AND s.ok=1 CROSS JOIN containers c ON c.image_digest=i.digest AND c.ref_ok=1`
 	hostCond := ` AND (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND ` + hostScopeSQL("c.host", "?9")
 	digestCol := "i.digest"
 	if searchCandidates("i", f.Query) != "" {

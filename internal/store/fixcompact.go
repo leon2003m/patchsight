@@ -88,7 +88,7 @@ func (s *Store) fixContainerPrep(ctx context.Context, sc Scope, host string, hos
 		}
 	}
 	slices.Sort(p.digests)
-	cr, err := queryAll(ctx, s.q(), `SELECT host,name,image_ref,compose_project FROM containers WHERE scan_ref<>'' AND host IN (SELECT value FROM json_each(?1))`,
+	cr, err := queryAll(ctx, s.q(), `SELECT host,name,image_ref,compose_project FROM containers WHERE ref_ok=1 AND host IN (SELECT value FROM json_each(?1))`,
 		func(r *sql.Rows, x *[4]string) error { return r.Scan(&x[0], &x[1], &x[2], &x[3]) }, jsonNames(setKeys(hostsJ)))
 	if err != nil {
 		return nil, err

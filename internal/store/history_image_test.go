@@ -49,9 +49,22 @@ func host(name string, cs ...inventory.Container) HostSnapshot {
 
 func (e *imgEnv) scan(dig string, limits []string, fs ...Finding) {
 	e.t.Helper()
-	if err := e.s.SaveImageScanLimits(e.ctx, dig, "r/x@"+dig, "db", 0, fs, limits); err != nil {
+	if err := e.s.SaveImageScanLimits(e.ctx, dig, e.scanRef(dig), "db", 0, fs, limits); err != nil {
 		e.t.Fatal(err)
 	}
+}
+
+// scanRef is the scan reference the containers of dig name (the fixtures use one per digest), so
+// that a scan proves it for every host (containers.ref_ok).
+func (e *imgEnv) scanRef(dig string) string {
+	var ref string
+	if err := e.s.db.QueryRow(`SELECT COALESCE(MIN(scan_ref),'') FROM containers WHERE image_digest=? AND scan_ref<>''`, dig).Scan(&ref); err != nil {
+		e.t.Fatal(err)
+	}
+	if ref == "" {
+		ref = "reg/x@" + dig
+	}
+	return ref
 }
 
 func (e *imgEnv) count(q string, args ...any) int { return histCount(e.t, e.s, q, args...) }
@@ -130,7 +143,7 @@ func TestHistoryImageLifecycle(t *testing.T) {
 	}
 	// failure: nothing closes, gap opens; the clean scan closes the gap
 	e.tick()
-	if err := e.s.SaveImageScanFailure(e.ctx, d1, "r/x@"+d1, "boom"); err != nil {
+	if err := e.s.SaveImageScanFailure(e.ctx, d1, e.scanRef(d1), "boom"); err != nil {
 		t.Fatal(err)
 	}
 	if n := e.count(`SELECT COUNT(*) FROM image_life WHERE closed_at IS NULL`); n != 2 {

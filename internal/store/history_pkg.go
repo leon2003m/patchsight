@@ -16,6 +16,16 @@ package store
 //     return could not be diffed exactly.
 //   - pkg_at is written together with the hashes (when a list is recorded); the
 //     window start of a diff is the packages_at of the old hosts row.
+//
+// Churn limit (the package list is chosen by the monitored host): a host with
+// MaxPkgChangesPerHostDay or more change rows on the current day gets no further
+// diff that day. Its next changed list opens an inventory gap (with a churn_limit
+// event, once per stream and day) and the first list of the next day closes the
+// gap with the net diff against the last recorded list. So the state at the start
+// and at the end of each gap is exact, and only the steps between are merged. A
+// diff that starts below the limit is always written in full, so one host writes
+// at most the limit plus one list diff per day. The reboot and OS events have
+// their own daily limit (stateEvent).
 
 import (
 	"context"
@@ -445,16 +455,55 @@ func (h *histPkgHook) hostFacts(hd *histHostDelta, w *histHostWork) error {
 		if *n.RebootRequired {
 			k = "reboot_on"
 		}
-		if _, err := h.event(w.id, k, "", ""); err != nil {
+		if err := h.stateEvent(w.id, k, "", "", "reboot_on", "reboot_off"); err != nil {
 			return err
 		}
 	}
 	if m.osPretty != "" && n.OS.Pretty != "" && m.osPretty != n.OS.Pretty {
-		if _, err := h.event(w.id, "os", m.osPretty, n.OS.Pretty); err != nil {
+		if err := h.stateEvent(w.id, "os", m.osPretty, n.OS.Pretty, "os", "os"); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// stateEvent writes a reboot or OS event under the daily churn limit. Below
+// MaxStateEventsPerHostDay events of the host on the current day it adds a row.
+// At the limit it moves the last event of the same group (the kinds g1 and g2)
+// of the day to this time, kind and new value, so the
+// first value (a) and the last state of the day stay correct, and it writes one
+// churn_limit event (a = "state") per host and day.
+func (h *histPkgHook) stateEvent(hostID int64, kind, a, b, g1, g2 string) error {
+	start := h.day * 86400
+	var n int
+	if err := h.tx.QueryRowContext(h.ctx, `SELECT COUNT(*) FROM host_events WHERE host_id=? AND at>=? AND kind IN ('reboot_on','reboot_off','os')`,
+		hostID, start).Scan(&n); err != nil {
+		return err
+	}
+	if n < h.s.hist.MaxStateEventsPerHostDay {
+		_, err := h.event(hostID, kind, a, b)
+		return err
+	}
+	res, err := h.tx.ExecContext(h.ctx, `UPDATE host_events SET at=?, kind=?, b=? WHERE id=(SELECT id FROM host_events WHERE host_id=? AND at>=? AND kind IN (?, ?) ORDER BY at DESC, id DESC LIMIT 1)`,
+		h.at, kind, b, hostID, start, g1, g2)
+	if err != nil {
+		return err
+	}
+	if k, err := res.RowsAffected(); err != nil {
+		return err
+	} else if k == 0 {
+		// the other group used up the limit: the first event of this group is a row
+		if _, err := h.event(hostID, kind, a, b); err != nil {
+			return err
+		}
+	}
+	var flagged int
+	if err := h.tx.QueryRowContext(h.ctx, `SELECT COUNT(*) FROM host_events WHERE host_id=? AND at>=? AND kind='churn_limit' AND a='state'`,
+		hostID, start).Scan(&flagged); err != nil || flagged > 0 {
+		return err
+	}
+	_, err = h.event(hostID, "churn_limit", "state", strconv.Itoa(n))
+	return err
 }
 
 // stream handles one list of one host: baseline, no change, diff, gap open or
@@ -471,30 +520,30 @@ func (h *histPkgHook) stream(w *histHostWork, stream string, good bool, mk func(
 		if inGap || (*oldHash == "" && stream == histStreamLang) {
 			return nil
 		}
-		last := w.pkgAt
-		if c := h.meta[w.oldName].pkgClock; c > 0 {
-			last = c
-		}
-		if *oldHash != "" {
-			if err := h.copyLastGood(w, stream); err != nil {
-				return err
-			}
-		}
-		id, err := h.event(w.id, "gap_inventory", stream, strconv.FormatInt(last, 10))
-		if err != nil {
-			return err
-		}
-		if h.gaps[w.id] == nil {
-			h.gaps[w.id] = map[string]histGap{}
-		}
-		h.gaps[w.id][stream] = histGap{id, last}
-		return nil
+		return h.openGap(w, stream, *oldHash != "")
 	}
 	record := func() {
 		*oldHash, w.pkgAt, w.dirty = hash, at, true
 	}
 	if !inGap && *oldHash == hash {
 		return nil
+	}
+	if *oldHash != "" {
+		// a diff or a gap recovery follows: apply the daily churn limit
+		used, err := h.pkgChangesToday(w.id)
+		if err != nil {
+			return err
+		}
+		if used >= h.s.hist.MaxPkgChangesPerHostDay {
+			if inGap {
+				return nil // stay in the gap until the next day
+			}
+			if err := h.openGap(w, stream, true); err != nil {
+				return err
+			}
+			_, err := h.event(w.id, "churn_limit", stream, strconv.Itoa(used))
+			return err
+		}
 	}
 	cur := mk()
 	switch {
@@ -551,6 +600,36 @@ func (h *histPkgHook) stream(w *histHostWork, stream string, good bool, mk func(
 		record()
 	}
 	return nil
+}
+
+// openGap opens an inventory gap of the stream. With keep, the stream's old list
+// (still in the tables) is copied to pkg_last_good for the recovery diff.
+func (h *histPkgHook) openGap(w *histHostWork, stream string, keep bool) error {
+	last := w.pkgAt
+	if c := h.meta[w.oldName].pkgClock; c > 0 {
+		last = c
+	}
+	if keep {
+		if err := h.copyLastGood(w, stream); err != nil {
+			return err
+		}
+	}
+	id, err := h.event(w.id, "gap_inventory", stream, strconv.FormatInt(last, 10))
+	if err != nil {
+		return err
+	}
+	if h.gaps[w.id] == nil {
+		h.gaps[w.id] = map[string]histGap{}
+	}
+	h.gaps[w.id][stream] = histGap{id, last}
+	return nil
+}
+
+// pkgChangesToday is the number of pkg_changes rows of the host on the current day.
+func (h *histPkgHook) pkgChangesToday(hostID int64) (int, error) {
+	var n int
+	err := h.tx.QueryRowContext(h.ctx, `SELECT COALESCE((SELECT pkg_changed FROM daily_host_activity WHERE day=? AND host_id=?), 0)`, h.day, hostID).Scan(&n)
+	return n, err
 }
 
 // The pkg_last_good rows of the lang stream are every kind that is not deb

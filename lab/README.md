@@ -52,11 +52,11 @@ The hostname is the container name, which is the Zabbix host name.) Their apt so
 `pw-demo=1.0`; the repo also offers 1.1.
 
 `pw-debian13` additionally runs Docker (Debian `docker.io` + compose v2) with two
-stacks under `/opt/docker`: `demo` (image `registry:5000/demo:${DEMO_VERSION}`,
-`.env` has `DEMO_VERSION=1.0`) and `socket-proxy` (tecnativa/docker-socket-proxy
-`v0.5.0`, on `127.0.0.1:2375` inside the target; INSECURE LEGACY, see `pw-docker-containers.sh` below). The
-agent's docker script reads `/etc/patchsight/docker-host` and uses that proxy, so
-the `zabbix` user is not in the docker group.
+stack under `/opt/docker`: `demo` (image `registry:5000/demo:${DEMO_VERSION}`,
+`.env` has `DEMO_VERSION=1.0`). The agent's docker scripts read the PatchSight Docker info service
+(`pw-docker-info.socket`, unix socket `/run/patchsight/docker.sock`, only the `zabbix` user can connect), the same
+service as in production. The image builds `cmd/pw-docker-info` in a build stage (named build context `src` = the
+repository root). The `zabbix` user is not in the docker group, and no generic Docker socket proxy runs.
 
 ## Layout
 
@@ -105,8 +105,8 @@ row-count comparison (all zero). The token file is only referenced from the temp
 ## Updating pinned images
 
 Every image is pinned to a version tag in `compose.yaml`, `targets/`, `aptrepo/Dockerfile`,
-`demo-image/Dockerfile`, `targets/stacks/socket-proxy/compose.yaml` and
-`scripts/trivy-db-update.sh`. To update: look up the new tag on Docker Hub, change it
+`demo-image/Dockerfile` and `scripts/trivy-db-update.sh`. The Go image of the build stage in `targets/Dockerfile`
+follows the root `Dockerfile`. To update: look up the new tag on Docker Hub, change it
 in those files (`grep -rn ':[0-9v]' compose.yaml targets aptrepo demo-image scripts`),
 then `make -C lab reset`. Never use `latest`. The Zabbix agent version follows the
 `zabbix-release` package of the 8.0 repo (latest 8.0.x at build time).
@@ -187,11 +187,9 @@ All are `bash`, `set -euo pipefail`, read-only, run as the unprivileged `zabbix`
   service (`cmd/pw-docker-info` with `agent/pw-docker-info.socket` and `.service`; socket
   `/run/patchsight/docker.sock`). It never returns container environment variables. The legacy source
   `/etc/patchsight/docker-host` (a generic Docker socket proxy, for example tecnativa or linuxserver
-  socket-proxy; lab: `tcp://127.0.0.1:2375`) is **insecure**: it leaks container secrets. The script
-  warns on stderr when it uses it. The lab target still uses the legacy proxy (tests cover that path).
-  To try the service in the lab: `make build-docker-info`, copy `bin/pw-docker-info` to
-  `/usr/local/lib/patchsight/` in `pw-debian13`, copy the two unit files to `/etc/systemd/system/`, and run
-  `systemctl enable --now pw-docker-info.socket`. Self-test: `bash scripts/test-pw-docker-info-service.sh`.
+  socket-proxy) is **insecure**: it leaks container secrets. The script
+  warns on stderr when it uses it. The lab target `pw-debian13` uses the service, not the legacy path.
+  Self-test of both paths: `bash scripts/test-pw-docker-info-service.sh`.
   A daemon that is unreachable makes the item *unsupported* instead of reporting an
   empty list. `image_digest` is the RepoDigest of the running image whose repository
   matches the image reference.

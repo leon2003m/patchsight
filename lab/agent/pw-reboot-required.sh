@@ -47,6 +47,16 @@
 # old version. So the answer is 1 when /usr/lib/modules has at least one kernel directory and none is
 # named like the running release (uname -r). A host with no module directory (a container) gives 0.
 #
+# Alpine Linux (no dpkg-query, rpm or pacman, the apk database /lib/apk/db/installed present): the
+# kernel package `linux-<flavour>` (linux-lts, linux-virt, linux-edge, linux-rpi ...) puts its modules
+# in /lib/modules/<release>, and `uname -r` is <pkgver>-<pkgrel>-<flavour> (the APKBUILDs of the aports
+# kernel packages build with LOCALVERSION "-$pkgrel-$_flavor"; package version 6.6.62-r0 of
+# linux-lts is the release 6.6.62-0-lts). A kernel upgrade changes the release name, and apk removes the
+# old module directory with the old package. So the script reads the database once (no apk call) and
+# answers 1 when some installed package owns a /lib/modules/<release> directory and none of them is
+# the running release (uname -r): a newer kernel is installed but not booted, or the booted kernel
+# has no package. A host with no such package (a container, or a kernel from outside apk) gives 0.
+#
 # Read-only, no root needed. Inputs are overridable for the test
 # (lab/scripts/test-pw-reboot-required.sh):
 #   PW_KERNEL_RELEASE            instead of `uname -r`
@@ -55,6 +65,7 @@
 #   PW_KERNEL_PACKAGES           file with lines "<status> <package> <version>"
 #                                (dpkg Status-Status) instead of dpkg-query
 #   PW_ARCH_MODULES              module directory of the Arch check (/usr/lib/modules); setting it selects that check
+#   PW_APK_DB                    apk database instead of /lib/apk/db/installed; setting it selects the Alpine check
 #   PW_REBOOT_REQUIRED_FILE      instead of /var/run/reboot-required
 #   PW_REBOOT_REQUIRED_PKGS      instead of /var/run/reboot-required.pkgs
 #   PW_VIRT_CONTAINER            container type instead of running pw-virt-container.sh ("" = unknown)
@@ -110,6 +121,15 @@ arch_kernel_stale() {
   if [ "$n" -eq 0 ] || [ "$found" -eq 1 ]; then echo 0; else echo 1; fi
 }
 
+# apk_kernel_stale RELEASE: prints 1 or 0 (see the header)
+apk_kernel_stale() {
+  local db=${PW_APK_DB:-/lib/apk/db/installed}
+  [ -r "$db" ] || return 1
+  awk -v rel="$1" '
+    /^F:lib\/modules\/[^\/]+$/ { n++; if (substr($0, 3) == "lib/modules/" rel) found = 1 }
+    END { if (n == 0 || found) print 0; else print 1 }' "$db"
+}
+
 # kernel_stale_rpm RELEASE: the same question on an RPM host (Red Hat family, SUSE): prints 1 or 0.
 # Installed kernel packages are kernel, kernel-core, kernel-default (SUSE), kernel-rt, kernel-uek ...
 # (several versions side by side). Each one is turned into the form `uname -r` has for it:
@@ -149,6 +169,10 @@ kernel_stale() {
   local rel=${PW_KERNEL_RELEASE:-}
   [ -n "$rel" ] || rel=$(uname -r 2>/dev/null) || return 1
   [ -n "$rel" ] || return 1
+  if [ -n "${PW_APK_DB:-}" ] || { [ -z "${PW_KERNEL_PACKAGES:-}" ] && [ -z "${PW_ARCH_MODULES:-}" ] && ! command -v dpkg-query >/dev/null 2>&1 && ! command -v rpm >/dev/null 2>&1 && ! command -v pacman >/dev/null 2>&1 && [ -e /lib/apk/db/installed ]; }; then
+    apk_kernel_stale "$rel"
+    return
+  fi
   if [ -n "${PW_ARCH_MODULES:-}" ] || { [ -z "${PW_KERNEL_PACKAGES:-}" ] && ! command -v dpkg-query >/dev/null 2>&1 && ! command -v rpm >/dev/null 2>&1 && command -v pacman >/dev/null 2>&1; }; then
     arch_kernel_stale "$rel"
     return 0

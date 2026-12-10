@@ -297,6 +297,16 @@ zabbix_export:
           tags:
             - tag: component
               value: patchsight
+        - uuid: 43c364abda7848f693c46db1cb86eccd
+          name: 'PatchSight: snaps, flatpaks and AppImages'
+          key: patchsight.sandboxed
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 1h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Snaps (snap list), flatpak applications (flatpak list --app) and AppImage files in /opt, /usr/local/bin, the Applications and .local/bin folders in every home folder, by pw-sandboxed.sh as the zabbix user, ZABBIX-KEYS (#pw-v1 sandboxed). Read only with [sandboxed] enabled in PatchSight. No CVE match: every application counts as not covered. Read-only.'
         - uuid: 64f513c3ff014fb49b34302e06e061d4
           name: 'PatchSight: kernel modules and NIC drivers'
           key: patchsight.kmod

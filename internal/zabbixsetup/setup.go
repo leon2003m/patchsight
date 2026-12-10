@@ -34,6 +34,44 @@ const (
 	StatusHostGroupName   = "PatchSight"
 )
 
+// Shipped template files and the flags that set another path.
+const (
+	InventoryTemplateFile = "patchsight-template.yaml"
+	StatusTemplateFile    = "patchsight-status-template.yaml"
+	inventoryTemplateFlag = "-inventory-template"
+	statusTemplateFlag    = "-status-template"
+)
+
+// executable returns the path of the running binary. The tests replace it.
+var executable = os.Executable
+
+// templateDirs are the folders, relative to the folder of the binary, that can hold the shipped
+// templates: bin/patchsight in a checkout (../lab/zabbix) and a binary in the root of the tree.
+var templateDirs = []string{filepath.Join("..", "lab", "zabbix"), filepath.Join("lab", "zabbix")}
+
+// shippedTemplate finds a shipped template file relative to the binary. It never looks in the
+// working directory: the file is imported with a Super admin token and linked to every host of
+// the groups, so a file that happens to be in the current folder must not be used without a word.
+func shippedTemplate(file, flag string) (string, error) {
+	exe, err := executable()
+	if err != nil {
+		return "", fmt.Errorf("%s is not set and the folder of the binary is unknown (%w): give the path of %s with %s", flag, err, file, flag)
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved // a symlink in a bin folder points to the binary in the checkout
+	}
+	var tried []string
+	for _, d := range templateDirs {
+		dir := filepath.Join(filepath.Dir(exe), d)
+		p := filepath.Join(dir, file)
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			return p, nil
+		}
+		tried = append(tried, dir)
+	}
+	return "", fmt.Errorf("%s is not set and %s is not in %s: give the path with %s", flag, file, strings.Join(tried, " or "), flag)
+}
+
 // ReadOnlyMethods are the only API methods that the role allows.
 var ReadOnlyMethods = []string{"host.get", "item.get", "history.get"}
 
@@ -51,8 +89,8 @@ type Options struct {
 	UpdatePassword  bool // write the status password macro again
 	UpdateTemplates bool // import the templates again when they exist
 
-	InventoryTemplate string // path of patchsight-template.yaml
-	StatusTemplate    string // path of patchsight-status-template.yaml
+	InventoryTemplate string // path of patchsight-template.yaml ("": the shipped file next to the binary)
+	StatusTemplate    string // path of patchsight-status-template.yaml ("": the shipped file next to the binary)
 	StatusHost        string // name of the status host
 	StatusUser        string // value of {$PW.STATUS.USER}
 }
@@ -129,11 +167,11 @@ func (s *setup) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	invID, err := s.template(ctx, InventoryTemplateName, s.o.InventoryTemplate)
+	invID, err := s.template(ctx, InventoryTemplateName, s.o.InventoryTemplate, InventoryTemplateFile, inventoryTemplateFlag)
 	if err != nil {
 		return err
 	}
-	statusTplID, err := s.template(ctx, StatusTemplateName, s.o.StatusTemplate)
+	statusTplID, err := s.template(ctx, StatusTemplateName, s.o.StatusTemplate, StatusTemplateFile, statusTemplateFlag)
 	if err != nil {
 		return err
 	}
@@ -198,7 +236,8 @@ func ConvertTemplate(text, version string) string {
 	return strings.Replace(text, "version: '8.0'", "version: '"+version+"'", 1)
 }
 
-func (s *setup) template(ctx context.Context, name, path string) (string, error) {
+// An empty path means the shipped file (shippedTemplate); flag names the option that sets the path.
+func (s *setup) template(ctx context.Context, name, path, file, flag string) (string, error) {
 	get := func() (string, error) {
 		t, err := s.a.one(ctx, "template.get", obj{"output": []string{"templateid"}, "filter": obj{"host": []string{name}}})
 		return str(t, "templateid"), err
@@ -211,7 +250,13 @@ func (s *setup) template(ctx context.Context, name, path string) (string, error)
 		s.note("template "+name, "exists")
 		return id, nil
 	}
-	src, err := os.ReadFile(path) // #nosec G304 -- the path is a flag of the operator
+	if path == "" {
+		if path, err = shippedTemplate(file, flag); err != nil {
+			return "", err
+		}
+		s.note("template file "+name, path)
+	}
+	src, err := os.ReadFile(path) // #nosec G304 -- the path is a flag of the operator or next to the binary
 	if err != nil {
 		return "", fmt.Errorf("read template file: %w", err)
 	}

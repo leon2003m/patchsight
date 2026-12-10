@@ -32,7 +32,7 @@ const seenChunk = 20000
 // selects (a condition on the containers c and the image findings i, starting with AND).
 func containerPairsSQL(sel string) string {
 	return `SELECT DISTINCT c.host,c.name,i.vuln_id,i.pkg FROM containers c JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1
- JOIN image_findings i ON i.digest=c.image_digest WHERE c.scan_ref<>''` + sel
+ JOIN image_findings i ON i.digest=c.image_digest WHERE c.ref_ok=1` + sel
 }
 
 // writeContainerSeen derives the dates of the container findings that pairs lists and
@@ -197,7 +197,7 @@ func (cs *contSide) fetchSeen(ctx context.Context, desc bool, k int) ([]pageRow,
 	d := dirSQL(desc)
 	q := `SELECT c.host,c.name,i.rowid,i.pkg,i.vuln_id,i.installed,i.tier_rank,i.sevrank,i.remote_unauth,i.impact_rank,cs.seen
 FROM container_seen cs INDEXED BY container_seen_seen
-JOIN containers c ON c.host=cs.host AND c.name=cs.cont AND c.scan_ref<>''
+JOIN containers c ON c.host=cs.host AND c.name=cs.cont AND c.ref_ok=1
 JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1
 JOIN image_findings i ON i.digest=c.image_digest AND i.vuln_id=cs.vuln_id AND i.pkg=cs.pkg
 WHERE (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND ` + hostScopeSQL("c.host", "?9") + cs.rowSQL() +
@@ -219,7 +219,7 @@ func (cs *contSide) fetchSeenUndated(ctx context.Context, k int) ([]pageRow, err
 	_, a9 := f.where(false)
 	args := append(slices.Clone(a9), f.CVE)
 	q := `SELECT c.host,c.name,i.rowid,i.pkg,i.vuln_id,i.installed,i.tier_rank,i.sevrank,i.remote_unauth,i.impact_rank
-FROM image_findings i CROSS JOIN image_scans s ON s.digest=i.digest AND s.ok=1 CROSS JOIN containers c ON c.image_digest=i.digest AND c.scan_ref<>''
+FROM image_findings i CROSS JOIN image_scans s ON s.digest=i.digest AND s.ok=1 CROSS JOIN containers c ON c.image_digest=i.digest AND c.ref_ok=1
 WHERE (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND ` + hostScopeSQL("c.host", "?9") + cs.rowSQL() +
 		` AND NOT EXISTS (SELECT 1 FROM container_seen cs WHERE cs.host=c.host AND cs.cont=c.name AND cs.vuln_id=i.vuln_id AND cs.pkg=i.pkg)
 ORDER BY i.tier_rank,i.sevrank,i.remote_unauth DESC,i.impact_rank,c.host,i.pkg,i.vuln_id,c.name,i.installed LIMIT ` + itoa(k+len(cs.ex)) // #nosec G202 -- fixed expressions

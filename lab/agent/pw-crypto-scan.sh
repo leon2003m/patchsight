@@ -12,7 +12,7 @@
 #   certfiles  certificate files on disk that web server configs and /etc/letsencrypt name
 #   openssl  openssl.cnf (MinProtocol, CipherString, SECLEVEL, ...) and the crypto-policies name
 #
-# Cheap and bounded: at most MAX_PORTS ports, MAX_HS handshakes in all and HS_PORT per port, every call
+# Cheap and bounded: at most MAX_PORTS listening endpoints (address and port; "ports_total" counts them), MAX_HS handshakes in all and HS_PORT per port, every call
 # has a time limit. It sends only TLS handshakes to ports of this host (127.0.0.1 or the address the
 # port listens on), never logs in and never changes anything. A part that cannot be read is listed in
 # "errors"; PatchSight then shows the host as not covered for that part, never as clean.
@@ -39,6 +39,21 @@ TMO=${PW_CRYPTO_TIMEOUT:-5}
 MAX_SUITES=80
 MAX_CERTFILES=30
 SECZERO='ALL:COMPLEMENTOFALL:@SECLEVEL=0'
+
+# Result file access: root and the group of the Zabbix agent user only (mode 0640). The agent user is
+# "zabbix" on Debian, RHEL and Alpine packages; PW_AGENT_GROUP or PW_AGENT_USER (for example in
+# /etc/patchsight/crypto-scan.env) name another one. When no group is found the file stays root-only (0600)
+# and the item becomes unsupported (unknown), never world-readable.
+restrict_file() {
+  local f=$1 g=${PW_AGENT_GROUP:-}
+  if [ -z "$g" ]; then g=$(id -gn "${PW_AGENT_USER:-zabbix}" 2>/dev/null) || g=""; fi
+  if [ -n "$g" ] && chgrp -- "$g" "$f" 2>/dev/null; then
+    chmod 0640 -- "$f"
+  else
+    echo "warning: no agent group found (set PW_AGENT_GROUP): $f stays root-only, the Zabbix item will be unsupported" >&2
+    chmod 0600 -- "$f"
+  fi
+}
 
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf -- "$tmp"' EXIT
@@ -243,10 +258,11 @@ tls_sep=""
 untested=()
 ports_total=0
 ports_skipped=0
+skipped_list=""
 ports_tested=0
 plain_ports=()
 
-# listening ports: "port addr" lines, wildcard = "*"
+# listening endpoints: "port addr" lines, wildcard = "*"
 list_ports() {
   if [ -n "${PW_CRYPTO_PORTS:-}" ]; then
     local e
@@ -376,7 +392,7 @@ probe_port() {
     fi
   fi
   if [ "$status" = notls ]; then
-    plain_ports+=("$port")
+    case " ${plain_ports[*]:-} " in *" $port "*) ;; *) plain_ports+=("$port") ;; esac
     return 0
   fi
   local vl="" vsep="" gl="" x
@@ -389,19 +405,28 @@ probe_port() {
 tls_error=""
 if [ "$have_ossl" -eq 1 ]; then
   if list_ports >"$tmp/ports.txt"; then
-    sort -un -k1,1 "$tmp/ports.txt" >"$tmp/ports.u"
+    # one line per distinct endpoint (address AND port): two listeners on one port, for example
+    # 127.0.0.1:8443 and 10.0.0.5:8443, are two different services and are both tested
+    sort -u -k1,1n -k2,2 "$tmp/ports.txt" >"$tmp/ports.u"
     while read -r p a; do
       [ -n "$p" ] || continue
       ports_total=$((ports_total + 1))
       skip=0
       for sp in "${sshd_ports[@]}"; do [ "$sp" = "$p" ] && skip=1; done
       [ "$skip" -eq 0 ] || continue
-      if [ "$ports_total" -gt "$MAX_PORTS" ]; then ports_skipped=$((ports_skipped + 1)); continue; fi
-      if [ "$hs" -ge "$MAX_HS" ]; then ports_skipped=$((ports_skipped + 1)); continue; fi
+      if [ "$ports_total" -gt "$MAX_PORTS" ] || [ "$hs" -ge "$MAX_HS" ]; then
+        ports_skipped=$((ports_skipped + 1))
+        if [ "$ports_skipped" -le 10 ]; then skipped_list="$skipped_list${skipped_list:+, }$a:$p"; fi
+        continue
+      fi
       ports_tested=$((ports_tested + 1))
       probe_port "$p" "$a"
     done <"$tmp/ports.u"
-    if [ "$ports_skipped" -gt 0 ]; then note_error "tls: $ports_skipped listening port(s) not tested (limit of ports or handshakes reached)"; fi
+    if [ "$ports_skipped" -gt 0 ]; then
+      first10=""
+      if [ "$ports_skipped" -gt 10 ]; then first10=", first 10"; fi
+      note_error "tls: $ports_skipped listening endpoint(s) not tested (limit of endpoints or handshakes reached$first10): $skipped_list"
+    fi
   else
     tls_error="ss not found or failed: listening ports unknown"
     note_error "tls: $tls_error"
@@ -443,4 +468,4 @@ mkdir -p -- "$(dirname -- "$OUT")" || exit 1
   printf '"certfiles":[%s],"errors":%s}\n' "$certfiles" "$(jarr "${errors[@]}")"
 } >"$tmp/out.json" || exit 1
 [ -s "$tmp/out.json" ] || exit 1
-cat -- "$tmp/out.json" >"$OUT.new" && chmod 0644 "$OUT.new" && mv -f -- "$OUT.new" "$OUT"
+(umask 077; cat -- "$tmp/out.json" >"$OUT.new") && restrict_file "$OUT.new" && mv -f -- "$OUT.new" "$OUT"

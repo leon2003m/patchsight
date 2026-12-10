@@ -2,7 +2,7 @@ GO ?= go
 BIN := bin/patchsight
 FUZZTIME ?= 10s
 
-.PHONY: build build-docker-info test vet lint sec sec-tools deadcode dupl export-check config-keys zabbix70 zabbix70-check init-test fuzz-short check public-export
+.PHONY: build build-docker-info test vet lint sec sec-tools vendor-check deadcode dupl export-check config-keys zabbix70 zabbix70-check init-test fuzz-short check public-export
 
 build:
 	CGO_ENABLED=0 $(GO) build -mod=vendor -trimpath -o $(BIN) ./cmd/patchsight
@@ -50,6 +50,15 @@ sec-tools:
 	GOFLAGS= go install golang.org/x/tools/cmd/deadcode@$(DEADCODE_VER)
 	GOFLAGS= go install github.com/mibk/dupl@$(DUPL_VER)
 	GOFLAGS= go install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VER)
+
+# vendor/ must be exactly what `go mod vendor` makes from go.mod and go.sum. -mod=vendor compares only
+# vendor/modules.txt, so a changed file in vendor/ would build without a warning. Needs the module
+# download (network or module cache), so the CI runs it and `make check` does not.
+vendor-check:
+	GOFLAGS= $(GO) mod verify
+	GOFLAGS= $(GO) mod vendor
+	@out=$$(git status --porcelain --untracked-files=all -- vendor go.mod go.sum); \
+	  if [ -n "$$out" ]; then echo "vendor/ does not match go.mod and go.sum (run go mod vendor):" >&2; echo "$$out" >&2; exit 1; fi
 
 # Blocking: functions unreachable from cmd/... must match ci/deadcode.baseline; a new one fails.
 deadcode:
@@ -106,6 +115,7 @@ playbook-ci:
 # Distro integration test for playbooks/ (NOT part of check): runs os-update.yml, reboot.yml and
 # package-remove.yml against official distro containers (pinned tags) with the docker connection
 # plugin from a pinned ansible runner. Needs docker, network and the docker socket; heavy.
+# The socket is root on the host: manual target only, never on a shared CI runner.
 # Run one distro: make playbook-distro-test DISTROS="debian-trixie alpine-324". See docs/PLAYBOOKS.md.
 DISTROS ?=
 .PHONY: playbook-distro-test

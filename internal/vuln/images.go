@@ -176,8 +176,17 @@ func (s *ImageScanner) Once(ctx context.Context) {
 		s.Log.Error("list multi-repository digests", "err", merr)
 		multi = nil
 	}
+	todo, terr := s.Store.ImageTodoDigests(ctx, now().Unix())
+	if terr != nil {
+		s.Log.Error("list untried image references", "err", terr)
+	}
 	due := func(t store.ImageTarget) bool {
 		if !t.Known {
+			return true
+		}
+		if !t.OK && todo[t.Digest] {
+			// A reference that no attempt has tried yet (or whose wait is over): try it
+			// now, not at the digest-wide retry time of an earlier failure.
 			return true
 		}
 		at, _ := time.Parse(time.RFC3339Nano, t.ScannedAt)
@@ -203,20 +212,24 @@ func (s *ImageScanner) Once(ctx context.Context) {
 			return
 		}
 		start := now()
-		// The repository of a scan reference is chosen by the host. Try the other
-		// distinct references of the digest before recording a failure (bounded).
-		refs := []string{t.Ref}
-		if others, oerr := s.Store.ImageScanRefs(ctx, t.Digest, maxRefsPerDigest+1); oerr == nil {
-			for _, r := range others {
-				if r != t.Ref && len(refs) < maxRefsPerDigest {
-					refs = append(refs, r)
-				}
+		// The repository of a scan reference is chosen by the host. Try one reference
+		// of every host before a second one of any host (bounded per pass). A
+		// reference that failed waits for its retry time and is skipped meanwhile.
+		refs, more := []string{t.Ref}, false
+		if others, oerr := s.Store.ImageScanRefs(ctx, t.Digest, maxRefsPerDigest+1, now().Unix()); oerr == nil {
+			refs, more = others, len(others) > maxRefsPerDigest
+			if more {
+				refs = refs[:maxRefsPerDigest]
 			}
+		}
+		if len(refs) == 0 {
+			continue // every reference of the digest waits for its retry time
 		}
 		var rep Report
 		var limits []string
 		var source string
 		var err error
+		var lastMsg string
 		for i, ref := range refs {
 			if i > 0 && ctx.Err() != nil {
 				break
@@ -226,30 +239,36 @@ func (s *ImageScanner) Once(ctx context.Context) {
 				t.Ref = ref
 				break
 			}
+			if ctx.Err() != nil {
+				return // shutdown: not a failure of the reference
+			}
+			t.Ref = ref
+			msg := s.failureMessage(err, ref)
+			lastMsg = msg
+			wait := retryAfter
+			if strings.HasPrefix(msg, NotFoundPrefix) || strings.HasPrefix(msg, store.NotInRegistryPrefix) {
+				wait = notFoundRetryAfter
+			}
+			if ferr := s.Store.SaveImageRefFailure(ctx, t.Digest, ref, msg, now().Add(wait).Unix()); ferr != nil {
+				s.Log.Error("save image reference failure", "ref", ref, "err", ferr)
+			}
 			if i+1 < len(refs) {
 				s.Log.Warn("image scan failed, trying another reference of the digest", "ref", ref, "err", err)
 			}
 		}
 		if err == nil {
-			err = s.Store.SaveImageScanSource(ctx, t.Digest, t.Ref, db.Version(), source, rep.Rejected, rep.Findings, limits)
-		}
-		if err != nil {
-			msg := err.Error()
-			if IsNotFound(err) {
-				// The digest is not at the registry (or the pull-through proxy's
-				// upstream): not scanned, retried rarely. Not a scanner fault.
-				msg = NotFoundPrefix + ": " + msg
-				s.Log.Warn("image digest not found at the registry: not scanned", "ref", t.Ref, "err", err)
-			} else if strings.HasPrefix(msg, store.NotInRegistryPrefix) {
-				// Harbor has no artifact (and no usable index) for the digest: a
-				// known state shown as "not in the registry", retried rarely.
-				s.Log.Warn("image digest not in Harbor: not scanned", "ref", t.Ref, "err", err)
-			} else if errors.Is(err, ErrHarborScanFailed) {
-				// Already logged at WARN, with the rescan result.
-			} else {
-				s.Log.Error("image scan failed", "ref", t.Ref, "err", err)
+			if serr := s.Store.SaveImageScanSource(ctx, t.Digest, t.Ref, db.Version(), source, rep.Rejected, rep.Findings, limits); serr != nil {
+				s.Log.Error("save image scan", "ref", t.Ref, "err", serr)
+				continue
 			}
-			if ferr := s.Store.SaveImageScanFailure(ctx, t.Digest, t.Ref, msg); ferr != nil {
+		} else {
+			if more && ctx.Err() == nil {
+				// A reference of the digest is still untried (beyond the bound of this
+				// pass): no digest-wide failure. The digest stays due, the next pass
+				// tries the rest.
+				continue
+			}
+			if ferr := s.Store.SaveImageScanFailure(ctx, t.Digest, t.Ref, lastMsg); ferr != nil {
 				s.Log.Error("save image scan failure", "ref", t.Ref, "err", ferr)
 			}
 			continue
@@ -261,6 +280,27 @@ func (s *ImageScanner) Once(ctx context.Context) {
 		s.Log.Info("image scan done", "ref", t.Ref, "findings", len(rep.Findings), "rejected", rep.Rejected, "limits", limits,
 			"took", now().Sub(start).Round(time.Millisecond))
 	}
+}
+
+// failureMessage is the error text stored for a failed scan, and it logs the failure
+// at the level of its kind.
+func (s *ImageScanner) failureMessage(err error, ref string) string {
+	msg := err.Error()
+	if IsNotFound(err) {
+		// The digest is not at the registry (or the pull-through proxy's
+		// upstream): not scanned, retried rarely. Not a scanner fault.
+		msg = NotFoundPrefix + ": " + msg
+		s.Log.Warn("image digest not found at the registry: not scanned", "ref", ref, "err", err)
+	} else if strings.HasPrefix(msg, store.NotInRegistryPrefix) {
+		// Harbor has no artifact (and no usable index) for the digest: a
+		// known state shown as "not in the registry", retried rarely.
+		s.Log.Warn("image digest not in Harbor: not scanned", "ref", ref, "err", err)
+	} else if errors.Is(err, ErrHarborScanFailed) {
+		// Already logged at WARN, with the rescan result.
+	} else {
+		s.Log.Error("image scan failed", "ref", ref, "err", err)
+	}
+	return msg
 }
 
 // maxRefsPerDigest bounds the scan references tried for one digest in a pass.

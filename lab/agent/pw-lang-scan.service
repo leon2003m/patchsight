@@ -9,14 +9,16 @@ ExecStart=/usr/local/lib/patchsight/pw-lang-scan.sh /var/lib/patchsight/lang.txt
 # Optional switches, for example PW_LANG_BINARIES=1 (read Go and Rust programs, see ZABBIX-KEYS)
 EnvironmentFile=-/etc/patchsight/lang-scan.env
 StateDirectory=patchsight
+# The directory is shared by the three scan units and stays 0755 (same mode in each unit). The result
+# files are 0640 root:<agent group> (the scripts set that), so the directory mode does not expose them.
 StateDirectoryMode=0755
 RuntimeMaxSec=1800
 Nice=19
 IOSchedulingClass=idle
 CPUSchedulingPolicy=idle
-# Root only to read 0700 home directories: DAC_READ_SEARCH, nothing else.
+# Root only to read 0700 home directories: DAC_READ_SEARCH; CAP_CHOWN only to give the result file to the agent group.
 User=root
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_CHOWN
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
@@ -37,4 +39,4 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
-UMask=0022
+UMask=0077

@@ -72,8 +72,8 @@ func ApplyReviews(views []AssetView, ov Overview, reviews []store.AssetReview, n
 			last = v.LastReview.At
 		}
 		// A confirmation of unmanaged software has no review timer: the admin
-		// who confirmed it is the review.
-		v.ReviewDue = v.Asset.Kind != store.UnmanagedAssetKind && store.ReviewDue(last, v.Asset.ReviewDays, now)
+		// who confirmed it is the review. A firmware mirror asset has none either: the host's own firmware version moves it.
+		v.ReviewDue = v.Asset.Kind != store.UnmanagedAssetKind && v.Asset.Kind != store.FirmwareAssetKind && store.ReviewDue(last, v.Asset.ReviewDays, now)
 		// A SaaS asset has no version by design (the vendor patches it). Every other asset
 		// without a usable version, set or not, counts: the matcher then lists CVEs to assess.
 		v.VersionUnknown = v.Asset.Kind != "saas" && !VersionUsable(v.Version)

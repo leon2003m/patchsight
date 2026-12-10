@@ -123,6 +123,13 @@ type webStore interface {
 	FirmwareChanges(ctx context.Context, sc store.Scope, host string, limit int) ([]store.FirmwareChange, error)
 	FirmwareHostDetail(ctx context.Context, sc store.Scope, host string) (store.FirmwareHost, []store.FirmwareRow, bool, error)
 	FirmwareInUse(ctx context.Context, sc store.Scope) (bool, error)
+	// Firmware CVE matching: reads, and the admin-scope writes (each with its audit entry).
+	ListFirmwareModelsScoped(ctx context.Context, sc store.Scope) ([]store.FirmwareModel, error)
+	FirmwareMatchCoverageScoped(ctx context.Context, sc store.Scope) (store.FirmwareCoverCounts, error)
+	FirmwareHostMatchesScoped(ctx context.Context, sc store.Scope, host string) (map[string]store.FirmwareHostMatch, error)
+	FirmwareModelFindingsScoped(ctx context.Context, sc store.Scope, tenant, kind, vendor, model string, limit int) ([]store.AssetFinding, error)
+	ConfirmFirmwareModelScoped(ctx context.Context, sc store.Scope, actor string, in store.FirmwareModelInput) error
+	RemoveFirmwareModelScoped(ctx context.Context, sc store.Scope, actor string, id int64) error
 	OpenGroupsByPackageScoped(ctx context.Context, sc store.Scope, query string, names []string) (map[string]int, error)
 	ContainerInventoryScoped(ctx context.Context, sc store.Scope, f store.ContainerFilter) (store.ContainerInventory, error)
 	ContainerListScoped(ctx context.Context, sc store.Scope, f store.ContainerListFilter) (store.ContainerList, error)
@@ -227,6 +234,8 @@ type Options struct {
 	Crypto bool
 	// Firmware shows the firmware page, the nav entry and the host card (firmware.enabled). Off: /firmware answers 404.
 	Firmware bool
+	// FirmwareMatch matches firmware to CVEs ([firmware] match_cves): the page /firmware/matching, the match on the host card.
+	FirmwareMatch bool
 	// SLA are the SLA limits in days (act-now, high, rest) of [sla]; nil = the clock is off and the UI
 	// shows no overdue part.
 	SLA *[store.SLATiers]int
@@ -284,42 +293,43 @@ type PlaybookAdvisor interface {
 
 // Server serves the UI.
 type Server struct {
-	store        webStore
-	tenants      []TenantAccess
-	runner       *rollout.Runner
-	log          *slog.Logger
-	adminGroup   string
-	viewerGroup  string
-	publicOrigin string
-	cookieSecure bool
-	logoutURL    string
-	vulnDB       func() vuln.DBStatus
-	refreshMax   time.Duration
-	started      time.Time // process start, for the never-refreshed case
-	approvals    bool
-	assets       bool
-	history      bool
-	crypto       bool
-	firmware     bool
-	sla          *[store.SLATiers]int
-	cryptoLibs   *cryptolibs.Set
-	knownRepos   *knownrepo.Set
-	assetsNVD    bool
-	assetsCSAF   map[string]bool
-	assetHosts   map[string]string
-	semaphoreURL string
-	playbook     PlaybookAdvisor
-	playbookRepo PlaybookRepoAdvisor
-	updateCover  UpdateCoverage
-	assessExpiry time.Duration
-	repoDetect   bool
-	updateCheck  bool
-	aiSuggest    bool
-	rank         proprank.Source
-	rankStatus   func(context.Context) (exploit.Status, error)
-	csrfKey      []byte
-	pages        map[string]*template.Template
-	static       http.Handler
+	store         webStore
+	tenants       []TenantAccess
+	runner        *rollout.Runner
+	log           *slog.Logger
+	adminGroup    string
+	viewerGroup   string
+	publicOrigin  string
+	cookieSecure  bool
+	logoutURL     string
+	vulnDB        func() vuln.DBStatus
+	refreshMax    time.Duration
+	started       time.Time // process start, for the never-refreshed case
+	approvals     bool
+	assets        bool
+	history       bool
+	crypto        bool
+	firmware      bool
+	firmwareMatch bool
+	sla           *[store.SLATiers]int
+	cryptoLibs    *cryptolibs.Set
+	knownRepos    *knownrepo.Set
+	assetsNVD     bool
+	assetsCSAF    map[string]bool
+	assetHosts    map[string]string
+	semaphoreURL  string
+	playbook      PlaybookAdvisor
+	playbookRepo  PlaybookRepoAdvisor
+	updateCover   UpdateCoverage
+	assessExpiry  time.Duration
+	repoDetect    bool
+	updateCheck   bool
+	aiSuggest     bool
+	rank          proprank.Source
+	rankStatus    func(context.Context) (exploit.Status, error)
+	csrfKey       []byte
+	pages         map[string]*template.Template
+	static        http.Handler
 }
 
 // New builds a Server.
@@ -331,7 +341,7 @@ func New(o Options) (*Server, error) {
 		store: o.Store, tenants: o.Tenants, runner: o.Runner, log: o.Log,
 		adminGroup: o.AdminGroup, viewerGroup: o.ViewerGroup,
 		cookieSecure: o.CookieSecure, logoutURL: cmp.Or(o.LogoutURL, "/oauth2/sign_out"), vulnDB: o.VulnDB, refreshMax: o.RefreshMaxAge, started: time.Now(), csrfKey: newKey(32),
-		assets: o.Assets, history: o.History, crypto: o.Crypto, firmware: o.Firmware, sla: o.SLA, cryptoLibs: cmp.Or(o.CryptoLibs, cryptolibs.Default()), knownRepos: cmp.Or(o.KnownRepos, knownrepo.Default()), assetsNVD: o.AssetsNVD, assetsCSAF: nameSet(o.AssetsCSAF), assetHosts: o.AssetHosts, approvals: o.Approvals, semaphoreURL: o.SemaphoreURL, playbook: o.Playbook, playbookRepo: o.PlaybookRepo, updateCover: o.UpdateCover, assessExpiry: o.AssessExpiry,
+		assets: o.Assets, history: o.History, crypto: o.Crypto, firmware: o.Firmware, firmwareMatch: o.Firmware && o.FirmwareMatch, sla: o.SLA, cryptoLibs: cmp.Or(o.CryptoLibs, cryptolibs.Default()), knownRepos: cmp.Or(o.KnownRepos, knownrepo.Default()), assetsNVD: o.AssetsNVD, assetsCSAF: nameSet(o.AssetsCSAF), assetHosts: o.AssetHosts, approvals: o.Approvals, semaphoreURL: o.SemaphoreURL, playbook: o.Playbook, playbookRepo: o.PlaybookRepo, updateCover: o.UpdateCover, assessExpiry: o.AssessExpiry,
 		repoDetect: o.RepoDetect, updateCheck: o.UpdateCheck, aiSuggest: o.AISuggest, rank: o.Rank, rankStatus: o.RankStatus, pages: map[string]*template.Template{},
 	}
 	if o.ReadStore != nil {
@@ -344,7 +354,7 @@ func New(o Options) (*Server, error) {
 		}
 		s.publicOrigin = u.Scheme + "://" + u.Host
 	}
-	for _, name := range []string{"start", "hosts", "host", "approvals", "vulns", "cve", "proposals", "proposal", "assess", "assess_bulk", "assets", "asset", "confirmations", "confirmation", "confirm_unmanaged", "packages", "package", "crypto_libs", "crypto_lib", "crypto", "crypto_endpoint", "firmware", "containers", "image", "overdue", "sources", "source", "host_vulns", "host_software", "host_containers", "host_facts", "history_host", "history_cve", "history_day", "history_changes", "history_trends", "history_overview", "history_package", "error"} {
+	for _, name := range []string{"start", "hosts", "host", "approvals", "vulns", "cve", "proposals", "proposal", "assess", "assess_bulk", "assets", "asset", "confirmations", "confirmation", "confirm_unmanaged", "packages", "package", "crypto_libs", "crypto_lib", "crypto", "crypto_endpoint", "firmware", "firmware_matching", "containers", "image", "overdue", "sources", "source", "host_vulns", "host_software", "host_containers", "host_facts", "history_host", "history_cve", "history_day", "history_changes", "history_trends", "history_overview", "history_package", "error"} {
 		t, err := template.New(name).Funcs(template.FuncMap{"lower": strings.ToLower, "pathesc": url.PathEscape, "deref": func(b *bool) bool { return *b }, "sub": func(a, b int) int { return a - b }, "add": func(a, b int) int { return a + b }, "mul": func(a, b int) int { return a * b }, "ts": tsLabel, "pstate": proposalStateLabel, "shortdigest": shortDigest, "wbr": wbr, "refsOf": refsOf, "ctrrow": ctrrow, "mod": func(a, b int) int { return a % b }, "min": func(a, b int) int { return min(a, b) },
 			"pct": func(f float64) string { return strconv.FormatFloat(f*100, 'f', 1, 64) + "%" },
 			// limittext: the fixed sentence for a scan limit code (never text from Trivy)
@@ -489,6 +499,7 @@ func (s *Server) render(w http.ResponseWriter, status int, page string, data pag
 	data.HistoryOn = s.history
 	data.CryptoOn = s.crypto
 	data.FirmwareOn = s.firmware
+	data.FirmwareMatchOn = s.firmwareMatch
 	data.AuditUnkeyed = !s.store.AuditKeyed()
 	data.AuditFailed = !s.store.AuditVerifiedOK()
 	if data.global {
@@ -545,7 +556,7 @@ func navFor(page string) string {
 		return "packages"
 	case "crypto", "crypto_endpoint", "crypto_libs", "crypto_lib":
 		return "crypto"
-	case "start", "packages", "containers", "sources", "assets", "approvals", "firmware":
+	case "start", "packages", "containers", "sources", "assets", "approvals", "firmware", "firmware_matching":
 		return page
 	}
 	return ""

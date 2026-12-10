@@ -282,6 +282,19 @@ func (b *Bot) findInstalled(ctx context.Context, room Room, product string) ([]i
 	return rows, nil
 }
 
+// hostsOf lists the distinct hosts of the rows.
+func hostsOf(rows []instRow) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range rows {
+		if !seen[r.Host] {
+			seen[r.Host] = true
+			out = append(out, r.Host)
+		}
+	}
+	return out
+}
+
 func distinctHosts(rows []instRow) int {
 	h := map[string]bool{}
 	for _, r := range rows {
@@ -482,7 +495,13 @@ func upstreamCore(v string) string {
 // verdict compares an installed version with what the article states. It
 // never says "not affected": the result is either "possibly affected" or
 // "outside the stated range/at or above the stated fix", both from the article.
-func verdict(installed string, p llm.ArticleProduct) (text string, possible bool) {
+//
+// cmp is the version order of the host family of the installed package (nil = dpkg order, also
+// when the family is unknown).
+func verdict(installed string, p llm.ArticleProduct, cmp store.VersionOrder) (text string, possible bool) {
+	if cmp == nil {
+		cmp = store.CompareDebVersions
+	}
 	core := upstreamCore(installed)
 	if core != "" && p.Affected != "" {
 		if v, err := advisory.ParseVersion(core); err == nil {
@@ -495,7 +514,7 @@ func verdict(installed string, p llm.ArticleProduct) (text string, possible bool
 		}
 	}
 	if p.Fixed != "" && installed != "" {
-		if store.CompareDebVersions(installed, p.Fixed) < 0 {
+		if cmp(installed, p.Fixed) < 0 {
 			return "below the fixed version stated in the article: possibly affected", true
 		}
 		return "at or above the fixed version stated in the article (the article may be incomplete)", false
@@ -539,8 +558,19 @@ func (b *Bot) productSection(ctx context.Context, room Room, p llm.ArticleProduc
 	slices.SortFunc(rows, func(x, y instRow) int {
 		return cmp.Or(cmp.Compare(x.Host, y.Host), cmp.Compare(x.Version, y.Version))
 	})
+	// the version order of each host's package manager, one query for all rows
+	orders, err := b.o.Store.HostVersionOrdersScoped(ctx, room.Scope, hostsOf(rows))
+	if err != nil {
+		b.o.Log.Error("chatbot lookup failed", "err", err)
+		s.body = append(s.body, newLine().T("The lookup failed, please try again later."))
+		return s
+	}
 	for _, r := range rows {
-		t, possible := verdict(r.Version, p)
+		var cmp store.VersionOrder
+		if r.Kind == "os" { // application and container versions are not packages of the host
+			cmp = orders[r.Host]
+		}
+		t, possible := verdict(r.Version, p, cmp)
 		if possible {
 			poss++
 		}

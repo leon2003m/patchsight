@@ -28,8 +28,12 @@ import (
 
 // Config is the full configuration.
 type Config struct {
-	Listen           string `toml:"listen"` // "127.0.0.1:8080" or "unix:/run/patchsight/web.sock"
+	Listen           string `toml:"listen"` // default "unix:/run/patchsight/web.sock"; a TCP address needs allow_tcp_listen
 	AllowNonLoopback bool   `toml:"allow_nonloopback"`
+	// AllowTCPListen opts in to a TCP listen address. The UI trusts the identity
+	// headers of oauth2-proxy, so on TCP (loopback too) any local process could
+	// send them itself. Off by default; lab and dev only.
+	AllowTCPListen bool `toml:"allow_tcp_listen"`
 	// StatusListen serves only GET /api/v1/status (numbers per host) for
 	// Zabbix. Empty disables it. It has NO authentication of its own: the
 	// reverse proxy must enforce Basic Auth and be the only thing that can
@@ -130,6 +134,8 @@ type Config struct {
 	Cryptography Crypto `toml:"cryptography"`
 	// Firmware is the firmware inventory from the hosts (docs/FIRMWARE.md). Off by default.
 	Firmware Firmware `toml:"firmware"`
+	// Sandboxed is the inventory of snaps, flatpaks and AppImages from the hosts (docs/ZABBIX-KEYS.md). Off by default.
+	Sandboxed Sandboxed `toml:"sandboxed"`
 	// Kmod is the kernel module and NIC driver inventory from the hosts (docs/KMOD.md). Off by default.
 	Kmod Kmod `toml:"kmod"`
 	// AppPlugins lists the plugins, themes and modules of web applications (WordPress, Drupal,
@@ -335,9 +341,10 @@ type Exposure struct {
 // oauth2-proxy (loopback or unix socket, or a firewall with allow_nonloopback).
 type MCP struct {
 	Enabled          bool     `toml:"enabled"`
-	Listen           string   `toml:"listen"` // "unix:/run/pw/mcp.sock" or a loopback "127.0.0.1:8082"
+	Listen           string   `toml:"listen"` // "unix:/run/pw/mcp.sock"; a TCP address needs allow_tcp_listen
 	AllowNonLoopback bool     `toml:"allow_nonloopback"`
-	AllowedOrigins   []string `toml:"allowed_origins"` // browser origins allowed to call it; MCP clients send none
+	AllowTCPListen   bool     `toml:"allow_tcp_listen"` // see Config.AllowTCPListen
+	AllowedOrigins   []string `toml:"allowed_origins"`  // browser origins allowed to call it; MCP clients send none
 }
 
 // Assessment is the [assessment] section.
@@ -895,7 +902,7 @@ func Load(path string) (*Config, error) {
 
 func (c *Config) applyDefaults() {
 	if c.Listen == "" {
-		c.Listen = "127.0.0.1:8080"
+		c.Listen = "unix:/run/patchsight/web.sock"
 	}
 	if c.LogoutURL == "" {
 		c.LogoutURL = "/oauth2/sign_out"
@@ -1034,12 +1041,25 @@ func checkHTTPS(section, u string, allowHTTP bool) error {
 	return nil
 }
 
+// requireTCPOptIn refuses a TCP listen address unless the operator set the
+// explicit allow_tcp_listen option. The listener trusts the identity headers of
+// the proxy, and 127.0.0.1 is no access control: any local user can connect.
+func requireTCPOptIn(key, addr string, allow bool) error {
+	if allow || strings.HasPrefix(addr, "unix:") {
+		return nil
+	}
+	return fmt.Errorf("config: %s %q is a TCP address, and this listener trusts the identity headers of the proxy, so any local process that can connect can act as admin; use a unix: socket, or set allow_tcp_listen = true (lab only)", key, addr)
+}
+
 func (c *Config) validate() error {
 	if c.KillSwitchPath == "" {
 		return errors.New("config: kill_switch_path is required")
 	}
 	if c.StatusListen != "" && c.StatusListen == c.Listen {
 		return errors.New("config: status_listen must differ from listen (the UI and the status API never share a listener)")
+	}
+	if err := requireTCPOptIn("listen", c.Listen, c.AllowTCPListen); err != nil {
+		return err
 	}
 	if !validLogoutURL(c.LogoutURL) {
 		return errors.New("config: logout_url must be a path starting with / or an https:// URL")
@@ -1104,6 +1124,9 @@ func (c *Config) validate() error {
 	}
 	if err := c.Firmware.validate(); err != nil {
 		return err
+	}
+	if c.Firmware.MatchCVEs && (!c.Firmware.Enabled || c.NVD.URL == "") {
+		return fmt.Errorf("config: firmware.match_cves needs firmware.enabled = true and nvd.url (the NVD feed)")
 	}
 	if err := c.Kmod.validate(); err != nil {
 		return err
@@ -1751,6 +1774,9 @@ func (m MCP) validate(c *Config) error {
 	}
 	if m.Listen == c.Listen || (c.StatusListen != "" && m.Listen == c.StatusListen) {
 		return errors.New("config: mcp.listen must differ from listen and status_listen (the UI, the status API and the MCP API never share a listener)")
+	}
+	if err := requireTCPOptIn("mcp.listen", m.Listen, m.AllowTCPListen); err != nil {
+		return err
 	}
 	for _, o := range m.AllowedOrigins {
 		u, err := url.Parse(o)

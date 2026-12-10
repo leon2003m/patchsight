@@ -278,7 +278,7 @@ func (s *Store) smallPkgRows(ctx context.Context, f CombinedFilter, names []stri
 	if cs != nil && len(cs.edges) > 0 && f.Fix != FixParked {
 		_, a9 := f.where(false)
 		rows, err := queryAll(ctx, s.q(), `SELECT c.host,c.name,i.rowid,i.pkg,i.vuln_id,i.installed,i.tier_rank,i.sevrank,i.remote_unauth,i.impact_rank FROM json_each(?11) j CROSS JOIN image_findings i ON i.pkg=j.value
-CROSS JOIN image_scans s ON s.digest=i.digest AND s.ok=1 CROSS JOIN containers c ON c.image_digest=i.digest AND c.scan_ref<>''
+CROSS JOIN image_scans s ON s.digest=i.digest AND s.ok=1 CROSS JOIN containers c ON c.image_digest=i.digest AND c.ref_ok=1
 WHERE (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND `+hostScopeSQL("c.host", "?9")+cs.rowSQL(), scanContRow, cs.rowArgs(append(slices.Clone(a9), f.CVE, string(nj)))...)
 		if err != nil {
 			return nil, err

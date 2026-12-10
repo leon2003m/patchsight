@@ -97,6 +97,11 @@ func (l *Loop) assetMessage(ctx context.Context, ev store.AssetEvent) notify.Mes
 		m.Link = notify.JoinLink(l.PublicURL, "/confirmations/"+url.PathEscape(n))
 		label = "Confirmed software #" + n
 	}
+	if store.IsFirmwareAsset(ev.AssetID) {
+		// A firmware component model: its page is the firmware matching page.
+		m.Link = notify.JoinLink(l.PublicURL, "/firmware/matching")
+		label = "Firmware " + strings.TrimPrefix(ev.AssetID, "firmware:")
+	}
 	if ev.Kind == "review_due" {
 		last := "never"
 		if ev.Reason != "" {

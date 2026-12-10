@@ -82,12 +82,13 @@ type pageData struct {
 	UnassignedHosts, AmbiguousHosts int
 	// ApprovalsOn: the approve UI exists. SemaphoreURL: link shown instead
 	// (analysis-only, may be empty).
-	ApprovalsOn bool
-	AssetsOn    bool
-	HistoryOn   bool
-	CryptoOn    bool
-	FirmwareOn  bool
-	Assets      []assetfeed.AssetView
+	ApprovalsOn     bool
+	AssetsOn        bool
+	HistoryOn       bool
+	CryptoOn        bool
+	FirmwareOn      bool
+	FirmwareMatchOn bool
+	Assets          []assetfeed.AssetView
 	// AssetIDs, AssetTenants and TenantsRequired feed the checks of the add-asset panel
 	// (space-separated in data attributes): ids already used by assets the user sees, the
 	// tenant names the user may use, and whether the loader demands a tenant.
@@ -139,8 +140,9 @@ type pageData struct {
 	CryptoEP   *cryptoEPView
 	HostCrypto *hostCryptoView
 	// Firmware and HostFirmware are the data of /firmware and of the host page card (firmware.go).
-	Firmware     *firmwareView
-	HostFirmware *hostFirmwareView
+	Firmware      *firmwareView
+	FirmwareMatch *firmwareMatchView
+	HostFirmware  *hostFirmwareView
 	// SLA is the overdue data of the pages that show it (nil = [sla] is off: nothing is shown).
 	SLA *slaView
 	// UpdateVerdict is the host page's answer.

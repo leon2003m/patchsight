@@ -129,7 +129,7 @@ that part is reported as not covered, never as clean.
 
 Why: the firmware inventory (see [FIRMWARE.md](FIRMWARE.md)) needs the firmware versions from the host itself. The job
 reads the BIOS/UEFI version, the BMC version, NIC and disk firmware and the devices of fwupd. It needs root for
-`ipmitool`, `smartctl -i` and `dmidecode`. The item `patchsight.firmware` only reads the result file.
+`ipmitool`, `smartctl -i` and `dmidecode`. The item `patchsight.firmware` only reads the result file. With `[firmware] match_cves = true` PatchSight uses the vendor, model and version of each component to find CVEs by CPE ([FIRMWARE.md](FIRMWARE.md), "Matching to CVEs"). The item and the agent scripts do not change for this.
 
 ```sh
 install -m 0644 lab/agent/pw-firmware-scan.service lab/agent/pw-firmware-scan.timer /etc/systemd/system/
@@ -251,11 +251,12 @@ The old template `patchwarden status` keeps working until you link the new templ
 | `patchsight.apk` | UserParameter, reads `/lib/apk/db/installed` (Alpine Linux only, see "Alpine Linux hosts") | 1h |
 | `patchsight.apk.upgradable` | UserParameter, `apk list -u` from the index of the last `apk update` (Alpine Linux only, changes nothing on the system) | 6h |
 | `patchsight.dpkg.origin` | UserParameter, `apt-cache policy` (additive, see "Coverage") | 1h |
-| `patchsight.unmanaged.files` | UserParameter, `dpkg-query -S` or `rpm -qf` (additive) | 1h |
-| `patchsight.unmanaged.procs` | UserParameter, `/proc` + `dpkg-query -S` or `rpm -qf` (additive) | 1h |
+| `patchsight.unmanaged.files` | UserParameter, `dpkg-query -S`, `rpm -qf`, `pacman -Qo` or the apk database (additive) | 1h |
+| `patchsight.unmanaged.procs` | UserParameter, `/proc` + `dpkg-query -S`, `rpm -qf`, `pacman -Qo` or the apk database (additive) | 1h |
 | `patchsight.lang` | UserParameter (`cat` of a file that a root systemd service writes nightly), Python, npm, composer, Cargo, Go and Maven packages | 1h |
 | `patchsight.crypto.host` | UserParameter (`cat` of a file that a root systemd service writes daily), cryptography inventory of the host, JSON | 12h |
 | `patchsight.firmware` | UserParameter (`cat` of a file that a root systemd service writes daily), firmware inventory of the host, JSON | 12h |
+| `patchsight.sandboxed` | UserParameter `pw-sandboxed.sh` (runs as the `zabbix` user), snaps, flatpaks and AppImage files, see "Sandboxed software" | 1h |
 | `patchsight.kmod` | UserParameter `pw-kmod.sh` (read-only, no root), kernel modules, DKMS builds and NIC drivers of the host, JSON | 6h |
 
 "Additive" means that the item adds information. PatchSight works without it, but it then reports "unknown" for that
@@ -709,9 +710,20 @@ rules (stale values, incomplete lists, `stale_items`, `truncated_items`) use the
 - The proposal for an Alpine host shows `apk update && apk upgrade <packages>`. Versions compare with the apk rules
   (`_rc` before the release, `_p` after it, then the build number).
 
-`patchsight.reboot.required`, `patchsight.unmanaged.files` and `patchsight.unmanaged.procs` need the package manager
-of the host (`dpkg-query`, `rpm` or `pacman`). They do not know `apk` yet: on an Alpine host these items are
-unsupported, and the host shows them as not covered (unknown). `patchsight.docker.containers`, `patchsight.virt.container` and
+`patchsight.reboot.required`, `patchsight.unmanaged.files` and `patchsight.unmanaged.procs` also work on an Alpine
+host. They read the apk database `/lib/apk/db/installed` in one pass, never start `apk` and need no root. The output
+format is the same as on other hosts.
+
+- `unmanaged.files` and `unmanaged.procs`: a path is owned when a package lists it (`F:` directory line and `R:` file
+  line), or lists a directory below it. The paths on Alpine are not merged-usr: `/bin/busybox` stays `/bin/busybox`.
+- `reboot.required`: the kernel packages (`linux-lts`, `linux-virt`, `linux-edge` ...) own `/lib/modules/<release>`.
+  The running release is `uname -r`, in the form `<version>-<pkgrel>-<flavour>` (`6.6.62-0-lts` for `linux-lts`
+  6.6.62-r0). An upgrade changes the name and apk removes the old directory. The value is `1` when the database has such
+  a directory and none is the running release. A host with no kernel package (a container) gives `0`. A database that
+  cannot be read gives `1`. `/var/run/reboot-required` still counts.
+- On a database that cannot be read, the two unmanaged items fail (unsupported, unknown), never an empty list.
+
+`patchsight.docker.containers`, `patchsight.virt.container` and
 `patchsight.virt.machine` work. `patchsight.dpkg.origin` has no replacement: an Alpine host has no origin report.
 
 ### Operating systems that are not supported
@@ -1094,6 +1106,29 @@ a scan would add much noise and find few programs.
 The item holds at most 200 entries in total, all folders together. A shortened list ends with the line `@truncated`. The item is then also in
 `truncated_items`.
 
+**Paths without read permission.** The script runs as the user `zabbix`. A directory that this user cannot read
+(for example a root-only `/opt/containerd`, or a scanned folder with mode 700) is reported with a line after the
+entries:
+
+```
+@unreadable <path>
+```
+
+- The path is the entry or the scanned folder that could not be opened. A root-only entry below `/opt` is also
+  listed as a normal entry (unreadable counts as not empty).
+- The line is no entry and no rejected line. At most 200 such lines are sent. More lines are cut and the list ends with
+  `@truncated`.
+- PatchSight stores the paths (table `unreadable_paths`), shows them on the host page as "not scanned (no read
+  permission)", puts the item in `truncated_items` and counts each path as not covered. They are listed in the coverage
+  gaps of the vulnerability check and of the MCP tools as `path-not-readable`. A path without read permission is never
+  clean.
+- Optional root helper (off by default): see docs/INSTALL.md, "Root helper". With the helper, an entry directly
+  below `/opt`, `/srv`, `/var/www` or `/var/opt` that the script could not open is no `@unreadable` line any more when
+  the helper listed that folder. The helper checks whether the entry is empty. The `@unreadable` line stays when
+  the helper is off, fails, or did not list the folder.
+- The `patchsight.unmanaged.procs` item has no such line: it reads only `/proc/<pid>/cmdline`, and a process that
+  this user cannot read does not show up as a path.
+
 ### `patchsight.unmanaged.procs`
 
 Why: a running program that belongs to no package is outside the scan. This holds even when the program is not in the folders above.
@@ -1140,7 +1175,12 @@ These packages are often in home directories (mode 0700) that the unprivileged `
 systemd job** does the work:
 
 1. The job `pw-lang-scan.service` runs every night. The timer has a random delay.
-2. The job writes its result atomically to `/var/lib/patchsight/lang.txt` (mode 0644).
+2. The job writes its result atomically to `/var/lib/patchsight/lang.txt` (mode 0640, owner root, group of the Zabbix agent user).
+   The file lists paths below private home directories. Other users must not read it.
+   The script finds the group with `id -gn zabbix`. Set `PW_AGENT_GROUP` (or `PW_AGENT_USER`) in
+   `/etc/patchsight/lang-scan.env` when the agent runs as another user.
+   When no group is found, the file stays mode 0600 and the item becomes unsupported.
+   The crypto and firmware scans write their files the same way.
 3. The UserParameter `pw-lang.sh` only reads that file.
 
 The job is hardened. These are the settings (for developers; you do not need to change them): `ProtectSystem=strict`,
@@ -1156,9 +1196,22 @@ up", Step 3.
 ```
 
 - `ecosystem` is `pypi`, `npm`, `composer`, `cargo`, `golang`, `maven` or `plugin`. The row type `plugin` is described in "Plugins of web applications" below.
+- After the rows, the file can hold lines `@unreadable <path>`: a folder that the job could not open, even as root
+  (for example an NFS export with root squash). The job does not fail for such a folder. It lists at most 200
+  of them. PatchSight shows each as "not scanned (no read permission)" on the host page, counts it as not covered and
+  lists it in the coverage gaps. A line that is invalid or beyond the cap puts the item in `truncated_items`.
 - There is one line per `(ecosystem, name, version, role)`.
 - `example_path` is the first location found (sorted).
 - `count` is the number of locations.
+- `@truncated\t1` means the list is partial. The job sets it when it cut the list at a limit, and when a file or
+  folder vanished during the scan (a local user can delete or replace its own files while the job runs).
+  PatchSight then shows the host as not fully covered.
+- The job reads at most 5000 plain `pom.properties` files and at most 2 MiB of them in total. These files also use
+  the time budget of the jar scan. A hardlink farm makes thousands of paths of one file, so the job needs a cap.
+  A file beyond a cap is not read, and the list is marked `@truncated 1`.
+- A file that blocks a read (a FIFO in place of a file) fails the run. Each call that reads files has a time limit.
+  A failed run writes no result. The old file ages out and the item becomes unsupported (unknown).
+  The reason is in the journal of `pw-lang-scan.service`.
 
 **Sources.** The job reads metadata only and never runs anything:
 
@@ -1214,7 +1267,8 @@ of web applications are in plugins, and no package manager knows them. This part
 switches, and both must be on:
 
 - On the host, set `PW_PLUGINS=1` for `pw-lang-scan.service`. Put the line in `/etc/patchsight/lang-scan.env` (the service
-  reads this file if it exists).
+  reads this file if it exists). The agent install does not make the directory `/etc/patchsight` on every host. Make
+  it first if it does not exist (`install -d -m 0755 /etc/patchsight`).
 - On the PatchSight server, set `enabled = true` in `[app_plugins]`. If it is off, PatchSight drops the plugin rows.
 
 The line has the same five fields. The name is `<app>/<kind>/<slug>`, for example `wordpress/plugin/akismet`. The version is
@@ -1290,7 +1344,8 @@ caches that hold files of other projects. The jar search also enters `vendor`.
 A program that was built and copied to a host has no lockfile next to it. The job can read the dependency list that the
 build put inside the program. This is **off by default**. To switch it on, put `PW_LANG_BINARIES=1` in
 `/etc/patchsight/lang-scan.env` on the host (the unit file reads this file; the dash in `EnvironmentFile=-` means that the
-file is optional). Without the switch the job does not open any program.
+file is optional). Make the directory `/etc/patchsight` first if it does not exist. Without the switch the job does not
+open any program.
 
 What the job does (it only reads, it never runs a program):
 
@@ -1417,6 +1472,11 @@ Rules:
 
 - `ssh.present = false` means that the host has no `sshd`. This is not an error. `sshd` found but `sshd -T` failed is an
   entry in `errors`.
+- An endpoint is one listening address and port. The script tests each distinct address and port pair. Two listeners
+  on one port (for example `127.0.0.1:8443` and `10.0.0.5:8443`) are two endpoints. `ports_total` counts the endpoints
+  (the name is kept for compatibility), and `ports_tested` counts the tested ones. The sshd port is not tested here.
+  An endpoint that the limits skip adds an entry to `errors` (the first 10 are named), so the host is not shown as
+  fully covered.
 - `tls.endpoints[].status` is `ok`, or `error` (the port answers but no handshake gave data; `reason` says why).
   A port that does not speak TLS is only in `plain_ports`.
 - A suite name is the IANA name when the host openssl knows it (`openssl ciphers -stdname`). `t` is the temporary key
@@ -1426,7 +1486,7 @@ Rules:
   observations as for a network probe (`ecdhe-x25519`, `dh-2048`, `x25519-mlkem768-hybrid`, and so on).
 - `errors` lists every part that could not be read. PatchSight makes an endpoint of the type `agent-scan` with the status
   `error` from it. The host is then at least UNKNOWN.
-- Limits of the script: at most 40 ports, 800 handshakes in all and 200 for one port, 80 suites for each version, 30
+- Limits of the script: at most 40 endpoints, 800 handshakes in all and 200 for one port, 80 suites for each version, 30
   certificate files and 5 seconds for each handshake. Limits of the parser: at most 200 ports, 100 certificate files, 8
   certificates for each chain, 300 entries in a list and 512 bytes for a text. A value beyond them is rejected.
 - Rules that PatchSight applies: a scan older than `[cryptography] agent_max_age` (default 72 hours) or dated more than 1 hour
@@ -1437,6 +1497,63 @@ Rules:
 The script `pw-crypto-scan.sh` has these environment variables for tests in the lab: `PW_CRYPTO_OPENSSL`,
 `PW_CRYPTO_SSHD`, `PW_CRYPTO_SSHKEYGEN`, `PW_CRYPTO_OPENSSL_CNF`, `PW_CRYPTO_PORTS`, `PW_CRYPTO_NO_CERTFILES`,
 `PW_CRYPTO_MAX_PORTS`, `PW_CRYPTO_MAX_HS`, `PW_CRYPTO_HS_PORT` and `PW_CRYPTO_TIMEOUT`. Do not set them in production.
+
+## Sandboxed software (`patchsight.sandboxed`)
+
+Why: software in a snap, a flatpak or an AppImage file is not in the package list of the host. Without this item, a
+host with such applications can look clean. PatchSight does not connect to the hosts. Each host lists its own
+applications, and this item carries the result.
+The item is read only when `[sandboxed] enabled = true` (see [CONFIG.md](CONFIG.md), `[sandboxed]`).
+
+How it works: the script `pw-sandboxed.sh` (UserParameter, wrapped by `pw-compress.sh`) runs as the `zabbix` user. It
+changes nothing, opens no network connection and needs no root rights. It reads:
+
+- the snaps from `snap list`,
+- the flatpak applications from `flatpak list --app --columns=application,version,origin,installation`,
+- the AppImage files (`*.AppImage`, any letter case) in `/opt` (3 levels deep), `/usr/local/bin`, and the `Applications`
+  and `.local/bin` folders in every home folder.
+
+A tool that is not installed adds no rows. This is not an error. A tool that is installed but fails (for example
+`snapd` does not run) makes the script exit with an error. PatchSight then shows the host as not covered, never as
+clean.
+
+Format:
+
+```
+#pw-v1 sandboxed
+@truncated<TAB>0
+@unreadable<TAB>2
+snap<TAB>firefox<TAB>128.0.3<TAB>latest/stable<TAB>/snap/firefox/current
+flatpak<TAB>org.gimp.GIMP<TAB>2.10.38<TAB>flathub<TAB>/var/lib/flatpak/app/org.gimp.GIMP
+appimage<TAB>Tabby<TAB><TAB><TAB>/opt/Tabby.AppImage
+```
+
+- The second line is `@truncated<TAB>0` or `@truncated<TAB>1`. `1` means the list can be incomplete: the script
+  reached its row limit (2000 rows) or a search timed out (5 seconds for each command).
+- The optional third line is `@unreadable<TAB><count>`. The script writes it only when the count is above 0. It is the
+  number of directories that the `zabbix` user could not read (a home folder, or the `Applications` or `.local/bin`
+  folder in it, or a folder below `/opt`). The home folders of most Linux installations are mode 0700 (Debian 12 and
+  later), so this is the normal case and not a fault. AppImage files in those folders are not checked. PatchSight
+  does not make the host "unknown" for this. It shows one entry in the software list of the host (filter "Snap,
+  Flatpak, AppImage"): "N directories not readable: AppImage files there are not checked", state "not scanned". The
+  entry counts as 1 in "not covered" (host list and `not_covered` of the status API). The host is not clean for it
+  and not unknown. To check those folders, give the `zabbix` user the right to enter them (for example
+  `setfacl -m u:zabbix:x` on the home folder, and `r-x` on the `Applications` and `.local/bin` folders). The format
+  stays `#pw-v1`: a PatchSight version that does not know the `@unreadable` line treats the item as incomplete
+  (`truncated_items`, host unknown). An older agent script that sends `@truncated<TAB>1` for a folder that it cannot
+  read keeps the same result. Update PatchSight first, then the agent scripts.
+- A row has 5 fields: kind (`snap`, `flatpak` or `appimage`), name, version, origin and path. Version, origin and
+  path can be empty. A snap has its channel as origin. A flatpak has its remote as origin. An AppImage has no version and
+  no origin. A flatpak in the user installation of the `zabbix` user has no path.
+- A header with no rows means that none was found.
+- Rules that PatchSight applies: the item must be newer than 24 hours (as for the other items). An item with state 1
+  (unsupported), a damaged value, a value without the header and a missing item make the source of the host **unknown**.
+  A row that cannot be read, or `@truncated 1`, puts the item in `truncated_items` of the host.
+- Matching: there is no reliable product identity for a snap name, a flatpak ID or an AppImage file name. PatchSight does
+  not guess. Each application is shown in the software list of the host (filter "Snap, Flatpak, AppImage") as "not
+  scanned" and counts in "not covered". The status API counts it in `not_covered`.
+- The script has these environment variables for tests in the lab: `PW_SB_SNAP`, `PW_SB_FLATPAK`, `PW_SB_HOMES`,
+  `PW_SB_MAX_ROWS` and `PW_SB_TIMEOUT`. Do not set them in production.
 
 ## Firmware inventory (`patchsight.firmware`)
 
@@ -1845,6 +1962,9 @@ shows "unknown".
     rejection of the whole value counts too, also when there are too many lines. A list with only a header and no lines
     counts too (it is not a real Debian or Ubuntu host). PatchSight still scans the valid lines.
   - For `patchsight.docker.containers`, each unreadable line counts as incomplete (that container was never scanned).
+  - For `patchsight.unmanaged.files`, `patchsight.unmanaged.procs`, `patchsight.dpkg.origin` and `patchsight.rpm.origin`,
+    each unreadable line counts as incomplete (that program or package origin was never shown). An origin line counts
+    as `patchsight.dpkg.origin`. A path longer than the field limit is such a line.
   - For `patchsight.apt.upgradable`, each parse error counts. An empty list is normal there.
   - The same rules apply to `patchsight.pacman` (as `patchsight.dpkg`) and `patchsight.pacman.upgradable` (as
     `patchsight.apt.upgradable`) on an Arch Linux host.

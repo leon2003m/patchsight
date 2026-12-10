@@ -28,6 +28,11 @@
 #                        (daily; local TLS tests, sshd -T and openssl.cnf, read-only; docs/CRYPTO-EXPOSURE.md).
 #   pw_firmware_scan   - optional, default false. true installs and enables the firmware inventory timer
 #                        (daily; BIOS/UEFI, BMC, NICs, disks, fwupd; read-only; docs/FIRMWARE.md).
+#   pw_root_helper     - optional, default false. true turns on the root helper: a sudoers rule for the one read-only
+#                        script pw-root-read.sh, the list /etc/patchsight/root-read.paths (written only when it does
+#                        not exist) and the switch file /etc/patchsight/root-helper.enabled. It lets the unmanaged
+#                        files item look into directories that the user zabbix cannot read. Read the security
+#                        trade-off in docs/INSTALL.md ("Root helper") first. false does not remove an earlier setup.
 #   pw_docker_info     - optional, default true. On a host that has /var/run/docker.sock, the playbook installs the
 #                        PatchSight Docker info service (pw-docker-info.socket and .service, the binary
 #                        /usr/local/lib/patchsight/pw-docker-info). The docker scripts then read the socket
@@ -40,6 +45,16 @@
 #                        service runs, remove the proxy by hand: `docker rm -f <proxy container>` and delete
 #                        /etc/patchsight/docker-host. A generic Docker socket proxy (for example tecnativa or
 #                        linuxserver socket-proxy) lets every local user read container environment variables.
+#   pw_docker_info_local_passive - optional, default false. The Docker info service is read by the items
+#                        patchsight.docker.*. Zabbix agent2 has no per-user access check on its passive port. When
+#                        Server= in the agent configuration holds a loopback address (127.0.0.0/8, ::1, localhost) or
+#                        an address of the host itself, every local user can connect to the agent and read the Docker
+#                        items (container names, images, environment-free metadata). So the playbook REFUSES a Docker
+#                        host (pw_docker_info true, /var/run/docker.sock present, not Alpine) in that case, before it
+#                        changes anything. Ways out: pw_active_only=true (deletes Server=), remove the local addresses
+#                        from Server= (the playbook never edits Server= for you), pw_docker_info=false, or
+#                        pw_docker_info_local_passive=true (you accept that every local user reads the Docker items).
+#                        Only the main agent config (pw_agent_conf) is checked, not other files that it includes.
 #   pw_agent_src       - optional, default ../lab/agent next to this directory. The folder with the agent files.
 #   pw_agent_conf      - optional, default /etc/zabbix/zabbix_agent2.conf.
 #   pw_agent_conf_dir  - optional, default /etc/zabbix/zabbix_agent2.d (the folder that the Include= line reads).
@@ -52,8 +67,14 @@
 #                                                items), so the agent Timeout is not needed there.
 #   A Server= line is not needed (the PatchSight items are not passive).
 # In normal mode the playbook sets Timeout=30 only when the agent is older than 7.0, or its version is unknown.
-# OS support: Debian family, RHEL family (including Fedora), SUSE and Arch Linux. The playbook skips every other
-# host with a message and changes nothing there. The scripts need no sudo, so there is no sudoers file.
+# OS support: Debian family, RHEL family (including Fedora), SUSE, Arch Linux and Alpine. The playbook skips every
+# other host with a message and changes nothing there. The scripts need no sudo. The only sudoers file is the optional
+# root helper (pw_root_helper, off by default; not set up on Alpine, which has no sudo or visudo by default).
+# Alpine: the agent scripts need bash, so the playbook runs `apk add --no-cache bash` when /bin/bash is missing
+# (it never runs `apk update` or `apk upgrade`). The agent runs under OpenRC, so the playbook restarts it with the
+# service module (rc-service). The systemd parts are skipped on Alpine with a warning: the language, crypto and
+# firmware scan timers (pw_lang_scan, pw_crypto_scan, pw_firmware_scan) and the Docker info service. Those items
+# stay not covered there. Run `apk update` from cron on the host (docs/INSTALL.md).
 # The input checks run first, once, in this play. A bad input stops the whole run before any change.
 # Prerequisite: zabbix-agent2 is installed. This playbook does not install it.
 # Example: ansible-playbook -i inventory.ini playbooks/agent-install.yml -e pw_zabbix_server=proxy.example.com
@@ -71,7 +92,8 @@
     pw_name_given: "{{ pw_zabbix_hostname is defined }}"
     pw_integration: "{{ pw_integration_mode | default(false) | bool }}"
     pw_force_sa: "{{ pw_force_server_active | default(false) | bool }}"
-    pw_families: [Debian, RedHat, Suse, Archlinux]
+    pw_families: [Debian, RedHat, Suse, Archlinux, Alpine]
+    pw_alpine: "{{ ansible_facts['os_family'] | default('') == 'Alpine' }}"
     pw_server_re: '^[A-Za-z0-9._:,;\[\]-]+$'
   tasks:
     - name: The switches and the host selector must be valid
@@ -80,15 +102,17 @@
           - (pw_lang_scan | default(false) | string | lower) in ['true', 'false']
           - (pw_crypto_scan | default(false) | string | lower) in ['true', 'false']
           - (pw_firmware_scan | default(false) | string | lower) in ['true', 'false']
+          - (pw_root_helper | default(false) | string | lower) in ['true', 'false']
           - (pw_active_only | default(false) | string | lower) in ['true', 'false']
           - (pw_docker_info | default(true) | string | lower) in ['true', 'false']
+          - (pw_docker_info_local_passive | default(false) | string | lower) in ['true', 'false']
           - (pw_force_server_active | default(false) | string | lower) in ['true', 'false']
           - (pw_integration_mode | default(false) | string | lower) in ['true', 'false']
           - pw_hosts | default('all') is string
           - pw_hosts | default('all') is match('^[A-Za-z0-9._:,&!*-]+$')
         fail_msg: >-
-          refusing: pw_lang_scan, pw_crypto_scan, pw_firmware_scan, pw_docker_info, pw_active_only, pw_force_server_active and
-          pw_integration_mode must be true or false, and pw_hosts must be an inventory host or group
+          refusing: pw_lang_scan, pw_crypto_scan, pw_firmware_scan, pw_root_helper, pw_docker_info, pw_docker_info_local_passive,
+          pw_active_only, pw_force_server_active and pw_integration_mode must be true or false, and pw_hosts must be an inventory host or group
         quiet: true
       run_once: true
 
@@ -217,6 +241,104 @@
           See the header of this playbook.
       when: pw_integration and (not (pw_has_include | bool) or pw_sa_current == '')
 
+    - name: Look for the Docker socket before any change
+      ansible.builtin.stat:
+        path: /var/run/docker.sock
+      register: pw_docker_sock_early
+      when: (pw_docker_info | default(true) | bool) and not (pw_alpine | bool)
+
+    - name: Work out the Server= entries that the agent keeps
+      ansible.builtin.set_fact:
+        pw_server_kept: "{{ '' if ((pw_active_only | default(false) | bool) and not pw_integration) else (pw_conf_text | regex_findall('(?m)^Server=([^#\\n]*)') | map('trim') | reject('equalto', '') | join(',')) }}"
+        pw_docker_will_install: >-
+          {{ (pw_docker_info | default(true) | bool) and not (pw_alpine | bool)
+             and (pw_docker_sock_early.stat.exists | default(false)) }}
+
+    - name: Read the addresses of the host (only to check Server=)
+      ansible.builtin.setup:
+        gather_subset: [network]
+      when: pw_docker_will_install | bool and pw_server_kept != ''
+
+    - name: Find the Server= entries that local users can use (loopback or an address of this host)
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_facts['python']['executable'] | default('python3') }}"
+          - -c
+          - |
+            import ipaddress, json, socket, sys
+            server = sys.argv[1]
+            local = set()
+            for a in [x for x in sys.argv[2].split(',') if x] + ['127.0.0.1', '::1']:
+                try:
+                    local.add(ipaddress.ip_address(a.split('%')[0]))
+                except ValueError:
+                    pass
+            def is_local(ip):
+                if getattr(ip, 'ipv4_mapped', None):
+                    ip = ip.ipv4_mapped
+                return ip.is_loopback or ip in local
+            hits = []
+            for e in [x.strip() for x in server.split(',') if x.strip()]:
+                t = e.strip('[]').split('%')[0]
+                try:
+                    if '/' in t:
+                        net = ipaddress.ip_network(t, strict=False)
+                        hit = any(ip in net for ip in local if ip.version == net.version) or net.overlaps(ipaddress.ip_network('127.0.0.0/8' if net.version == 4 else '::1/128'))
+                    else:
+                        hit = is_local(ipaddress.ip_address(t))
+                except ValueError:
+                    hit = t.lower() == 'localhost'
+                    if not hit:
+                        try:
+                            hit = any(is_local(ipaddress.ip_address(r[4][0].split('%')[0])) for r in socket.getaddrinfo(t, None))
+                        except (OSError, ValueError):
+                            hit = False
+                if hit:
+                    hits.append(e)
+            print(json.dumps(hits))
+          - "{{ pw_server_kept }}"
+          - "{{ (ansible_facts['all_ipv4_addresses'] | default([]) + ansible_facts['all_ipv6_addresses'] | default([])) | join(',') }}"
+      register: pw_server_local
+      changed_when: false
+      check_mode: false
+      when: pw_docker_will_install | bool and pw_server_kept != ''
+
+    - name: Work out the local Server= entries
+      ansible.builtin.set_fact:
+        pw_server_local_hits: "{{ (pw_server_local.stdout | default('[]') | from_json) if (pw_server_local is not skipped) else [] }}"
+
+    - name: Refuse a Docker host whose passive agent port local users can reach
+      ansible.builtin.assert:
+        that: (pw_server_local_hits | length == 0) or (pw_docker_info_local_passive | default(false) | bool)
+        fail_msg: >-
+          refusing: {{ inventory_hostname }} has the Docker socket, and Server={{ pw_server_kept }} lets local users
+          ({{ pw_server_local_hits | join(', ') }}) connect to the Zabbix agent. Every local user could then read the
+          patchsight.docker.* items. Choose one way out. (1) pw_active_only=true deletes Server= (passive checks off).
+          (2) Remove the local addresses from Server= yourself; the playbook never edits Server= without your opt-in.
+          (3) pw_docker_info=false does not install the Docker info service. (4) pw_docker_info_local_passive=true
+          accepts that every local user can read the Docker items.
+        quiet: true
+
+    - name: Warn that every local user can read the Docker items (explicit opt-in)
+      ansible.builtin.debug:
+        msg: >-
+          WARNING {{ inventory_hostname }}: pw_docker_info_local_passive=true. Server={{ pw_server_kept }} lets local users
+          connect to the Zabbix agent, so every local user can read the patchsight.docker.* items.
+      when: (pw_server_local_hits | length > 0) and (pw_docker_info_local_passive | default(false) | bool)
+
+    - name: Look for bash (the agent scripts need it)
+      ansible.builtin.stat:
+        path: /bin/bash
+      register: pw_bash
+      when: pw_alpine | bool
+
+    - name: Install bash on Alpine (only when missing)
+      ansible.builtin.command:
+        argv: [apk, add, --no-cache, bash]
+      register: pw_apk_bash
+      changed_when: true
+      when: pw_alpine | bool and not pw_bash.stat.exists
+
     - name: Make the script folder
       ansible.builtin.file:
         path: /usr/local/lib/patchsight
@@ -296,8 +418,21 @@
           when: pw_agent_major == '' or (pw_agent_major | int) < 7
           notify: Restart zabbix-agent2
 
+    - name: Warn that the systemd parts are not available on Alpine
+      ansible.builtin.debug:
+        msg: >-
+          WARNING {{ inventory_hostname }}: Alpine runs OpenRC, not systemd. The playbook skips
+          {{ 'the language scan timer. ' if (pw_lang_scan | default(false) | bool) else '' }}
+          {{ 'The crypto inventory timer. ' if (pw_crypto_scan | default(false) | bool) else '' }}
+          {{ 'The firmware inventory timer. ' if (pw_firmware_scan | default(false) | bool) else '' }}
+          {{ 'The Docker info service. ' if (pw_docker_info | default(true) | bool) else '' }}
+          Those items stay not covered on this host (not clean).
+      when: >-
+        pw_alpine | bool and ((pw_lang_scan | default(false) | bool) or (pw_crypto_scan | default(false) | bool)
+        or (pw_firmware_scan | default(false) | bool) or (pw_docker_info | default(true) | bool))
+
     - name: Language scan timer (opt-in)
-      when: (pw_lang_scan | default(false) | bool)
+      when: (pw_lang_scan | default(false) | bool) and not (pw_alpine | bool)
       block:
         - name: Copy the language scan unit files
           ansible.builtin.copy:
@@ -322,8 +457,51 @@
             state: started
           when: not (ansible_check_mode and pw_lang_units is changed)
 
+    - name: Root helper (opt-in, off by default)
+      when: (pw_root_helper | default(false) | bool) and not (pw_alpine | bool)
+      block:
+        - name: Make the folder for the helper files
+          ansible.builtin.file:
+            path: /etc/patchsight
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Install the sudoers rule for the read-only helper (checked with visudo first)
+          ansible.builtin.copy:
+            src: "{{ pw_src }}/patchsight-root-read.sudoers"
+            dest: /etc/sudoers.d/patchsight-root-read
+            owner: root
+            group: root
+            mode: "0440"
+            validate: /usr/sbin/visudo -cf %s
+
+        - name: Write the list of directories the helper may read (only when it does not exist)
+          ansible.builtin.copy:
+            content: |
+              # Directories that pw-root-read.sh may list (one absolute path per line). See docs/INSTALL.md.
+              /opt
+              /srv
+              /var/www
+              /var/opt
+            dest: /etc/patchsight/root-read.paths
+            owner: root
+            group: root
+            mode: "0644"
+            force: false
+
+        - name: Switch the helper on (the unmanaged files script looks for this file)
+          ansible.builtin.copy:
+            content: ""
+            dest: /etc/patchsight/root-helper.enabled
+            owner: root
+            group: root
+            mode: "0644"
+            force: false
+
     - name: Crypto inventory timer (opt-in)
-      when: (pw_crypto_scan | default(false) | bool)
+      when: (pw_crypto_scan | default(false) | bool) and not (pw_alpine | bool)
       block:
         - name: Copy the crypto scan unit files
           ansible.builtin.copy:
@@ -349,7 +527,7 @@
           when: not (ansible_check_mode and pw_crypto_units is changed)
 
     - name: Firmware inventory timer (opt-in)
-      when: (pw_firmware_scan | default(false) | bool)
+      when: (pw_firmware_scan | default(false) | bool) and not (pw_alpine | bool)
       block:
         - name: Copy the firmware scan unit files
           ansible.builtin.copy:
@@ -375,7 +553,7 @@
           when: not (ansible_check_mode and pw_firmware_units is changed)
 
     - name: Docker info service (Docker hosts only)
-      when: (pw_docker_info | default(true) | bool)
+      when: (pw_docker_info | default(true) | bool) and not (pw_alpine | bool)
       block:
         - name: Look for the Docker socket
           ansible.builtin.stat:
@@ -450,4 +628,11 @@
       ansible.builtin.systemd_service:
         name: zabbix-agent2
         state: restarted
-      when: pw_restart_agent | default(true) | bool
+      when: (pw_restart_agent | default(true) | bool) and not (pw_alpine | bool)
+
+    - name: Restart zabbix-agent2 on Alpine (OpenRC)
+      ansible.builtin.service:
+        name: zabbix-agent2
+        state: restarted
+      when: (pw_restart_agent | default(true) | bool) and (pw_alpine | bool)
+      listen: Restart zabbix-agent2

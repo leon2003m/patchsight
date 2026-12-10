@@ -225,7 +225,7 @@ func (s *Store) HistoryCVE(ctx context.Context, sc Scope, vuln string, mode Hist
 		gone         sql.NullInt64
 	}
 	ctrs, err := queryAll(ctx, s.db, `SELECT d.id, d.host_id, i.opened_at, i.initial, i.closed_at, d.from_at, d.to_at, h.first_seen, h.gone_at
- FROM image_life i JOIN container_deploy d ON d.digest_id=i.digest_id JOIN hist_hosts h ON h.id=d.host_id
+ FROM image_life i JOIN container_deploy d ON d.digest_id=i.digest_id AND d.proven=1 JOIN hist_hosts h ON h.id=d.host_id
  WHERE i.vuln_id=?1 AND ?2>=0 AND `+histScopeCond, func(r *sql.Rows, v *cl) error {
 		return r.Scan(&v.deploy, &v.host, &v.opened, &v.initial, &v.closed, &v.from, &v.to, &v.firstSeen, &v.gone)
 	}, vuln, 0, sc.json())
@@ -446,7 +446,7 @@ func (s *Store) HistoryCVEContainerLives(ctx context.Context, sc Scope, vuln str
 		exposed = 1
 	}
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT d.id) FROM image_life i JOIN container_deploy d ON d.digest_id=i.digest_id
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT d.id) FROM image_life i JOIN container_deploy d ON d.digest_id=i.digest_id AND d.proven=1
  JOIN hist_hosts h ON h.id=d.host_id WHERE i.vuln_id=?1 AND ?2>=0 AND `+histScopeCond, vuln, 0, sc.json()).Scan(&total); err != nil {
 		return nil, 0, err
 	}
@@ -454,7 +454,7 @@ func (s *Store) HistoryCVEContainerLives(ctx context.Context, sc Scope, vuln str
  COUNT(*) AS npkg,
  MIN(CASE WHEN ?6=1 AND i.initial=1 THEN d.from_at ELSE MAX(d.from_at, i.opened_at) END) AS since,
  MAX(MIN(COALESCE(i.closed_at, 9223372036854775807), COALESCE(d.to_at, 9223372036854775807))) AS until_at, h.gone_at
- FROM image_life i JOIN container_deploy d ON d.digest_id=i.digest_id JOIN hist_hosts h ON h.id=d.host_id JOIN hist_digests g ON g.id=d.digest_id
+ FROM image_life i JOIN container_deploy d ON d.digest_id=i.digest_id AND d.proven=1 JOIN hist_hosts h ON h.id=d.host_id JOIN hist_digests g ON g.id=d.digest_id
  WHERE i.vuln_id=?1 AND ?2>=0 AND `+histScopeCond+` GROUP BY d.id ORDER BY `+col+` `+dir+`, d.id `+dir+` LIMIT ?4 OFFSET ?5`, // #nosec G202 -- col and dir come from fixed whitelists
 		func(r *sql.Rows, v *HistCVEContainerRow) error {
 			var to, gone sql.NullInt64

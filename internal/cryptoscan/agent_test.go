@@ -280,3 +280,23 @@ func TestParseCryptoRoundTrip(t *testing.T) {
 		t.Errorf("round trip %+v", got)
 	}
 }
+
+// Two listeners on one port (different addresses) are two endpoints. The server must keep both and
+// must not merge them by port.
+func TestAgentSamePortTwoAddressesStayTwoEndpoints(t *testing.T) {
+	s := weakScan()
+	s.TLS.Endpoints = []inventory.CryptoTLSPort{
+		{Port: 8443, Addr: "127.0.0.1", Status: "ok", Versions: []string{"tls1.3"}},
+		{Port: 8443, Addr: "10.0.0.5", Status: "error", Reason: "no answer within 5s"},
+	}
+	p := AgentProbe("host-a", agentT0, s)
+	ips := map[string]string{}
+	for _, e := range p.Endpoints {
+		if e.Port == 8443 {
+			ips[e.IP] = e.Status
+		}
+	}
+	if len(ips) != 2 || ips["127.0.0.1"] != store.CryptoStatusOK || ips["10.0.0.5"] != store.CryptoStatusError {
+		t.Fatalf("want both endpoints of port 8443 with their own status, got %v", ips)
+	}
+}

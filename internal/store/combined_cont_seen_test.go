@@ -188,7 +188,7 @@ func TestFirstSeenSortMergesContainerAndHostDates(t *testing.T) {
 	check("new container")
 	// the scan of d1 fails: its container findings are gone
 	e.tick()
-	if err := e.s.SaveImageScanFailure(e.ctx, d1, "r/x@"+d1, "boom"); err != nil {
+	if err := e.s.SaveImageScanFailure(e.ctx, d1, e.scanRef(d1), "boom"); err != nil {
 		t.Fatal(err)
 	}
 	check("failed scan")

@@ -158,7 +158,8 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 	st.SetHistory(store.HistoryOptions{
 		Enabled: cfg.History.Enabled, GoneGrace: cfg.History.GoneGraceOrDefault(),
 		RetainFindings: cfg.History.RetainFindingsOrDefault(), RetainDailyHostCounts: cfg.History.RetainDailyHostCountsOrDefault(),
-		PruneBatch: cfg.History.PruneBatchOrDefault(),
+		PruneBatch:              cfg.History.PruneBatchOrDefault(),
+		MaxPkgChangesPerHostDay: cfg.History.MaxPkgChangesPerHostDayOrDefault(), MaxStateEventsPerHostDay: cfg.History.MaxStateEventsPerHostDayOrDefault(),
 	})
 	// Page reads use their own query_only pool so they never wait for the
 	// background writers on the single write connection. It is opened right after
@@ -275,7 +276,8 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 			CryptoAgent: cfg.Crypto.Enabled, CryptoMaxAge: cfg.Crypto.AgentMaxAge.Duration,
 			Firmware: cfg.Firmware.Enabled, FirmwareMaxAge: cfg.Firmware.AgentMaxAge.Duration,
 			Kmod: cfg.Kmod.Enabled, KmodMaxAge: cfg.Kmod.AgentMaxAge.Duration,
-			AppPlugins: cfg.AppPlugins.Enabled}
+			AppPlugins: cfg.AppPlugins.Enabled,
+			Sandboxed: cfg.Sandboxed.Enabled}
 		go col.Run(ctx, cfg.Zabbix.PollInterval.Duration)
 	} else {
 		log.Warn("zabbix.url is empty: inventory polling disabled")
@@ -363,7 +365,7 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 		Store: st, ReadStore: readPool, Runner: runner, Log: log,
 		AdminGroup: cfg.AdminGroup, ViewerGroup: cfg.ViewerGroup, Tenants: tenantAccess,
 		PublicURL: cfg.PublicURL, CookieSecure: cfg.CookieSecure, LogoutURL: cfg.LogoutURL, VulnDB: dbStatus, RefreshMaxAge: store.RefreshMaxAge(cfg.Zabbix.PollInterval.Duration),
-		Assets: cfg.AssetsFile != "", History: cfg.History.Enabled, Crypto: cfg.Crypto.Enabled, Firmware: cfg.Firmware.Enabled, SLA: slaDays, AssetsNVD: cfg.NVD.URL != "", AssetsCSAF: csafNames(cfg), AssetHosts: assetHosts(cfg), Approvals: cfg.Semaphore.Enabled, SemaphoreURL: cfg.Semaphore.URL, Playbook: pb, PlaybookRepo: repoAdv,
+		Assets: cfg.AssetsFile != "", History: cfg.History.Enabled, Crypto: cfg.Crypto.Enabled, Firmware: cfg.Firmware.Enabled, FirmwareMatch: cfg.Firmware.MatchCVEs, SLA: slaDays, AssetsNVD: cfg.NVD.URL != "", AssetsCSAF: csafNames(cfg), AssetHosts: assetHosts(cfg), Approvals: cfg.Semaphore.Enabled, SemaphoreURL: cfg.Semaphore.URL, Playbook: pb, PlaybookRepo: repoAdv,
 		AssessExpiry: cfg.Assessment.DefaultExpiry.Duration, AISuggest: cfg.LLM.Enabled,
 		RepoDetect: cfg.Advisories.Enabled && cfg.Advisories.DetectRepos, UpdateCheck: cfg.Advisories.Enabled && cfg.Advisories.UpdateCheck,
 		Rank: rankSource(ranking), RankStatus: rankStatus(ranking), UpdateCover: updCover,
@@ -779,7 +781,7 @@ func tcpListenWarnings(cfg *config.Config) []string {
 	var out []string
 	check := func(name, addr string) {
 		if addr != "" && !strings.HasPrefix(addr, "unix:") {
-			out = append(out, name+" is a TCP address: identity headers are trusted, so any local process that can connect can act as any user; use a unix: socket (see config.example.toml)")
+			out = append(out, name+" is a TCP address: identity headers are trusted, so any local process that can connect can act as any user; use a unix: socket (see config.example.toml); allow_tcp_listen = true is for a lab only")
 		}
 	}
 	check("listen", cfg.Listen)

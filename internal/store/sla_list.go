@@ -200,7 +200,7 @@ func (s *Store) slaWalkPays(ctx context.Context, f OverdueFilter) bool {
 		// the walk by repository tests the digest first (sla_image.go), so it reads only the lives of the digests that
 		// run: the fixable findings that digest_counts holds for them
 		if err := s.q().QueryRowContext(ctx, `SELECT COALESCE(SUM(c.n),0) FROM digest_counts c JOIN hist_digests g ON g.digest=c.digest
- WHERE c.hasfix=1 AND g.id IN (SELECT cd.digest_id FROM container_deploy cd WHERE cd.to_at IS NULL)`).Scan(&n); err != nil {
+ WHERE c.hasfix=1 AND g.id IN (SELECT cd.digest_id FROM container_deploy cd WHERE cd.to_at IS NULL AND cd.proven=1)`).Scan(&n); err != nil {
 			return false
 		}
 	} else if err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM `+tbl+` INDEXED BY `+idx+` WHERE `+strings.ReplaceAll(pred, "l.", "")).Scan(&n); err != nil { // #nosec G202 -- constant fragments

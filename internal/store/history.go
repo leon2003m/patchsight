@@ -37,6 +37,16 @@ type HistoryOptions struct {
 	RetainDailyHostCounts time.Duration
 	// PruneBatch: maximum rows deleted per prune transaction.
 	PruneBatch int
+	// MaxPkgChangesPerHostDay is the churn limit of pkg_changes: when a host
+	// already has this many change rows on the current day (UTC), its next
+	// changed list opens an inventory gap instead of a diff, and the first list
+	// of the next day closes the gap with the net diff. A diff that starts below
+	// the limit is always written in full.
+	MaxPkgChangesPerHostDay int
+	// MaxStateEventsPerHostDay is the churn limit of the reboot_on, reboot_off
+	// and os events of a host per day: further flips update the last such event
+	// of the day (the last state stays correct) instead of adding a row.
+	MaxStateEventsPerHostDay int
 }
 
 // Defaults of HistoryOptions (the config package has the same values).
@@ -45,6 +55,8 @@ const (
 	defaultHistRetain         = 24 * 30 * 24 * time.Hour
 	defaultHistRetainDaily    = 395 * 24 * time.Hour
 	defaultHistPruneBatchSize = 5000
+	defaultHistMaxPkgChanges  = 10000
+	defaultHistMaxStateEvents = 50
 )
 
 // SetHistory sets the history options. Call it once at startup, before
@@ -61,6 +73,12 @@ func (s *Store) SetHistory(o HistoryOptions) {
 	}
 	if o.PruneBatch <= 0 {
 		o.PruneBatch = defaultHistPruneBatchSize
+	}
+	if o.MaxPkgChangesPerHostDay <= 0 {
+		o.MaxPkgChangesPerHostDay = defaultHistMaxPkgChanges
+	}
+	if o.MaxStateEventsPerHostDay <= 0 {
+		o.MaxStateEventsPerHostDay = defaultHistMaxStateEvents
 	}
 	s.hist = o
 	if s.reader != nil {

@@ -135,9 +135,17 @@ func ImageRepo(ref string) string {
 	return ref
 }
 
+// ImageRefUnproven is the ok value of a container whose host has no successful scan of the
+// digest through one of its own references: the stored results of the digest do not apply to it.
+const ImageRefUnproven = -2
+
+// RefUnprovenReason is the reason shown for ImageRefUnproven.
+const RefUnprovenReason = "not covered: waiting for the first scan through the image reference of this host"
+
 // imageScanState maps the stored scan facts of a container to the user-facing
 // scan state (the single place of this logic, used by the host page and the
-// fleet view). ok is image_scans.ok, -1 when there is no scan row.
+// fleet view). ok is image_scans.ok, -1 when there is no scan row, ImageRefUnproven when the
+// digest has no successful scan through a reference of this host.
 func imageScanState(skipReason, scanRef string, ok int, limits, errmsg string) (scan, reason string, lim []string) {
 	switch {
 	case skipReason != "" || scanRef == "":
@@ -158,6 +166,8 @@ func imageScanState(skipReason, scanRef string, ok int, limits, errmsg string) (
 		scan, reason = ImageMissing, errmsg
 	case ok == 0:
 		scan, reason = ImageFailed, errmsg
+	case ok == ImageRefUnproven:
+		scan, reason = ImagePending, RefUnprovenReason
 	default:
 		scan, reason = ImagePending, "waiting for the first scan"
 	}
@@ -186,8 +196,8 @@ func (s *Store) ContainerInventoryScoped(ctx context.Context, sc Scope, f Contai
 	}
 	rs, err := queryAll(ctx, s.db, `
 SELECT c.host,c.name,c.image_ref,c.image_digest,c.compose_project,c.state,c.scan_ref,c.skip_reason,
-  COALESCE(s.ok,-1), COALESCE(s.limits,''), COALESCE(s.error,''), c.stale_since
-FROM containers c LEFT JOIN image_scans s ON s.digest=c.image_digest AND c.scan_ref<>''
+  `+ctrScanOK+`, COALESCE(s.limits,''), `+ctrScanErr+`, c.stale_since
+FROM containers c `+ctrScanJoin+`
 WHERE c.host IN (SELECT value FROM json_each(?1)) AND `+hostScopeSQL("c.host", "?2")+`
   AND (?3='' OR instr(lower(c.name),?3)>0 OR instr(lower(c.image_ref),?3)>0 OR instr(lower(c.compose_project),?3)>0)
 ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
@@ -208,8 +218,11 @@ ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
 		order  []refKey
 		hosts  map[string]bool
 		digest map[string]bool
-		n      int
-		scan   int // worst scan state rank
+		// scanned are the digests whose results apply (scanned or limited): only they feed the
+		// sort metrics, so a digest that this scope has not proven does not move the order.
+		scanned map[string]bool
+		n       int
+		scan    int // worst scan state rank
 	}
 	groups := map[string]*group{}
 	refHosts := map[*ContainerImageRef]map[string]bool{}
@@ -220,7 +233,7 @@ ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
 		repo := ImageRepo(r.ref)
 		g := groups[repo]
 		if g == nil {
-			g = &group{repo: repo, refs: map[refKey]*ContainerImageRef{}, hosts: map[string]bool{}, digest: map[string]bool{}}
+			g = &group{repo: repo, refs: map[refKey]*ContainerImageRef{}, hosts: map[string]bool{}, digest: map[string]bool{}, scanned: map[string]bool{}}
 			groups[repo] = g
 		}
 		scan, reason, lim := imageScanState(r.skip, r.scanRef, r.ok, r.limits, r.errmsg)
@@ -250,6 +263,9 @@ ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
 		if r.digest != "" {
 			g.digest[r.digest] = true
 		}
+		if r.digest != "" && (scan == ImageScanned || scan == ImageLimited) {
+			g.scanned[r.digest] = true
+		}
 		g.n++
 	}
 	repos := make([]string, 0, len(groups))
@@ -267,19 +283,19 @@ ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
 	case "digests":
 		metric = func(g *group) int { return len(g.digest) }
 	case "actnow":
-		an, err := s.imageActNowCounts(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.digest }))
+		an, err := s.imageActNowCounts(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.scanned }))
 		if err != nil {
 			return inv, err
 		}
-		metric = func(g *group) int { return sumOver(g.digest, an) }
+		metric = func(g *group) int { return sumOver(g.scanned, an) }
 	case "scanned":
-		at, err := s.imageScannedAt(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.digest }))
+		at, err := s.imageScannedAt(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.scanned }))
 		if err != nil {
 			return inv, err
 		}
 		metric = func(g *group) int {
 			m := 0
-			for d := range g.digest {
+			for d := range g.scanned {
 				if t, err := time.Parse(time.RFC3339Nano, at[d]); err == nil {
 					m = max(m, int(t.Unix()))
 				}
@@ -288,13 +304,13 @@ ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
 		}
 	}
 	if f.Sort == "findings" {
-		fm, err := s.imageFindingMetric(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.digest }))
+		fm, err := s.imageFindingMetric(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.scanned }))
 		if err != nil {
 			return inv, err
 		}
 		metric = func(g *group) int {
 			worst, n := 5, 0 // 5 = no scan result: after every severity
-			for d := range g.digest {
+			for d := range g.scanned {
 				if m, ok := fm[d]; ok {
 					worst, n = min(worst, m[0]), n+m[1]
 				}

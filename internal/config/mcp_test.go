@@ -17,8 +17,8 @@ func TestMCPConfig(t *testing.T) {
 	}
 	for name, in := range map[string]string{
 		"no listen":        "kill_switch_path = \"/k\"\n[mcp]\nenabled = true",
-		"shares web":       "kill_switch_path = \"/k\"\nlisten = \"127.0.0.1:8080\"\n[mcp]\nenabled = true\nlisten = \"127.0.0.1:8080\"",
-		"shares default":   "kill_switch_path = \"/k\"\n[mcp]\nenabled = true\nlisten = \"127.0.0.1:8080\"",
+		"shares web":       "kill_switch_path = \"/k\"\nallow_tcp_listen = true\nlisten = \"127.0.0.1:8080\"\n[mcp]\nenabled = true\nallow_tcp_listen = true\nlisten = \"127.0.0.1:8080\"",
+		"shares default":   "kill_switch_path = \"/k\"\nlisten = \"unix:/run/patchsight/web.sock\"\n[mcp]\nenabled = true\nlisten = \"unix:/run/patchsight/web.sock\"",
 		"shares status":    "kill_switch_path = \"/k\"\nstatus_listen = \"unix:/s\"\n[mcp]\nenabled = true\nlisten = \"unix:/s\"",
 		"origin with path": "kill_switch_path = \"/k\"\n[mcp]\nenabled = true\nlisten = \"unix:/m\"\nallowed_origins = [\"https://a/b\"]",
 		"origin no scheme": "kill_switch_path = \"/k\"\n[mcp]\nenabled = true\nlisten = \"unix:/m\"\nallowed_origins = [\"a.example\"]",

@@ -480,6 +480,13 @@ type HostSnapshot struct {
 	Procs  *inventory.Result[string]
 	// Python and npm packages (inventory.ParseLang). nil = unknown.
 	Lang *inventory.LangScan
+	// Unreadable lists the paths the agent helpers could not read (no permission). Not scanned, never clean.
+	Unreadable []UnreadablePath
+	// SandboxedOn: the sandboxed inventory is switched on ([sandboxed] enabled). Sandboxed is the list of snaps,
+	// flatpaks and AppImages (inventory.ParseSandboxed); nil with SandboxedOn = unknown (not "none found").
+	// With SandboxedOn false the source is not part of coverage.
+	SandboxedOn bool
+	Sandboxed   *inventory.SandboxedScan
 	// IPs are the valid addresses of the host's Zabbix interfaces (canonical
 	// text form); empty = none known.
 	IPs []string
@@ -571,6 +578,9 @@ func (s *Store) ReplaceSnapshot(ctx context.Context, hosts []HostSnapshot) error
 		if err := saveLangTx(ctx, tx, h); err != nil {
 			return err
 		}
+		if err := saveSandboxedTx(ctx, tx, h); err != nil {
+			return err
+		}
 		for k, at := range h.ItemClocks {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO host_item_clocks(host,item,at) VALUES (?,?,?)`,
 				h.Name, k, at.UTC().Format(time.RFC3339Nano)); err != nil {
@@ -592,6 +602,9 @@ func (s *Store) ReplaceSnapshot(ctx context.Context, hosts []HostSnapshot) error
 					return err
 				}
 			}
+		}
+		if err := insertUnreadable(ctx, tx, h.Name, h.Unreadable); err != nil {
+			return err
 		}
 		for _, p := range h.Packages {
 			if _, err := tx.ExecContext(ctx,
@@ -617,6 +630,9 @@ func (s *Store) ReplaceSnapshot(ctx context.Context, hosts []HostSnapshot) error
 				return err
 			}
 		}
+	}
+	if err := markRefOK(ctx, tx); err != nil { // which containers count (images.go)
+		return err
 	}
 	if err := s.refreshInferredFixes(ctx, tx, nil); err != nil { // apt candidates may have changed (inferfix.go)
 		return err
@@ -688,6 +704,11 @@ type Coverage struct {
 	// no readable list, so findings may be incomplete and none does not mean clean.
 	LangState string
 	Apps      int
+	// SandboxedState is the state of the snap/flatpak/AppImage inventory: off (feature off, not part of
+	// coverage), unknown (no current list) or ok. Sandboxed counts the applications of an ok list; none has a
+	// product match, so they all count as not covered.
+	SandboxedState string
+	Sandboxed      int
 	// TruncatedItems are the item keys whose Zabbix value was probably cut
 	// off at the text limit; what they carry is unknown, not clean.
 	TruncatedItems []string
@@ -824,12 +845,15 @@ func (c Coverage) NotCovered() int {
 	if c.LangState == StateOK {
 		n += c.Apps
 	}
+	if c.SandboxedState == StateOK {
+		n += c.Sandboxed
+	}
 	return n
 }
 
 // CoverageUnknown reports whether at least one source could not be evaluated.
 func (c Coverage) CoverageUnknown() bool {
-	return c.OriginState != StateOK || c.FilesState != StateOK || c.ProcsState != StateOK || c.DockerState != StateOK || c.LangState != StateOK || len(c.TruncatedItems) > 0 || len(c.StaleItems) > 0 || len(c.ScanLimits) > 0
+	return c.OriginState != StateOK || c.FilesState != StateOK || c.ProcsState != StateOK || c.DockerState != StateOK || c.LangState != StateOK || c.SandboxedState == StateUnknown || len(c.TruncatedItems) > 0 || len(c.StaleItems) > 0 || len(c.ScanLimits) > 0
 }
 
 // HostSummary is one row of the host list.
@@ -912,7 +936,8 @@ func (s *Store) listHosts(ctx context.Context, sc Scope, rolls map[string]*hostR
 SELECT h.name, h.zabbix_name, h.reboot_required, h.rejected_lines, h.updated_at, h.virt_container, h.virt_machine, h.agent_bundle, h.os_id, h.os_version, h.os_pretty,
   h.origin_state, h.files_state, h.procs_state, h.docker_state, h.lang_state, h.truncated_items, h.stale_items, h.packages_at, `+itemClocksSQL+`, `+scanLimitsSQL+`,
   (SELECT COUNT(*) FROM containers c WHERE c.host=h.name AND `+containerNotScanned+`),
-  (SELECT COUNT(*) FROM lang_packages WHERE host=h.name AND `+notCoveredRow+`),
+  (SELECT COUNT(*) FROM lang_packages WHERE host=h.name AND `+notCoveredRow+`) + (SELECT COUNT(*) FROM unreadable_paths WHERE host=h.name),
+  h.sandboxed_state, (SELECT COUNT(*) FROM sandboxed_apps WHERE host=h.name),
   EXISTS(SELECT 1 FROM scan_state WHERE host=h.name AND input_hash<>'')
 FROM hosts h WHERE `+sc.cond("h.name", "?1")+` ORDER BY h.name`, sc.with(sc.json())...) // #nosec G202 -- constant fragments, every value is bound
 	if err != nil {
@@ -926,7 +951,7 @@ FROM hosts h WHERE `+sc.cond("h.name", "?1")+` ORDER BY h.name`, sc.with(sc.json
 		var trunc, stale, pkgsAt, clocks, limits, bundle string
 		if err := rows.Scan(&h.Name, &h.ZabbixName, &reboot, &h.Rejected, &h.UpdatedAt, &h.VirtContainer, &h.VirtMachine, &bundle, &h.OS.ID, &h.OS.Version, &h.OS.Pretty,
 			&h.OriginState, &h.FilesState, &h.ProcsState, &h.DockerState, &h.LangState, &trunc, &stale, &pkgsAt, &clocks, &limits, &h.ContainersNotScanned, &h.Apps,
-			&h.Scanned); err != nil {
+			&h.SandboxedState, &h.Sandboxed, &h.Scanned); err != nil {
 			return nil, err
 		}
 		if reboot.Valid {
@@ -1048,7 +1073,9 @@ type HostDetail struct {
 	ContainerViews                       []ContainerView
 	OutOfDistroList                      []inventory.OutOfDistro
 	UnmanagedFileList, UnmanagedProcList []string
-	Lang                                 LangInfo
+	// Unreadable: paths the agent helpers could not read (no permission): not scanned.
+	Unreadable []UnreadablePath
+	Lang       LangInfo
 	// AppViews are the detected applications with their advisory coverage.
 	AppViews []AppView
 	// ScanFailed: the last vulnerability scan attempt failed (ScanError is the
@@ -1134,6 +1161,9 @@ func (s *Store) HostHeaderScoped(ctx context.Context, sc Scope, name string) (d 
 		return d, false, err
 	}
 	d.Lang.Truncated = lt == 1
+	if d.Unreadable, err = s.UnreadableOf(ctx, name); err != nil {
+		return d, false, err
+	}
 	if st, known, err := s.GetScanState(ctx, name); err != nil {
 		return d, false, err
 	} else if known {

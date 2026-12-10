@@ -31,7 +31,7 @@ func slaLim(cls string) string {
 // slaImageDigests is the CTE dd: the digests that an open container deployment runs on a host in scope.
 // It is materialized once, so the scope test of every life is a lookup in this small set.
 func slaImageDigests(sc Scope) string {
-	return `dd AS MATERIALIZED (SELECT DISTINCT cd.digest_id AS id FROM container_deploy cd JOIN hist_hosts h ON h.id=cd.host_id WHERE cd.to_at IS NULL AND ` + slaScope(sc) + `),
+	return `dd AS MATERIALIZED (SELECT DISTINCT cd.digest_id AS id FROM container_deploy cd JOIN hist_hosts h ON h.id=cd.host_id WHERE cd.to_at IS NULL AND cd.proven=1 AND ` + slaScope(sc) + `),
 `
 }
 
@@ -62,7 +62,7 @@ ax AS (
  SELECT r.id AS id, COALESCE((SELECT CASE WHEN a.state='not_affected' THEN a.expires_at ELSE '' END FROM assessments a
    WHERE a.host=h.name AND a.image=g.repo AND a.vuln_id=r.vuln_id ORDER BY a.id DESC LIMIT 1),'') AS exp
  FROM r JOIN hist_digests g ON g.id=r.digest_id
- JOIN container_deploy cd ON cd.digest_id=r.digest_id AND cd.to_at IS NULL JOIN hist_hosts h ON h.id=cd.host_id
+ JOIN container_deploy cd ON cd.digest_id=r.digest_id AND cd.to_at IS NULL AND cd.proven=1 JOIN hist_hosts h ON h.id=cd.host_id
 ),
 ag AS (
  SELECT id, COUNT(*) AS nd, SUM(exp>?2) AS np,

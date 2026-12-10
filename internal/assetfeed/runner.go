@@ -1,6 +1,7 @@
 package assetfeed
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"net/http"
@@ -22,6 +23,14 @@ const (
 	overlap         = time.Hour // an incremental fetch starts this long before the last success
 	paceNoKey       = 6 * time.Second
 	paceWithKey     = 700 * time.Millisecond
+	// roundPacing bounds the summed pacing wait of the NVD requests in one round, so a round
+	// ends in about a minute and Recompute runs every round. A host or a tenant can create
+	// many new keys (firmware models, confirmations); without this bound they delay the
+	// round of all tenants. One request per pace gives about 11 requests without an API
+	// key and 86 with one per round. Rounds run every minute, so an idle fleet refreshes
+	// at about the old speed (the old round also waited one pace per request). Keys not
+	// fetched in a round stay due for the next round.
+	roundPacing = time.Minute
 )
 
 // Runner is the background loop of the external assets. The KEV catalogue is
@@ -47,6 +56,9 @@ type Runner struct {
 	Versions      *VersionReader
 	VersionEvery  time.Duration
 	lastVersions  time.Time
+	// FirmwareMatch mirrors the firmware components of the hosts as assets (docs/FIRMWARE.md, "Matching to CVEs"),
+	// so that the rounds below fetch their NVD data and match them. false removes the mirror assets.
+	FirmwareMatch bool
 }
 
 func (r *Runner) now() time.Time {
@@ -109,6 +121,9 @@ func (r *Runner) Once(ctx context.Context) {
 		r.lastVersions = r.now()
 		r.Versions.Poll(ctx)
 	}
+	if err := r.Store.SyncFirmwareMatches(ctx, r.FirmwareMatch); err != nil && ctx.Err() == nil {
+		r.Log.Error("sync firmware matches", "err", err)
+	}
 	if r.NVDURL != "" {
 		r.fetchDue(ctx)
 	}
@@ -142,11 +157,38 @@ func (r *Runner) fetchDue(ctx context.Context) {
 			byKey[CPEKey(a)] = a
 		}
 	}
-	keys := make([]string, 0, len(byKey))
-	for k := range byKey {
-		keys = append(keys, k)
+	tenants := map[string]map[string]bool{} // key -> tenants of the assets that use it
+	for _, a := range assets {
+		if UsesNVD(a) {
+			k := CPEKey(a)
+			if tenants[k] == nil {
+				tenants[k] = map[string]bool{}
+			}
+			tenants[k][a.TenantID] = true
+		}
 	}
-	sort.Strings(keys)
+	var due []dueKey
+	for key := range byKey {
+		d := dueKey{key: key}
+		if st, known := states[store.FeedPrefixNVD+key]; known {
+			wait := r.Refresh
+			if st.Error != "" {
+				wait = min(wait, retryAfter)
+			}
+			if t, err := time.Parse(time.RFC3339Nano, st.LastTry); err == nil {
+				if r.now().Sub(t) < wait {
+					continue
+				}
+				d.lastTry = t
+			}
+		}
+		for t := range tenants[key] {
+			d.tenants = append(d.tenants, t)
+		}
+		sort.Strings(d.tenants)
+		due = append(due, d)
+	}
+	keys := orderDue(due)
 	pace := paceNoKey
 	if r.APIKey.IsSet() {
 		pace = paceWithKey
@@ -160,21 +202,17 @@ func (r *Runner) fetchDue(ctx context.Context) {
 			}
 			return r.sleep(ctx, pace)
 		}}
+	maxRequests := int(roundPacing/pace) + 1 // the first request has no wait
+	if len(keys) > maxRequests {
+		r.Log.Warn("NVD round is full, the other due keys wait for the next round", "fetched", maxRequests, "deferred", len(keys)-maxRequests)
+		keys = keys[:maxRequests]
+	}
 	for _, key := range keys {
 		if ctx.Err() != nil {
 			return
 		}
 		name := store.FeedPrefixNVD + key
-		st, known := states[name]
-		if known {
-			wait := r.Refresh
-			if st.Error != "" {
-				wait = min(wait, retryAfter)
-			}
-			if t, err := time.Parse(time.RFC3339Nano, st.LastTry); err == nil && r.now().Sub(t) < wait {
-				continue
-			}
-		}
+		st := states[name]
 		a := byKey[key]
 		now := r.now()
 		var since time.Time
@@ -197,6 +235,49 @@ func (r *Runner) fetchDue(ctx context.Context) {
 		}
 		r.Log.Info("NVD refreshed", "cpe", key, "cves", len(rows), "incremental", !since.IsZero())
 	}
+}
+
+type dueKey struct {
+	key     string
+	lastTry time.Time // zero = never tried
+	tenants []string  // sorted tenants of the assets that use the key
+}
+
+// orderDue sorts the due keys: never tried first, then the oldest try. It then serves the
+// tenants in turn (sorted by name), so one tenant or host cannot take the whole round. A key
+// of several tenants counts once.
+func orderDue(due []dueKey) []string {
+	slices.SortFunc(due, func(a, b dueKey) int {
+		return cmp.Or(a.lastTry.Compare(b.lastTry), strings.Compare(a.key, b.key))
+	})
+	queue := map[string][]int{}
+	var names []string
+	for i, d := range due {
+		for _, t := range d.tenants {
+			if queue[t] == nil {
+				names = append(names, t)
+			}
+			queue[t] = append(queue[t], i)
+		}
+	}
+	sort.Strings(names)
+	taken := make([]bool, len(due))
+	out := make([]string, 0, len(due))
+	for len(out) < len(due) {
+		for _, t := range names {
+			q := queue[t]
+			for len(q) > 0 && taken[q[0]] {
+				q = q[1:]
+			}
+			queue[t] = q
+			if len(q) > 0 {
+				taken[q[0]] = true
+				out = append(out, due[q[0]].key)
+				queue[t] = q[1:]
+			}
+		}
+	}
+	return out
 }
 
 // Recompute rewrites the findings of every asset from the stored KEV and NVD data.

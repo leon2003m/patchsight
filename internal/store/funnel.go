@@ -244,13 +244,13 @@ func (u *unitAcc) family() string {
 }
 
 // update is the level 1 row of the unit under key k.
-func (u *unitAcc) update(k unitKey) FunnelUpdate {
+func (u *unitAcc) update(k unitKey, cmp VersionOrder) FunnelUpdate {
 	worst := 4
 	for _, r := range u.cves {
 		worst = min(worst, r)
 	}
 	return FunnelUpdate{Host: k.host, Ecosystem: k.eco, Package: k.pkg, Kernel: u.kernel, KernelFamily: u.family(),
-		Installed: pickDeb(u.installed, -1), FixedIn: pickDeb(u.fixd, 1), CVEs: len(u.cves), Worst: severityOf(worst)}
+		Installed: pickVersion(u.installed, -1, cmp), FixedIn: pickVersion(u.fixd, 1, cmp), CVEs: len(u.cves), Worst: severityOf(worst)}
 }
 
 func versionList(s string) []string {
@@ -330,12 +330,16 @@ func (s *Store) funnelUpdates(ctx context.Context, f CombinedFilter, exc []excRo
 	return nil
 }
 
-// pickDeb returns the highest (dir 1) or lowest (dir -1) of the versions by
-// Debian order; several of them need a decision only for a kernel unit.
-func pickDeb(set map[string]bool, dir int) string {
+// pickVersion returns the highest (dir 1) or lowest (dir -1) of the versions by
+// the version order of the host (dpkg order when cmp is nil); several of them need a
+// decision only for a kernel unit.
+func pickVersion(set map[string]bool, dir int, cmp VersionOrder) string {
+	if cmp == nil {
+		cmp = CompareDebVersions
+	}
 	best := ""
 	for v := range set {
-		if best == "" || CompareDebVersions(v, best)*dir > 0 {
+		if best == "" || cmp(v, best)*dir > 0 {
 			best = v
 		}
 	}

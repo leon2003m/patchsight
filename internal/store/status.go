@@ -120,7 +120,8 @@ func (s *Store) hostStatus(ctx context.Context, sc Scope, rolls map[string]*host
 	rows, err := s.q().QueryContext(ctx, `
 SELECT h.name, h.zabbix_name, h.reboot_required, h.agent_bundle, h.origin_state, h.files_state, h.procs_state, h.docker_state, h.lang_state, h.truncated_items, h.stale_items, h.packages_at, h.updated_at, `+itemClocksSQL+`, `+scanLimitsSQL+`,
   (SELECT COUNT(*) FROM containers c WHERE c.host=h.name AND `+containerNotScanned+`),
-  (SELECT COUNT(*) FROM lang_packages WHERE host=h.name AND `+notCoveredRow+`),
+  (SELECT COUNT(*) FROM lang_packages WHERE host=h.name AND `+notCoveredRow+`) + (SELECT COUNT(*) FROM unreadable_paths WHERE host=h.name),
+  h.sandboxed_state, (SELECT COUNT(*) FROM sandboxed_apps WHERE host=h.name),
   (SELECT COUNT(*) FROM containers c WHERE c.host=h.name AND c.stale_since<>''),
   COALESCE(sc.ok, -1), COALESCE(sc.last_ok_at, ''), h.os_id, h.os_pretty
 FROM hosts h LEFT JOIN scan_state sc ON sc.host = h.name WHERE `+sc.cond("h.name", "?1")+` ORDER BY h.name`, sc.with(sc.json())...) // #nosec G202 -- constant fragments, every value is bound
@@ -133,7 +134,7 @@ FROM hosts h LEFT JOIN scan_state sc ON sc.host = h.name WHERE `+sc.cond("h.name
 		var reboot sql.NullBool
 		var ok int
 		var lastOK, trunc, stale, pkgsAt, updAt, clocks, limits, bundle, osID string
-		if err := rows.Scan(&h.Name, &h.ZabbixName, &reboot, &bundle, &h.OriginState, &h.FilesState, &h.ProcsState, &h.DockerState, &h.LangState, &trunc, &stale, &pkgsAt, &updAt, &clocks, &limits, &h.ContainersNotScanned, &h.Apps, &h.StaleContainers, &ok, &lastOK, &osID, &h.OSPretty); err != nil {
+		if err := rows.Scan(&h.Name, &h.ZabbixName, &reboot, &bundle, &h.OriginState, &h.FilesState, &h.ProcsState, &h.DockerState, &h.LangState, &trunc, &stale, &pkgsAt, &updAt, &clocks, &limits, &h.ContainersNotScanned, &h.Apps, &h.SandboxedState, &h.Sandboxed, &h.StaleContainers, &ok, &lastOK, &osID, &h.OSPretty); err != nil {
 			return nil, err
 		}
 		h.AgentOutdated = agentOutdated(bundle, pkgsAt, clocks, now)

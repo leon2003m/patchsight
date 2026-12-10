@@ -151,6 +151,9 @@ type AppInstance struct {
 	Host, Name, Version, Path string
 	Ecosystem                 string // "composer" for an application; the lockfile ecosystem for a marker
 	Unparsed                  bool
+	// Unreadable: a path the agent could not read (no permission), not scanned. Ecosystem is then the
+	// Zabbix item key of the helper, Path the path; Name and Version are empty.
+	Unreadable bool
 }
 
 // AppInstances lists the applications (composer root packages) of all hosts

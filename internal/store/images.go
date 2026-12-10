@@ -77,7 +77,21 @@ const NotInRegistryHint = "Image no longer in the registry: redeploy the contain
 // containerNotScanned is a SQL condition on a row c of containers: no
 // successful scan covers the container. Skipped, pending and failed all
 // count, so "not scanned" is never reported as clean.
-const containerNotScanned = `NOT (c.scan_ref<>'' AND EXISTS(SELECT 1 FROM image_scans s WHERE s.digest=c.image_digest AND s.ok=1 AND s.limits=''))`
+const containerNotScanned = `NOT (c.ref_ok=1 AND EXISTS(SELECT 1 FROM image_scans s WHERE s.digest=c.image_digest AND s.ok=1 AND s.limits=''))`
+
+// ctrScanJoin joins a row c of containers with its scan facts: image_scans s only when the
+// container counts (ref_ok=1), else the attempt through its own reference (image_ref_scans rr).
+// ctrScanOK and ctrScanErr are the ok flag and error for imageScanState.
+const ctrScanJoin = `LEFT JOIN image_scans s ON s.digest=c.image_digest AND (c.ref_ok=1 OR (s.ok=0 AND s.ref=c.scan_ref))
+ LEFT JOIN image_ref_scans rr ON c.ref_ok=0 AND c.scan_ref<>'' AND rr.digest=c.image_digest AND rr.ref=c.scan_ref`
+
+// ctrScanOK is image_scans.ok for a counted container, else 0 (a failed attempt through its own
+// reference: a try in image_ref_scans or the failure of the digest stored for this reference) or
+// ImageRefUnproven. The failure of another reference is not shown: its text can name that reference.
+const ctrScanOK = `(CASE WHEN c.ref_ok=1 THEN COALESCE(s.ok,-1) WHEN COALESCE(rr.error,'')<>'' OR s.ok=0 THEN 0 ELSE -2 END)`
+
+// ctrScanErr is the error that goes with ctrScanOK.
+const ctrScanErr = `(CASE WHEN c.ref_ok=1 THEN COALESCE(s.error,'') WHEN COALESCE(rr.error,'')<>'' THEN rr.error ELSE COALESCE(s.error,'') END)`
 
 // ImageFinding is one CVE in a scanned container image.
 type ImageFinding struct {
@@ -141,7 +155,7 @@ type ImageTarget struct {
 func (s *Store) ImageTargets(ctx context.Context) ([]ImageTarget, error) {
 	return queryAll(ctx, s.db, `
 SELECT c.image_digest, MIN(c.scan_ref), s.digest IS NOT NULL, COALESCE(s.ok,0), COALESCE(s.db_version,''), COALESCE(s.scanned_at,''), CASE WHEN COALESCE(s.ok,0)=1 THEN '' ELSE COALESCE(s.error,'') END
-FROM (SELECT host, image_digest, scan_ref FROM containers UNION ALL SELECT host, registry_digest, registry_ref FROM containers WHERE registry_digest<>'') c LEFT JOIN image_scans s ON s.digest=c.image_digest
+FROM (`+imageRefUnion+`) c LEFT JOIN image_scans s ON s.digest=c.image_digest
 WHERE c.scan_ref<>'' AND c.scan_ref NOT LIKE 'local-image/%' GROUP BY c.image_digest
 ORDER BY s.digest IS NOT NULL, COALESCE(s.scanned_at,''), c.image_digest`,
 		scanImageTarget)
@@ -152,11 +166,57 @@ func scanImageTarget(r *sql.Rows, t *ImageTarget) error {
 	return r.Scan(&t.Digest, &t.Ref, &t.Known, &t.OK, &t.DBVersion, &t.ScannedAt, &t.Error)
 }
 
-// ImageScanRefs lists up to limit distinct scan references that containers use
-// for the digest (several hosts may name different repositories for one digest).
-func (s *Store) ImageScanRefs(ctx context.Context, digest string, limit int) ([]string, error) {
-	return queryAll(ctx, s.db, `SELECT DISTINCT scan_ref FROM (SELECT host, image_digest, scan_ref FROM containers UNION ALL SELECT host, registry_digest, registry_ref FROM containers WHERE registry_digest<>'') WHERE image_digest=?1 AND scan_ref<>'' AND scan_ref NOT LIKE 'local-image/%' ORDER BY scan_ref LIMIT ?2`,
-		func(r *sql.Rows, v *string) error { return r.Scan(v) }, digest, limit)
+// imageRefUnion lists (host, digest, scan reference) of every image reference that
+// containers use: the container's own and the registry reference of a locally
+// built image.
+const imageRefUnion = `SELECT host, image_digest, scan_ref FROM containers UNION ALL SELECT host, registry_digest, registry_ref FROM containers WHERE registry_digest<>''`
+
+// ImageScanRefs lists up to limit scan references of the digest that the scanner
+// may try now, best first. A reference that failed and is still in its retry wait
+// (image_ref_scans.retry_at after now) is left out. A reference that a scan has
+// proven comes first. The others are dealt fairly across hosts: every host gets
+// one reference before any host gets a second one, so a host that names many
+// bogus repositories cannot keep the references of other hosts out of the first
+// tries. now is Unix seconds.
+func (s *Store) ImageScanRefs(ctx context.Context, digest string, limit int, now int64) ([]string, error) {
+	return queryAll(ctx, s.db, `
+WITH c AS (SELECT DISTINCT host, scan_ref AS ref FROM (`+imageRefUnion+`)
+  WHERE image_digest=?1 AND scan_ref<>'' AND scan_ref NOT LIKE 'local-image/%'),
+w AS (SELECT c.host, c.ref, COALESCE(r.ok,0) AS ok FROM c LEFT JOIN image_ref_scans r ON r.digest=?1 AND r.ref=c.ref
+  WHERE COALESCE(r.retry_at,0)<=?2),
+n AS (SELECT ref, ok, ROW_NUMBER() OVER (PARTITION BY host ORDER BY ok DESC, ref) AS rn FROM w)
+SELECT ref FROM n GROUP BY ref ORDER BY MAX(ok) DESC, MIN(rn), ref LIMIT ?3`,
+		func(r *sql.Rows, v *string) error { return r.Scan(v) }, digest, now, limit)
+}
+
+// ImageTodoDigests lists the digests that have a scan reference no scan has proven
+// and that is not in its retry wait (now is Unix seconds). Such a digest is due
+// for a scan even when its digest-wide retry time has not come.
+func (s *Store) ImageTodoDigests(ctx context.Context, now int64) (map[string]bool, error) {
+	ds, err := queryAll(ctx, s.db, `SELECT DISTINCT u.image_digest FROM (`+imageRefUnion+`) u
+WHERE u.scan_ref<>'' AND u.scan_ref NOT LIKE 'local-image/%'
+  AND NOT EXISTS(SELECT 1 FROM image_ref_scans r WHERE r.digest=u.image_digest AND r.ref=u.scan_ref AND (r.ok=1 OR r.retry_at>?1))`,
+		func(r *sql.Rows, v *string) error { return r.Scan(v) }, now)
+	m := make(map[string]bool, len(ds))
+	for _, d := range ds {
+		m[d] = true
+	}
+	return m, err
+}
+
+// SaveImageRefFailure records that a scan of the digest through ref failed. The
+// scanner skips the reference until retryAt (Unix seconds). It never changes the
+// result of the digest (see SaveImageScanFailure for that), and it keeps the proof
+// of a reference that scanned successfully before.
+func (s *Store) SaveImageRefFailure(ctx context.Context, digest, ref, msg string, retryAt int64) error {
+	if len(msg) > 300 {
+		msg = strings.ToValidUTF8(msg[:300], "?")
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO image_ref_scans(digest,ref,ok,error,scanned_at,retry_at) VALUES (?1,?2,0,?3,?4,?5)
+		 ON CONFLICT(digest,ref) DO UPDATE SET error=excluded.error, scanned_at=excluded.scanned_at, retry_at=excluded.retry_at`,
+		digest, ref, msg, s.ts(), retryAt)
+	return err
 }
 
 // MultiRepoDigests is the set of digests that containers reach through more
@@ -164,7 +224,7 @@ func (s *Store) ImageScanRefs(ctx context.Context, digest string, limit int) ([]
 // such as an OCI VEX attestation cannot be trusted for such a digest: the
 // result is stored per digest, and the repository was chosen by a host.
 func (s *Store) MultiRepoDigests(ctx context.Context) (map[string]bool, error) {
-	ds, err := queryAll(ctx, s.db, `SELECT image_digest FROM (SELECT host, image_digest, scan_ref FROM containers UNION ALL SELECT host, registry_digest, registry_ref FROM containers WHERE registry_digest<>'') WHERE scan_ref<>'' AND scan_ref NOT LIKE 'local-image/%' GROUP BY image_digest HAVING COUNT(DISTINCT scan_ref)>1`,
+	ds, err := queryAll(ctx, s.db, `SELECT image_digest FROM (`+imageRefUnion+`) WHERE scan_ref<>'' AND scan_ref NOT LIKE 'local-image/%' GROUP BY image_digest HAVING COUNT(DISTINCT scan_ref)>1`,
 		func(r *sql.Rows, v *string) error { return r.Scan(v) })
 	m := make(map[string]bool, len(ds))
 	for _, d := range ds {
@@ -194,7 +254,7 @@ type HostImageTarget struct {
 func (s *Store) ImageQueue(ctx context.Context) ([]HostImageTarget, error) {
 	return queryAll(ctx, s.db, `
 SELECT c.host, c.image_digest, MIN(c.scan_ref), s.digest IS NOT NULL, COALESCE(s.ok,0), COALESCE(s.db_version,''), COALESCE(s.scanned_at,''), CASE WHEN COALESCE(s.ok,0)=1 THEN '' ELSE COALESCE(s.error,'') END
-FROM (SELECT host, image_digest, scan_ref FROM containers UNION ALL SELECT host, registry_digest, registry_ref FROM containers WHERE registry_digest<>'') c LEFT JOIN image_scans s ON s.digest=c.image_digest
+FROM (`+imageRefUnion+`) c LEFT JOIN image_scans s ON s.digest=c.image_digest
 WHERE c.scan_ref<>'' AND c.scan_ref NOT LIKE 'local-image/%' GROUP BY c.host, c.image_digest`,
 		func(r *sql.Rows, t *HostImageTarget) error {
 			return r.Scan(&t.Host, &t.Digest, &t.Ref, &t.Known, &t.OK, &t.DBVersion, &t.ScannedAt, &t.Error)
@@ -301,9 +361,38 @@ func (s *Store) saveImageScan(ctx context.Context, tx *sql.Tx, b *aggBatch, host
 		digest, in.Ref, in.DBVersion, s.ts(), in.Rejected, strings.Join(in.Limits, ","), in.Source); err != nil {
 		return err
 	}
+	if err := recordRefProven(ctx, tx, digest, in.Ref, s.ts()); err != nil {
+		return err
+	}
 	hs, err := s.histTouchDigest(ctx, tx, digest, in.Ref, s.histNow(), true) // patch history dimension (history.go)
 	if err != nil {
 		return err
+	}
+	// The proof can make containers of other hosts count (same digest, same reference). When the
+	// digest counted before, they get the old facts first; the delta below then moves every edge
+	// to the new facts. When it did not count, all edges get the new facts below.
+	flipped, err := b.flipRefOK(ctx, digest)
+	if err != nil {
+		return err
+	}
+	if okBefore == 1 && len(flipped) > 0 {
+		of, err := readFacts(ctx, tx, digest)
+		if err != nil {
+			return err
+		}
+		for _, e := range flipped {
+			for _, sc := range tenantScopes(e.tenant) {
+				b.addFacts(sc, e.hid, e.m, 1, of)
+			}
+			hosts[e.host] = true
+		}
+		fh := make([]string, len(flipped))
+		for i, e := range flipped {
+			fh[i] = e.host
+		}
+		if err := s.refreshSeenHosts(ctx, tx, fh); err != nil {
+			return err
+		}
 	}
 	changed, rowDelta, err := diffImageFindings(ctx, tx, b, digest, in.Findings)
 	if err != nil {
@@ -318,7 +407,7 @@ func (s *Store) saveImageScan(ctx context.Context, tx *sql.Tx, b *aggBatch, host
 		Ref: in.Ref, Source: in.Source, Rejected: in.Rejected, Findings: in.Findings, Limits: in.Limits}); err != nil { // patch history hook
 		return err
 	}
-	if okBefore == 1 && changed == 0 {
+	if okBefore == 1 && changed == 0 && len(flipped) == 0 {
 		// Nothing differs and the scan counted before: the summary and the image
 		// rollup of every host that runs the digest read only the findings and the
 		// ok flag, so they are as they were (an image on thousands of hosts is not
@@ -363,6 +452,78 @@ func (s *Store) saveImageScan(ctx context.Context, tx *sql.Tx, b *aggBatch, host
 		hosts[h] = true
 	}
 	return err
+}
+
+// recordRefProven stores that a scan of the digest through ref succeeded.
+func recordRefProven(ctx context.Context, tx *sql.Tx, digest, ref, at string) error {
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO image_ref_scans(digest,ref,ok,error,scanned_at,retry_at) VALUES (?1,?2,1,'',?3,0)
+		 ON CONFLICT(digest,ref) DO UPDATE SET ok=1, error='', scanned_at=excluded.scanned_at, retry_at=0`,
+		digest, ref, at)
+	if err != nil {
+		return err
+	}
+	// a deployment that used this reference counts, also one that ended before the first scan
+	_, err = tx.ExecContext(ctx, `UPDATE container_deploy SET proven=1 WHERE proven=0
+ AND digest_id=(SELECT id FROM hist_digests WHERE digest=?1) AND scan_ref=?2`, digest, ref)
+	return err
+}
+
+// refOKCond is the SQL condition on a row of containers (named containers) for ref_ok=1: it has a
+// scan reference, and one of the references of its host for the digest has a successful scan
+// (image_ref_scans.ok=1), or the reference is a package-list scan of the host itself. The results
+// of a digest are stored once; a reference that another tenant chose proves nothing for this host.
+// Migration 0175 holds the same condition.
+const refOKCond = `scan_ref<>'' AND (scan_ref LIKE 'local-image/%'
+ OR EXISTS(SELECT 1 FROM containers o JOIN image_ref_scans r ON r.digest=o.image_digest AND r.ref=o.scan_ref AND r.ok=1
+           WHERE o.image_digest=containers.image_digest AND o.host=containers.host)
+ OR EXISTS(SELECT 1 FROM containers o JOIN image_ref_scans r ON r.digest=o.registry_digest AND r.ref=o.registry_ref AND r.ok=1
+           WHERE o.registry_digest=containers.image_digest AND o.host=containers.host))`
+
+// markRefOK sets containers.ref_ok after the containers were written (they start at 0), and
+// marks the open deployments of the proven containers.
+func markRefOK(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE containers SET ref_ok=1 WHERE ref_ok=0 AND `+refOKCond); err != nil {
+		return err
+	}
+	return markDeploysProven(ctx, tx, "")
+}
+
+// markDeploysProven sets container_deploy.proven on the open deployments whose container has
+// ref_ok=1, for one digest ("" = all).
+func markDeploysProven(ctx context.Context, tx *sql.Tx, digest string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE container_deploy SET proven=1 WHERE proven=0 AND to_at IS NULL
+ AND (?1='' OR digest_id=(SELECT id FROM hist_digests WHERE digest=?1))
+ AND EXISTS(SELECT 1 FROM containers c JOIN hist_hosts h ON h.name=c.host JOIN hist_digests g ON g.digest=c.image_digest
+   WHERE c.ref_ok=1 AND h.id=container_deploy.host_id AND c.name=container_deploy.container AND g.id=container_deploy.digest_id)`, digest)
+	return err
+}
+
+// flipRefOK sets ref_ok on the containers of the digest that a new proof covers and returns
+// them as edges (host, tenant, number of containers that start to count).
+func (b *aggBatch) flipRefOK(ctx context.Context, digest string) ([]edge, error) {
+	hs, err := queryAllTx(ctx, b.tx, `UPDATE containers SET ref_ok=1 WHERE ref_ok=0 AND image_digest=?1 AND `+refOKCond+` RETURNING host`,
+		func(r *sql.Rows, h *string) error { return r.Scan(h) }, digest)
+	if err != nil || len(hs) == 0 {
+		return nil, err
+	}
+	m := map[string]int64{}
+	for _, h := range hs {
+		m[h]++
+	}
+	es := make([]edge, 0, len(m))
+	for h, n := range m {
+		e := edge{host: h, m: n}
+		if err := b.tx.QueryRowContext(ctx, `SELECT COALESCE(tenant_id,'') FROM hosts WHERE name=?1`, h).Scan(&e.tenant); err != nil {
+			return nil, err
+		}
+		if e.hid, err = b.hid(ctx, h); err != nil {
+			return nil, err
+		}
+		es = append(es, e)
+	}
+	slices.SortFunc(es, func(a, c edge) int { return strings.Compare(a.host, c.host) })
+	return es, markDeploysProven(ctx, b.tx, digest)
 }
 
 // applyDigestFacts moves the summary from the old to the new facts of a digest:
@@ -589,6 +750,13 @@ func (s *Store) PruneImages(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Per-reference records go with their digest. A failure record also goes when no
+	// container names the reference any more (a host can name many bogus ones); a
+	// proof stays while a container uses the digest.
+	if _, err = s.db.ExecContext(ctx, `DELETE FROM image_ref_scans WHERE digest NOT IN (SELECT image_digest FROM containers WHERE scan_ref<>'' UNION SELECT registry_digest FROM containers WHERE registry_digest<>'')
+  OR (ok=0 AND NOT EXISTS(SELECT 1 FROM (`+imageRefUnion+`) u WHERE u.image_digest=image_ref_scans.digest AND u.scan_ref=image_ref_scans.ref))`); err != nil {
+		return err
+	}
 	if _, err = s.db.ExecContext(ctx, `DELETE FROM local_image_pkgs WHERE digest NOT IN (SELECT image_digest FROM containers WHERE scan_ref<>'')`); err != nil {
 		return err
 	}
@@ -619,8 +787,8 @@ func (s *Store) containerViews(ctx context.Context, host string) ([]ContainerVie
 	}
 	rows, err := queryAll(ctx, s.db, `
 SELECT c.name,c.image_ref,c.image_digest,c.compose_project,c.state,c.scan_ref,c.skip_reason,
-  COALESCE(s.ok,-1), COALESCE(s.error,''), COALESCE(s.rejected,0), COALESCE(s.limits,''), COALESCE(s.source,'')
-FROM containers c LEFT JOIN image_scans s ON s.digest=c.image_digest AND c.scan_ref<>''
+  `+ctrScanOK+`, `+ctrScanErr+`, COALESCE(s.rejected,0), COALESCE(s.limits,''), COALESCE(s.source,'')
+FROM containers c `+ctrScanJoin+`
 WHERE c.host=? ORDER BY c.name`,
 		func(r *sql.Rows, v *row) error {
 			c := &v.Container

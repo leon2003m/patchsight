@@ -126,7 +126,7 @@ func (cs *contSide) fetchKeyed(ctx context.Context, sortKey string, desc bool, k
 	kn, ks := keyExprsFor(sortKey, "i", true)
 	d := dirSQL(desc)
 	q := `SELECT c.host,c.name,i.rowid,i.pkg,i.vuln_id,i.installed,i.tier_rank,i.sevrank,i.remote_unauth,i.impact_rank,` + kn + `,` + ks + ` FROM image_findings i
-CROSS JOIN image_scans s ON s.digest=i.digest AND s.ok=1 CROSS JOIN containers c ON c.image_digest=i.digest AND c.scan_ref<>''
+CROSS JOIN image_scans s ON s.digest=i.digest AND s.ok=1 CROSS JOIN containers c ON c.image_digest=i.digest AND c.ref_ok=1
 WHERE (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND ` + hostScopeSQL("c.host", "?9") + cs.rowSQL() +
 		` ORDER BY ` + kn + d + `,` + ks + d + `,i.tier_rank,i.sevrank,i.remote_unauth DESC,i.impact_rank,c.host,i.pkg,i.vuln_id,c.name,i.installed LIMIT ` + itoa(k+len(cs.ex)) // #nosec G202 -- fixed expressions
 	rs, err := queryAll(ctx, cs.s.q(), q, scanContRowKeyed, cs.rowArgs(args)...)

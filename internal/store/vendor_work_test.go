@@ -81,6 +81,16 @@ func TestDoctorFactsVendorCVEStats(t *testing.T) {
 	if st = f.VendorCVE[VendorUbuntu]; st.OK != 3 || st.NotFound != 1 || st.Known != 2 {
 		t.Errorf("after an empty answer and an old row: %+v", st)
 	}
+	// failed CVEs: one never worked, one worked long ago
+	if _, err := s.db.Exec(`UPDATE vendor_cve_cache SET error='x', last_ok='2020-01-01T00:00:00Z' WHERE cve='CVE-2024-4'`); err != nil {
+		t.Fatal(err)
+	}
+	if f, err = s.DoctorFacts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st = f.VendorCVE[VendorUbuntu]; st.Failed != 2 || st.FailedNeverOK != 1 || st.FailedOldestOK != "2020-01-01T00:00:00Z" {
+		t.Errorf("failed CVE facts: %+v", st)
+	}
 	if len(f.VendorFeeds) != 0 {
 		t.Errorf("a vendor_feeds row appeared: %v", f.VendorFeeds)
 	}

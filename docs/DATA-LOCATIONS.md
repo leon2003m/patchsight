@@ -82,11 +82,13 @@ PatchSight replaces these tables as a whole in each inventory refresh.
 |---|---|---|---|---|
 | Hosts and OS packages | `hosts`, `packages`, `upgradable` | `collector` (`ReplaceSnapshot`) | Replaced at each refresh. | Rebuildable (Zabbix) |
 | Language packages | `lang_packages` | `collector` | Replaced at each refresh. | Rebuildable (Zabbix) |
+| Snaps, flatpaks and AppImages | `sandboxed_apps` | `collector` | Replaced at each refresh. Empty while `[sandboxed]` is off. | Rebuildable (Zabbix) |
 | Plugins, themes and modules of web applications (only with `[app_plugins]`) | `app_plugins` | `collector` | Replaced at each refresh. | Rebuildable (Zabbix) |
-| Containers of a host | `containers` | `collector` | Replaced at each refresh. | Rebuildable (Zabbix) |
+| Containers of a host | `containers` | `collector` | Replaced at each refresh. The column `ref_ok` (1 = a scan through a reference of this host for the digest succeeded) is set again after each refresh and after each successful scan. | Rebuildable (Zabbix) |
 | Host IP addresses (subnet filter) | `host_ips` | `collector` | Replaced with the snapshot. | Rebuildable (Zabbix) |
 | Packages from outside the distribution | `out_of_distro` | `collector` | Replaced at each refresh. | Rebuildable (Zabbix) |
 | Software outside the package manager | `unmanaged` | `collector` | Replaced at each refresh. | Rebuildable (Zabbix) |
+| Paths the agent could not read (no permission) | `unreadable_paths` | `collector` | Replaced at each refresh. | Rebuildable (Zabbix) |
 | Age of each Zabbix item (stale check) | `host_item_clocks` | `collector` | Replaced with the snapshot. | Rebuildable (Zabbix) |
 | Zabbix hosts without PatchSight items | `uninventoried_hosts` | `collector` (`ReplaceUninventoried`) | Replaced at each refresh. | Rebuildable (Zabbix) |
 | State of the last refresh (also skipped hosts) | `refresh_state` | `collector` | One row. Changed at each refresh. | Rebuildable (Zabbix) |
@@ -105,6 +107,7 @@ PatchSight replaces these tables as a whole in each inventory refresh.
 | Feature | Tables | Written by | Retention | Backup |
 |---|---|---|---|---|
 | Image scans and findings | `image_scans`, `image_findings` | `vuln` | Pruned when no container uses the digest any more (`PruneImages`). | Rebuildable (scan) |
+| Scan tries of each image reference | `image_ref_scans` | `vuln` | Pruned with the digest, and a failed try when no container names the reference any more (`PruneImages`). | Rebuildable (scan) |
 | Image of a local build (package list) | `local_image_pkgs` | `store`, from the Zabbix item `patchsight.docker.image.pkgs` | Replaced with the container data. | Rebuildable (Zabbix) |
 | Counts of image findings | `image_summary`, `digest_counts`, `image_class_cells` | `store` | Kept with the image scan. | Rebuildable (derived) |
 | First time a container finding was seen | `container_seen` | `store` | Rows go with the container. | Rebuildable (derived) |
@@ -194,7 +197,7 @@ See [HISTORY-DESIGN.md](HISTORY-DESIGN.md) and the `[history]` section in [CONFI
 | Package change log | `pkg_changes`, `pkg_last_good` | `collector`, through `store` | `pkg_changes`: kept. `pkg_last_good`: only for a host in a package gap. | **Yes** |
 | Host events | `host_events` | `collector`, through `store` | Kept. | **Yes** |
 | Life of a host finding (when it opened and closed) | `finding_life` | `store`, `cmd/patchsight` | Closed lives older than `retain_findings` (default 24 months). | **Yes** |
-| Life of an image finding and its deployments | `image_life`, `container_deploy`, `image_transitions`, `digest_gaps` | `vuln`, `collector`, through `store` | `image_life` of retired digests older than `retain_findings`. The others are kept. | **Yes** |
+| Life of an image finding and its deployments | `image_life`, `container_deploy`, `image_transitions`, `digest_gaps` | `vuln`, `collector`, through `store` | `image_life` of retired digests older than `retain_findings`. The others are kept. `container_deploy` keeps the scan reference of the deployment (`scan_ref`) and whether a scan proved it (`proven`). Only proven deployments show image findings in the history. | **Yes** |
 | KEV flag history | `cve_flag_history` | `exploit` | Kept. | **Yes** |
 | Daily and weekly counts | `daily_counts`, `daily_host_counts`, `daily_host_activity`, `weekly_host_activity` | `store` (`SnapshotDaily`) | `daily_host_counts`: daily detail for `retain_daily_host_counts` (default 395 days), then Mondays only. The others are kept. | **Yes** |
 | History job state and counting-rule days | `history_state`, `history_rule_days` | `store`, migrations | Kept. | **Yes** |
@@ -223,6 +226,7 @@ The nightly prune deletes at most `prune_batch` rows in one transaction.
 | Feature | Tables | Written by | Retention | Backup |
 |---|---|---|---|---|
 | Firmware items, hosts and changes | `firmware_items`, `firmware_hosts`, `firmware_changes` | `collector` | Hosts that are gone are pruned (`PruneFirmwareHosts`). | Rebuildable (Zabbix). The change log is lost. |
+| Firmware CPE matches and admin CPE statements | `firmware_matches`, `firmware_cpe_overrides` | `store` (firmware match sync, admin page) | `firmware_matches` is rewritten from the firmware items and the statements. | `firmware_matches`: Rebuildable (derived). `firmware_cpe_overrides`: **Yes** (an admin's statements). |
 
 ### 2.14a Kernel modules and NIC drivers
 
@@ -316,7 +320,8 @@ Back up `deploy/.env`.
 | `PW_OIDC_ISSUER`, `PW_OIDC_CLIENT_ID`, `PW_OIDC_USE_SYSTEM_TRUST` | Login settings. |
 | `PW_ACME_CA_SERVER`, `PW_ACME_CERT_HOURS` | Certificate settings for the `traefik-acme` volume. |
 | `PW_EDGE_SUBNET`, `PW_BACKEND_SUBNET` | Docker networks. |
-| `PW_BYO_BIND_IP`, `PW_BYO_UI_PORT`, `PW_BYO_STATUS_PORT` | Ports of the compose file for your own reverse proxy. |
+| `PW_BYO_BIND_IP`, `PW_BYO_UI_PORT` | The UI port of the compose file for your own reverse proxy. |
+| `PW_BYO_STATUS_GID`, `PW_BYO_STATUS_SOCK_DIR` | The group and the host directory of the status socket for your own reverse proxy. |
 
 The process also reads one variable that is not in `.env`: `PATCHSIGHT_SCAN_DEBUG_DIR` (see section 4).
 

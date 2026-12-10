@@ -86,7 +86,7 @@ u AS MATERIALIZED (
  UNION ALL
  SELECT k.sc, k.v, i.pkg, ` + vexRankSQL("i.vex_status") + `
   FROM k JOIN image_findings i ON i.vuln_id=k.v JOIN image_scans s ON s.digest=i.digest AND s.ok=1
-  WHERE EXISTS (SELECT 1 FROM containers c JOIN hosts ch ON ch.name=c.host WHERE c.image_digest=i.digest AND c.scan_ref<>'' AND (k.sc='*' OR ch.tenant_id=k.sc)))
+  WHERE EXISTS (SELECT 1 FROM containers c JOIN hosts ch ON ch.name=c.host WHERE c.image_digest=i.digest AND c.ref_ok=1 AND (k.sc='*' OR ch.tenant_id=k.sc)))
 SELECT a.sc sc, a.v v, a.pkgs pkgs, substr(a.pkgs,1,instr(a.pkgs||char(10),char(10))-1) pkg1, a.n n, b.r r
 FROM (SELECT sc,v,group_concat(name,char(10)) pkgs, COUNT(*) n FROM (SELECT DISTINCT sc,v,name FROM u ORDER BY sc,v,name) GROUP BY sc,v) a
 JOIN (SELECT sc,v,MIN(r) r FROM u GROUP BY sc,v) b ON b.sc=a.sc AND b.v=a.v`

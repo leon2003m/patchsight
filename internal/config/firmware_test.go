@@ -20,3 +20,31 @@ func TestFirmwareConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestSandboxedConfig(t *testing.T) {
+	c, err := loadCryptoCfg(t, "")
+	if err != nil || c.Sandboxed.Enabled {
+		t.Errorf("default must be off: %+v %v", c.Sandboxed, err)
+	}
+	c, err = loadCryptoCfg(t, "[sandboxed]\nenabled = true\n")
+	if err != nil || !c.Sandboxed.Enabled {
+		t.Errorf("set: %+v %v", c.Sandboxed, err)
+	}
+}
+
+func TestFirmwareMatchCVEsConfig(t *testing.T) {
+	c, err := loadCryptoCfg(t, "")
+	if err != nil || c.Firmware.MatchCVEs {
+		t.Fatalf("default must be off: %+v %v", c.Firmware, err)
+	}
+	if _, err := loadCryptoCfg(t, "[firmware]\nenabled = true\nmatch_cves = true\n"); err == nil {
+		t.Error("match_cves without the NVD feed accepted")
+	}
+	if _, err := loadCryptoCfg(t, "[nvd]\nurl = \"https://services.nvd.nist.gov/rest/json/cves/2.0\"\n[firmware]\nmatch_cves = true\n"); err == nil {
+		t.Error("match_cves without firmware.enabled accepted")
+	}
+	c, err = loadCryptoCfg(t, "[nvd]\nurl = \"https://services.nvd.nist.gov/rest/json/cves/2.0\"\n[firmware]\nenabled = true\nmatch_cves = true\n")
+	if err != nil || !c.Firmware.MatchCVEs {
+		t.Errorf("valid: %+v %v", c.Firmware, err)
+	}
+}

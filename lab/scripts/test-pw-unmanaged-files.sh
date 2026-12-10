@@ -2,8 +2,9 @@
 # Self-test of lab/agent/pw-unmanaged-files.sh with a fake root (PW_ROOT) and a fake dpkg-query:
 #   bash lab/scripts/test-pw-unmanaged-files.sh
 # An unreadable entry directly under /opt (root-only /opt/containerd) is listed as a candidate
-# (unreadable = non-empty); an unreadable scanned directory itself still fails the run, without
-# a "#pw-v1" header. Needs a non-root user (root reads everything): skipped as root.
+# (unreadable = non-empty) and reported as "@unreadable <path>"; an unreadable scanned directory
+# itself is reported the same way, not clean. The optional root helper (PW_ROOT_HELPER, flag file
+# PW_ROOT_HELPER_FLAG) resolves unreadable entries. Needs a non-root user (root reads everything): skipped as root.
 set -uo pipefail
 here=$(dirname -- "$(readlink -f -- "$0")")
 script=$here/../agent/pw-unmanaged-files.sh
@@ -38,21 +39,21 @@ touch "$d/root/opt/owned-app/f" "$d/root/opt/readable/f"
 chmod 000 "$d/root/opt/containerd"
 run
 want=$'#pw-v1 unmanaged-files\n/opt/containerd\n/opt/readable'
-if [ "$rc" -eq 0 ] && [ "$(sort <<<"$out" | grep -v '^#' | tr '\n' ' ')" = "/opt/containerd /opt/readable " ] && [ "${out%%$'\n'*}" = '#pw-v1 unmanaged-files' ]; then ok "unreadable /opt/containerd listed, owned and empty entries not"; else bad "unreadable entry (want $want)"; fi
+if [ "$rc" -eq 0 ] && [ "$(sort <<<"$out" | grep -v '^#' | tr '\n' ' ')" = "/opt/containerd /opt/readable @unreadable /opt/containerd " ] && [ "${out%%$'\n'*}" = '#pw-v1 unmanaged-files' ]; then ok "unreadable /opt/containerd listed and marked @unreadable, owned and empty entries not"; else bad "unreadable entry (want $want)"; fi
 
-# 2. the scanned directory itself unreadable: fails, no header
+# 2. the scanned directory itself unreadable: reported as @unreadable, the run does not fail, not clean
 reset
 chmod 000 "$d/root/opt"
 run
-if [ "$rc" -ne 0 ] && ! grep -q '#pw-v1' <<<"$out" && [ -n "$err" ]; then ok "unreadable /opt itself fails the run: $err"; else bad "unreadable /opt"; fi
+if [ "$rc" -eq 0 ] && [ "$out" = $'#pw-v1 unmanaged-files\n@unreadable /opt' ]; then ok "unreadable /opt itself: @unreadable /opt"; else bad "unreadable /opt"; fi
 chmod 755 "$d/root/opt"
 
-# 3. unreadable /usr/local/bin fails too
+# 3. unreadable /usr/local/bin: the same
 reset
 touch "$d/root/usr/local/bin/tool"
 chmod 000 "$d/root/usr/local/bin"
 run
-if [ "$rc" -ne 0 ] && ! grep -q '#pw-v1' <<<"$out"; then ok "unreadable /usr/local/bin fails the run"; else bad "unreadable /usr/local/bin"; fi
+if [ "$rc" -eq 0 ] && [ "$out" = $'#pw-v1 unmanaged-files\n@unreadable /usr/local/bin' ]; then ok "unreadable /usr/local/bin: @unreadable"; else bad "unreadable /usr/local/bin"; fi
 chmod 755 "$d/root/usr/local/bin"
 
 # 4. nothing found: header only
@@ -114,4 +115,41 @@ mkdir -p "$d/root/usr/local/lib/patchsight" "$d/root/usr/local/lib/other"
 touch "$d/root/usr/local/lib/patchsight/f" "$d/root/usr/local/lib/other/f"
 run
 if [ "$rc" -eq 0 ] && [ "$(grep -v '^#' <<<"$out")" = "/usr/local/lib/other" ]; then ok "/usr/local/lib/patchsight excluded"; else bad "patchsight exclude"; fi
+
+# 9. odd file names in an unreadable path are sanitised, the marker lines are capped at 200
+reset
+mkdir "$d/root/opt/sp ace"
+chmod 000 "$d/root/opt/sp ace"
+run
+if [ "$rc" -eq 0 ] && grep -qx '@unreadable /opt/sp_ace' <<<"$out"; then ok "marker path sanitised"; else bad "marker sanitising"; fi
+reset
+for i in $(seq 1 205); do mkdir "$d/root/opt/p$i"; chmod 000 "$d/root/opt/p$i"; done
+run
+if [ "$rc" -eq 0 ] && [ "$(grep -c '^@unreadable ' <<<"$out")" -eq 200 ] && grep -qx '@truncated' <<<"$out"; then ok "200 markers at most, then @truncated"; else bad "marker cap"; fi
+chmod -R u+rwx "$d/root"
+
+# 10. root helper: a fake helper tells what it saw. /opt/containerd is non-empty, /opt/emptyroot is empty,
+# /opt/other is under a directory the helper did not list.
+cat >"$d/helper-ok" <<'EOT'
+#!/bin/sh
+printf '#pw-v1 root-read\n@dir /opt\n/opt/containerd\n'
+EOT
+cat >"$d/helper-bad" <<'EOT'
+#!/bin/sh
+echo "boom" >&2
+exit 1
+EOT
+chmod +x "$d/helper-ok" "$d/helper-bad"
+: >"$d/flag"
+reset
+mkdir "$d/root/opt/containerd" "$d/root/opt/emptyroot"
+chmod 000 "$d/root/opt/containerd" "$d/root/opt/emptyroot"
+helperrun() { rc=0; out=$(PATH="$d/bin:$PATH" PW_ROOT="$d/root" PW_ROOT_HELPER="$1" PW_ROOT_HELPER_FLAG="$2" "$bash" "$script" 2>"$d/err") || rc=$?; err=$(cat "$d/err"); }
+helperrun "$d/helper-ok" "$d/flag"
+if [ "$rc" -eq 0 ] && [ "$out" = $'#pw-v1 unmanaged-files\n/opt/containerd' ]; then ok "helper: non-empty entry listed without marker, empty one dropped"; else bad "helper ok"; fi
+helperrun "$d/helper-bad" "$d/flag"
+if [ "$rc" -eq 0 ] && [ "$(grep -c '^@unreadable ' <<<"$out")" -eq 2 ]; then ok "helper fails: the markers stay"; else bad "helper failing"; fi
+helperrun "$d/helper-ok" "$d/no-such-flag"
+if [ "$rc" -eq 0 ] && [ "$(grep -c '^@unreadable ' <<<"$out")" -eq 2 ]; then ok "helper switched off (no flag file): the markers stay"; else bad "helper off"; fi
+chmod -R u+rwx "$d/root"
 exit "$fail"

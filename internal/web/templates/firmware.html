@@ -10,6 +10,7 @@
 {{range .List.Sticky}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
 <button type="submit">Filter</button>
 </form>
+{{if $.FirmwareMatchOn}}<p><a href="/firmware/matching">Firmware matching</a>: the CPE of each component model, the CVEs found, and what is not covered.</p>{{end}}
 {{if .Cover.NotCovered}}<div class="note warn"><strong>{{thousands .Cover.NotCovered}} host{{if ne .Cover.NotCovered 1}}s are{{else}} is{{end}} not covered</strong>: no current firmware data. Their firmware is unknown, it is not up to date. <a href="#notcovered">See the hosts</a>.</div>{{end}}
 <div class="card" id="firmware"><div class="ch"><h2>Firmware</h2><span class="cnt">{{thousands .List.Total}} component{{if ne .List.Total 1}}s{{end}} on {{thousands .Cover.Reporting}} host{{if ne .Cover.Reporting 1}}s{{end}}{{if .Cover.Virtual}} &middot; {{thousands .Cover.Virtual}} virtual{{end}}</span></div>
 {{if .Rows}}<div class="pagebar">{{template "pagesize" .List}}{{template "pager" .List}}</div>

@@ -1,6 +1,7 @@
 # Caddy in front of PatchSight (bring-your-own-proxy mode, docs/INSTALL.md section 6.5).
 # Replace patchsight.example.com and the hash. Caddy gets its own certificate and redirects http to https.
-# oauth2-proxy listens on 127.0.0.1:4180 (UI). The status bridge listens on 127.0.0.1:8081.
+# oauth2-proxy listens on 127.0.0.1:4180 (UI). The status bridge listens on a unix socket
+# in the host directory PW_BYO_STATUS_SOCK_DIR. The Caddy user must be in the group PW_BYO_STATUS_GID.
 # Caddy sets X-Forwarded-For/Proto/Host by itself. No websocket setting is needed.
 
 patchsight.example.com {
@@ -16,7 +17,7 @@ patchsight.example.com {
 		basic_auth {
 			pw-status REPLACE_WITH_BCRYPT_HASH
 		}
-		reverse_proxy 127.0.0.1:8081 {
+		reverse_proxy unix//opt/patchsight/status-sock/status.sock {
 			header_up -Authorization
 		}
 	}

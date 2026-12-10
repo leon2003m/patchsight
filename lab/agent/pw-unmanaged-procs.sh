@@ -2,7 +2,7 @@
 # patchsight.unmanaged.procs  -- ZABBIX-KEYS "unmanaged-procs" v1
 #   <path>        one per line
 #
-# Executables of running processes that no package (dpkg, rpm, or pacman on Arch Linux) owns. For interpreter
+# Executables of running processes that no package (dpkg, rpm, pacman on Arch Linux, or apk on Alpine Linux) owns. For interpreter
 # processes (perl, python*, php*, ruby*, node*, java, sh/bash/dash/zsh) the
 # script path from the command line is reported instead (and the interpreter
 # too if it is itself unowned), e.g. "/usr/bin/perl /usr/local/bin/foo" gives
@@ -22,7 +22,7 @@
 # containers (cgroup docker/kubepods/libpod/lxc/crio) are skipped: their paths
 # belong to another filesystem. /usr/local/lib/patchsight is excluded.
 #
-# Read-only; one dpkg-query -S call; no per-process forks. Failure exits
+# Read-only; one dpkg-query -S call (one pass over the apk database on Alpine Linux); no per-process forks. Failure exits
 # non-zero (item "unsupported").
 set -euo pipefail
 export LC_ALL=C
@@ -31,10 +31,30 @@ MAX=200
 PROC=${PW_PROC:-/proc}
 declare -A seen=() deleted=()
 cand=()
+# canon PATH: absolute path with "." and ".." resolved and symlinks followed where they exist. GNU
+# `realpath -m` does it in one call. busybox realpath (Alpine) has no -m: then `readlink -f` resolves
+# the symlinks (the last part may be missing) and the lexical clean-up below removes "." and "..".
+canon() {
+  local r
+  if r=$(realpath -m -- "$1" 2>/dev/null) && [ -n "$r" ]; then printf '%s' "$r"; return 0; fi
+  r=$(readlink -f -- "$1" 2>/dev/null) || r=$1
+  [ -n "$r" ] || return 1
+  local -a out=()
+  local -; set -f   # no pathname expansion of the split parts
+  local part IFS=/
+  for part in $r; do
+    case "$part" in
+      ""|.) ;;
+      ..) [ "${#out[@]}" -eq 0 ] || unset 'out[${#out[@]}-1]' ;;
+      *) out+=("$part") ;;
+    esac
+  done
+  printf '/%s' "${out[*]}"
+}
 note() {   # normalise and remember a candidate path ($2 = "d": the file is deleted)
   local p=$1
   case "$p" in /*) ;; *) return 0 ;; esac
-  p=$(realpath -m -- "$p" 2>/dev/null) || return 0
+  p=$(canon "$p") || return 0
   case "$p" in /usr/local/lib/patchsight|/usr/local/lib/patchsight/*) return 0 ;; esac
   if [ -z "${seen[$p]:-}" ]; then seen[$p]=1; cand+=("$p"); fi
   if [ "${2:-}" = d ]; then deleted[$p]=1; fi
@@ -110,7 +130,7 @@ done
 
 # Which of the paths does a package own? On a dpkg host one dpkg-query -S call; on an Arch Linux host one
 # `pacman -Qo` call (an owned path reads "<path> is owned by <package> <version>", exit 1 = some not
-# owned); on an RPM host one `rpm -qf` call per path (a path with several owners prints several lines, so
+# owned); on an Alpine host one pass over /lib/apk/db/installed; on an RPM host one `rpm -qf` call per path (a path with several owners prints several lines, so
 # the lines of one call could not be matched to the paths). Failing to read the package database fails
 # the run.
 declare -A owned=()
@@ -138,8 +158,30 @@ mark_owned() {
     while IFS= read -r line; do
       case "$line" in /*" is owned by "*) owned["${line%% is owned by *}"]=1 ;; esac
     done <<<"$out"
+  elif [ -e "${PW_APK_DB:-/lib/apk/db/installed}" ]; then
+    # Alpine Linux: one pass over the apk database (stanzas of "F:<dir>" and "R:<file>" lines; the
+    # paths have no leading slash). A directory entry owns the directory and its parents, a file entry
+    # the file. apk is never started. Needs no root: the database is readable for every user.
+    local out line
+    out=$(awk '
+      FNR == NR { want[$0] = 1; next }
+      /^F:/ {
+        dir = substr($0, 3); d = dir
+        while (d != "") {
+          if (("/" d) in want) print "/" d
+          if (match(d, /\/[^\/]*$/)) d = substr(d, 1, RSTART - 1); else d = ""
+        }
+        next
+      }
+      /^R:/ {
+        f = (dir == "") ? substr($0, 3) : dir "/" substr($0, 3)
+        if (("/" f) in want) print "/" f
+      }
+      /^$/ { dir = "" }
+    ' <(printf '%s\n' "$@") "${PW_APK_DB:-/lib/apk/db/installed}" 2>/dev/null) || { echo "apk database not readable" >&2; exit 1; }
+    while IFS= read -r line; do [ -z "$line" ] || owned["$line"]=1; done <<<"$out"
   else
-    echo "neither dpkg-query, rpm nor pacman found" >&2
+    echo "neither dpkg-query, rpm, pacman nor the apk database found" >&2
     exit 1
   fi
 }

@@ -326,7 +326,7 @@ func loadSnapshotState(ctx context.Context, tx *sql.Tx) (snapshotState, error) {
 		st.os[h[0]] = h[2]
 		st.lxc[h[0]] = IsSystemContainer(h[3])
 	}
-	cs, err := queryAllTx(ctx, tx, `SELECT host,name,image_digest,scan_ref FROM containers WHERE scan_ref<>''`, func(r *sql.Rows, x *[4]string) error {
+	cs, err := queryAllTx(ctx, tx, `SELECT host,name,image_digest,scan_ref FROM containers WHERE ref_ok=1`, func(r *sql.Rows, x *[4]string) error {
 		return r.Scan(&x[0], &x[1], &x[2], &x[3])
 	})
 	if err != nil {

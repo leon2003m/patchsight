@@ -64,7 +64,7 @@ const actNowImageFrom = `containers c
 // actNowImageWhere is the act-now condition of one image finding f of container c (actNowImageFrom).
 // ?1 is nowStr().
 func actNowImageWhere(act string) string {
-	return `c.scan_ref<>'' AND f.hasfix=1
+	return `c.ref_ok=1 AND f.hasfix=1
  AND (f.sevrank=0 OR f.tier_rank=0 OR f.vuln_id IN (` + act + `))
  AND NOT (f.vex_status IN ('not_affected','fixed') AND f.vuln_id NOT IN (` + act + `))
  AND NOT EXISTS (SELECT 1 FROM assessments a WHERE a.host=c.host AND a.image<>'' AND a.vuln_id=f.vuln_id AND a.state='not_affected' AND a.expires_at>?1
@@ -118,7 +118,7 @@ func (s *Store) actNowFleetRead(ctx context.Context, sc Scope, floor float64) (A
 	const imgAssessed = `SELECT %s FROM assessments WHERE image<>'' AND state='not_affected' AND expires_at>?1`
 	assessedV := fmt.Sprintf(imgAssessed, "vuln_id")
 	assessedH := fmt.Sprintf(imgAssessed, "host")
-	scanned := `SELECT c.image_digest FROM containers c JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1 WHERE c.scan_ref<>'' ` + scope("c.host")
+	scanned := `SELECT c.image_digest FROM containers c JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1 WHERE c.ref_ok=1 ` + scope("c.host")
 	err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM (
  SELECT g.vuln_id FROM finding_groups g WHERE `+actNowGroupWhere(act)+` `+scope("g.host")+`
  UNION SELECT a.vuln_id FROM digest_act_cve a WHERE a.digest IN (`+scanned+`) AND a.vuln_id NOT IN (`+assessedV+`)
@@ -128,7 +128,7 @@ func (s *Store) actNowFleetRead(ctx context.Context, sc Scope, floor float64) (A
 	}
 	err = s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM (
  SELECT c.image_digest FROM containers c JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1 JOIN digest_act d ON d.digest=c.image_digest
- WHERE c.scan_ref<>'' `+scope("c.host")+` AND c.host NOT IN (`+assessedH+`)
+ WHERE c.ref_ok=1 `+scope("c.host")+` AND c.host NOT IN (`+assessedH+`)
  UNION SELECT c.image_digest FROM `+actNowImageFrom+` WHERE `+actNowImageWhere(act)+` `+scope("c.host")+` AND c.host IN (`+assessedH+`))`, args()...).Scan(&out.Images) // #nosec G202 -- constant fragments, every value is bound
 	return out, err
 }
@@ -196,10 +196,10 @@ func (s *Store) hostActNow(ctx context.Context) (map[string]int, error) {
  WHERE a.image='' AND a.state='not_affected' AND a.expires_at>?1 AND ` + latest + `
  AND g.hasfix=1 AND (g.sevrank=0 OR g.tier_rank=0 OR g.vuln_id IN (` + act + `)) GROUP BY g.host`, []any{now}, "", ""},
 		{1, `SELECT c.host, SUM(d.n) FROM containers c JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1
- JOIN digest_act d ON d.digest=c.image_digest WHERE c.scan_ref<>'' GROUP BY c.host`, nil, "", ""},
+ JOIN digest_act d ON d.digest=c.image_digest WHERE c.ref_ok=1 GROUP BY c.host`, nil, "", ""},
 		{-1, `SELECT c.host, COUNT(*) FROM assessments a JOIN containers c ON c.host=a.host
  JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1 JOIN image_findings f ON f.digest=c.image_digest AND f.vuln_id=a.vuln_id
- WHERE a.image<>'' AND a.state='not_affected' AND a.expires_at>?1 AND ` + latest + ` AND c.scan_ref<>''
+ WHERE a.image<>'' AND a.state='not_affected' AND a.expires_at>?1 AND ` + latest + ` AND c.ref_ok=1
  AND a.image=(CASE WHEN instr(c.scan_ref,'@')>1 AND substr(c.scan_ref,instr(c.scan_ref,'@')+1,7)='sha256:' THEN substr(c.scan_ref,1,instr(c.scan_ref,'@')-1) ELSE '' END)
  AND ` + imageActSQL(floor) + ` GROUP BY c.host`, []any{now}, "", ""},
 	}

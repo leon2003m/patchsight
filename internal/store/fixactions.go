@@ -258,6 +258,7 @@ func (s *Store) fixFill(ctx context.Context, sc Scope, out *FixCandidates) error
 	hj := jsonNames(hosts)
 	var mu sync.Mutex
 	var eg2 goAll
+	pkgVers := map[[2]string][]string{} // (host, package) -> installed versions (one per architecture)
 	eg2.Go(func() error { return s.fixHosts(ctx, hj, out) })
 	eg2.Go(func() (err error) {
 		out.Apts, err = s.HostApts(ctx, hosts)
@@ -303,9 +304,7 @@ func (s *Store) fixFill(ctx context.Context, sc Scope, out *FixCandidates) error
 			defer mu.Unlock()
 			for _, p := range ps {
 				k := [2]string{p[0], p[1]}
-				if old, ok := out.PkgVersions[k]; !ok || CompareDebVersions(p[2], old) > 0 {
-					out.PkgVersions[k] = p[2]
-				}
+				pkgVers[k] = append(pkgVers[k], p[2])
 			}
 			return nil
 		})
@@ -336,7 +335,24 @@ func (s *Store) fixFill(ctx context.Context, sc Scope, out *FixCandidates) error
 		out.Still = st
 		return err
 	})
-	return eg2.Wait()
+	if err := eg2.Wait(); err != nil {
+		return err
+	}
+	// the highest version of each package by the version order of its host (dpkg's without host data)
+	for k, vs := range pkgVers {
+		cmp := CompareDebVersions
+		if h := out.Hosts[k[0]]; h != nil {
+			cmp = VersionOrderForOS(h.OSID)
+		}
+		best := vs[0]
+		for _, v := range vs[1:] {
+			if cmp(v, best) > 0 {
+				best = v
+			}
+		}
+		out.PkgVersions[k] = best
+	}
+	return nil
 }
 
 // fixContainerFindings lists the container pairs of the /vulns list "open, fix
@@ -389,7 +405,7 @@ func (s *Store) fixContainerFindings(ctx context.Context, sc Scope, host string,
 	}
 	type cinfo struct{ ref, project string }
 	infos := map[[2]string]cinfo{}
-	cr, err := queryAll(ctx, s.q(), `SELECT host,name,image_ref,compose_project FROM containers WHERE scan_ref<>'' AND host IN (SELECT value FROM json_each(?1))`,
+	cr, err := queryAll(ctx, s.q(), `SELECT host,name,image_ref,compose_project FROM containers WHERE ref_ok=1 AND host IN (SELECT value FROM json_each(?1))`,
 		func(r *sql.Rows, x *[4]string) error { return r.Scan(&x[0], &x[1], &x[2], &x[3]) }, jsonNames(hl))
 	if err != nil {
 		return nil, err

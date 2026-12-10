@@ -68,6 +68,7 @@ func (s *Store) HostApts(ctx context.Context, hosts []string) (map[string]*HostA
 	if err != nil {
 		return nil, err
 	}
+	orders := make(map[string]VersionOrder, len(hosts)) // the version order of each host's package manager
 	for rows.Next() {
 		var name, trunc, stale, pkgsAt, updated, clocks, osID string
 		if err := rows.Scan(&name, &trunc, &stale, &pkgsAt, &updated, &clocks, &osID); err != nil {
@@ -75,6 +76,7 @@ func (s *Store) HostApts(ctx context.Context, hosts []string) (map[string]*HostA
 			return nil, err
 		}
 		out[name].Manager = managerOf(osID)
+		orders[name] = VersionOrderForOS(osID)
 		st := ageStale(splitItems(stale), pkgsAt, updated, clocks, s.now())
 		out[name].Usable = !slices.Contains(splitItems(trunc), keyUpgradable) &&
 			!slices.Contains(st, keyUpgradable) && !slices.Contains(st, keyPackages)
@@ -95,7 +97,11 @@ func (s *Store) HostApts(ctx context.Context, hosts []string) (map[string]*HostA
 		if a == nil {
 			continue
 		}
-		if old, ok := a.Candidates[c.name]; !ok || CompareDebVersions(c.candidate, old) > 0 {
+		cmp := orders[c.host]
+		if cmp == nil {
+			cmp = CompareDebVersions
+		}
+		if old, ok := a.Candidates[c.name]; !ok || cmp(c.candidate, old) > 0 {
 			a.Candidates[c.name] = c.candidate
 		}
 	}

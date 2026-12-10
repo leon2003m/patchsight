@@ -82,10 +82,11 @@ const cryptoRangeCTE = `r(lo,hi) AS (SELECT json_extract(value,'$[0]'), json_ext
 type cryptoHit struct {
 	eco, name, version string
 	n                  int
+	osID               string // OS packages only: the os_id of the hosts of this hit
 }
 
 // cryptoImageDigests is the CTE of the image digests that containers in scope run (?3 = scope).
-const cryptoImageDigests = `d(dg) AS (SELECT DISTINCT image_digest FROM containers WHERE image_digest<>'' AND ` + `(?3='` + allJSON + `' OR host IN (SELECT name FROM hosts WHERE tenant_id IN (SELECT value FROM json_each(?3)))))`
+const cryptoImageDigests = `d(dg) AS (SELECT DISTINCT image_digest FROM containers WHERE image_digest<>'' AND ref_ok=1 AND ` + `(?3='` + allJSON + `' OR host IN (SELECT name FROM hosts WHERE tenant_id IN (SELECT value FROM json_each(?3)))))`
 
 // CryptoLibrariesScoped lists the cryptography library versions on the hosts and images in sc that match the
 // query, sorted over all matches and then paged. Hosts without a current list are counted, not read.
@@ -100,12 +101,19 @@ func (s *Store) CryptoLibrariesScoped(ctx context.Context, sc Scope, set *crypto
 	scj := sc.json()
 	type key struct{ kind, name, version string }
 	agg := map[key]*CryptoLibRow{}
+	osIDs := map[key]map[string]bool{} // OS rows: the os_id of the hosts that have this version
 	add := func(h cryptoHit, fam string, host bool) {
 		k := key{h.eco, strings.ToLower(h.name), h.version}
 		r := agg[k]
 		if r == nil {
 			r = &CryptoLibRow{Family: fam, CryptoLibKey: CryptoLibKey{Kind: h.eco, Name: h.name, Version: h.version}}
 			agg[k] = r
+		}
+		if h.eco == cryptolibs.EcoOS {
+			if osIDs[k] == nil {
+				osIDs[k] = map[string]bool{}
+			}
+			osIDs[k][h.osID] = true
 		}
 		if host {
 			r.Hosts += h.n
@@ -114,8 +122,9 @@ func (s *Store) CryptoLibrariesScoped(ctx context.Context, sc Scope, set *crypto
 		}
 	}
 
-	hosts, err := queryAll(ctx, s.db, `WITH `+cryptoRangeCTE+` SELECT 'os', p.name, p.version, COUNT(DISTINCT p.host) FROM r CROSS JOIN packages p INDEXED BY packages_by_name ON p.name>=r.lo AND p.name<r.hi
- WHERE p.host IN (SELECT value FROM json_each(?2)) GROUP BY p.name, p.version`, scanCryptoHit, cryptoRanges(set.Ranges(cryptolibs.EcoOS)), jsonNames(dpkgHosts))
+	hosts, err := queryAll(ctx, s.db, `WITH `+cryptoRangeCTE+` SELECT 'os', p.name, p.version, COUNT(DISTINCT p.host), COALESCE(h.os_id,'') FROM r CROSS JOIN packages p INDEXED BY packages_by_name ON p.name>=r.lo AND p.name<r.hi
+ LEFT JOIN hosts h ON h.name=p.host
+ WHERE p.host IN (SELECT value FROM json_each(?2)) GROUP BY p.name, p.version, h.os_id`, scanCryptoOSHit, cryptoRanges(set.Ranges(cryptolibs.EcoOS)), jsonNames(dpkgHosts))
 	if err != nil {
 		return pg, err
 	}
@@ -148,8 +157,8 @@ func (s *Store) CryptoLibrariesScoped(ctx context.Context, sc Scope, set *crypto
 	q := f.Query
 	rows := make([]CryptoLibRow, 0, len(agg))
 	fams, names := map[string]bool{}, map[string]bool{}
-	for _, r := range agg {
-		if !cryptoQueryMatches(q, *r) {
+	for k, r := range agg {
+		if !cryptoQueryMatches(q, *r, osIDs[k]) {
 			continue
 		}
 		rows = append(rows, *r)
@@ -173,12 +182,26 @@ func scanCryptoHit(r *sql.Rows, h *cryptoHit) error {
 	return r.Scan(&h.eco, &h.name, &h.version, &h.n)
 }
 
-// cryptoQueryMatches applies the name part and the version test of q.
-func cryptoQueryMatches(q cryptolibs.Query, r CryptoLibRow) bool {
+func scanCryptoOSHit(r *sql.Rows, h *cryptoHit) error {
+	return r.Scan(&h.eco, &h.name, &h.version, &h.n, &h.osID)
+}
+
+// cryptoQueryMatches applies the name part and the version test of q. An OS row compares by the
+// rules of every OS family that has this version (osIDs, the os_id of its hosts): it matches when
+// any of them says so, a false alarm is better than a missed library.
+func cryptoQueryMatches(q cryptolibs.Query, r CryptoLibRow, osIDs map[string]bool) bool {
 	if q.Text != "" && !strings.Contains(strings.ToLower(r.Family), q.Text) && !strings.Contains(strings.ToLower(r.Name), q.Text) {
 		return false
 	}
-	return CryptoVersionMatches(r.Kind, r.Version, q.Op, q.Ver)
+	if r.Kind != cryptolibs.EcoOS || len(osIDs) == 0 {
+		return CryptoVersionMatches(r.Kind, r.Version, q.Op, q.Ver)
+	}
+	for id := range osIDs {
+		if CryptoVersionMatchesOrder(r.Kind, r.Version, q.Op, q.Ver, VersionOrderForOS(id)) {
+			return true
+		}
+	}
+	return false
 }
 
 // noEpoch drops the epoch ("1:") of a Debian-style version.
@@ -195,6 +218,15 @@ func noEpoch(v string) string {
 // upstream part of the installed version only, so "< 3.0.13" matches 3.0.11-1~deb12u2 and
 // "= 3.0.11" matches every build of 3.0.11. An unknown version always matches: it cannot be ruled out.
 func CryptoVersionMatches(kind, have, op, want string) bool {
+	return CryptoVersionMatchesOrder(kind, have, op, want, CompareDebVersions)
+}
+
+// CryptoVersionMatchesOrder is CryptoVersionMatches with the version order of the host family
+// (a nil cmp is dpkg's); the order applies to OS packages only, other kinds keep dpkg's.
+func CryptoVersionMatchesOrder(kind, have, op, want string, cmp VersionOrder) bool {
+	if cmp == nil || kind != cryptolibs.EcoOS {
+		cmp = CompareDebVersions
+	}
 	if op == "" || want == "" {
 		return true
 	}
@@ -207,7 +239,7 @@ func CryptoVersionMatches(kind, have, op, want string) bool {
 	if kind == cryptolibs.EcoOS && !strings.Contains(want, "-") {
 		_, have, _ = splitDebVersion(have)
 	}
-	c := CompareDebVersions(have, want)
+	c := cmp(have, want)
 	switch op {
 	case "<":
 		return c < 0
@@ -341,7 +373,7 @@ func (s *Store) CryptoLibraryUsersScoped(ctx context.Context, sc Scope, set *cry
 	pg.HostN = len(hostNames)
 	if fam, eco := set.MatchImage(lib.Name); fam != "" && eco == lib.Kind {
 		imgs, err := queryAll(ctx, s.db, `WITH `+cryptoImageDigests+` SELECT c.image_digest, MIN(c.image_ref), COUNT(DISTINCT c.host) FROM containers c
- WHERE c.image_digest IN (SELECT dg FROM d) AND c.image_digest IN (SELECT digest FROM image_findings WHERE pkg=?1 AND installed=?2)
+ WHERE c.ref_ok=1 AND c.image_digest IN (SELECT dg FROM d) AND c.image_digest IN (SELECT digest FROM image_findings WHERE pkg=?1 AND installed=?2)
  AND `+hostScopeSQL("c.host", "?3")+` GROUP BY c.image_digest`,
 			func(r *sql.Rows, u *CryptoUser) error {
 				u.Type = CryptoUserImage

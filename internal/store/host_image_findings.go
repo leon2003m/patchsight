@@ -13,7 +13,7 @@ var imageFindingsByHostSQL = `
 SELECT c.host, SUM(d.crit + d.high + d.med + d.low + d.unk) FROM containers c
   JOIN image_scans s ON s.digest = c.image_digest AND s.ok = 1
   JOIN image_summary d ON d.digest = c.image_digest
-WHERE c.scan_ref <> '' AND ` + hostScopeSQL("c.host", "?1") + ` GROUP BY c.host`
+WHERE c.ref_ok=1 AND ` + hostScopeSQL("c.host", "?1") + ` GROUP BY c.host`
 
 // fillImageFindings sets ImageFindings of every host in the list: the findings of the
 // images that its scanned containers run, one set per container (the same count as
@@ -53,7 +53,7 @@ func (s *Store) fillImageFixable(ctx context.Context, sc Scope, hosts []HostSumm
 SELECT c.host, SUM(d.n) FROM containers c
   JOIN image_scans s ON s.digest = c.image_digest AND s.ok = 1
   JOIN digest_counts d ON d.digest = c.image_digest AND d.hasfix = 1
-WHERE c.scan_ref <> '' AND `+hostScopeSQL("c.host", "?1")+` GROUP BY c.host`, scan, sc.json())
+WHERE c.ref_ok=1 AND `+hostScopeSQL("c.host", "?1")+` GROUP BY c.host`, scan, sc.json())
 	if err != nil {
 		return err
 	}

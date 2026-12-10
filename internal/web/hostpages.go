@@ -527,7 +527,7 @@ func (s *Server) handleHostSoftware(w http.ResponseWriter, r *http.Request, sess
 		f.Query = string(rs[:100])
 	}
 	switch v := q.Get("origin"); v {
-	case store.OriginUpgradable, store.OriginOutside, store.OriginUnmanaged, store.OriginLanguage, store.OriginPHP:
+	case store.OriginUpgradable, store.OriginOutside, store.OriginUnmanaged, store.OriginLanguage, store.OriginPHP, store.OriginSandboxed:
 		f.Origin = v
 	}
 	apps, err := s.store.HostAppsScoped(ctx, sc, host.Name)
@@ -586,7 +586,7 @@ func (s *Server) handleHostSoftware(w http.ResponseWriter, r *http.Request, sess
 	}
 	d.List = lp.view(filters(f.Origin), pg.Total)
 	labels := map[string]string{store.OriginAll: "All", store.OriginUpgradable: "Upgradable", store.OriginOutside: "Outside distribution",
-		store.OriginUnmanaged: "Unmanaged", store.OriginLanguage: "Language", store.OriginPHP: "PHP apps"}
+		store.OriginUnmanaged: "Unmanaged", store.OriginLanguage: "Language", store.OriginPHP: "PHP apps", store.OriginSandboxed: "Snap, Flatpak, AppImage"}
 	for _, c := range counts {
 		if c.N == 0 && c.Origin != store.OriginAll && f.Origin != c.Origin {
 			continue
@@ -609,6 +609,9 @@ func (s *Server) handleHostSoftware(w http.ResponseWriter, r *http.Request, sess
 	}
 	if host.Lang.State != store.StateOK {
 		hp.NotDelivery = append(hp.NotDelivery, "Python, npm, composer, Cargo, Go and Maven packages")
+	}
+	if host.SandboxedState == store.StateUnknown {
+		hp.NotDelivery = append(hp.NotDelivery, "snaps, flatpaks and AppImages")
 	}
 	d.LangAge = langAge(host.Lang.At, time.Now())
 	s.render(w, http.StatusOK, "host_software", d)

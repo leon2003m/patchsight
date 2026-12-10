@@ -36,6 +36,15 @@ type firmwareRowView struct {
 	store.FirmwareRow
 	HostURL   string
 	KindLabel string
+	// Match is the CVE match of the component (host card, [firmware] match_cves on); nil = matching is off.
+	Match *fwHostMatchView
+}
+
+// fwHostMatchView is the CVE match of one component on the host card.
+type fwHostMatchView struct {
+	store.FirmwareHostMatch
+	CPE       string
+	StatusTxt string
 }
 
 // firmwareChangeView is one history row: what happened to which component of which host.
@@ -64,6 +73,7 @@ type hostFirmwareView struct {
 	Host    store.FirmwareHost
 	Rows    []firmwareRowView
 	Changes []firmwareChangeView
+	Match   bool   // [firmware] match_cves is on: the card shows the CVE match of each component
 	Covered bool   // current data: the rows are the firmware of the host as of Host.Generated
 	Virtual bool   // a virtual machine: no firmware, not flagged
 	Reason  string // why the host is not covered
@@ -184,6 +194,18 @@ func (s *Server) hostFirmware(ctx context.Context, sc store.Scope, host string) 
 	case store.FirmwareHostOK:
 		v.Covered = true
 		v.Rows = firmwareRows(rows)
+		if s.firmwareMatch {
+			v.Match = true
+			ms, err := s.store.FirmwareHostMatchesScoped(ctx, sc, host)
+			if err != nil {
+				s.log.Error("host firmware matches", "err", err)
+			}
+			for i := range v.Rows {
+				m := ms[v.Rows[i].Kind+"\x00"+v.Rows[i].ID] // zero value: not matched (yet), so not covered
+				v.Rows[i].Match = &fwHostMatchView{FirmwareHostMatch: m, CPE: fwCPE(m.Part, m.CPEVendor, m.CPEProduct),
+					StatusTxt: fwStatusText(store.FirmwareModel{Status: m.Status, Origin: m.Origin})}
+			}
+		}
 	default:
 		v.Reason = h.Reason
 	}

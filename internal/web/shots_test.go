@@ -313,8 +313,8 @@ func seedShotOverdue(t *testing.T, st *store.Store, path string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	if _, err := db.Exec(`INSERT INTO container_deploy(host_id, container, digest_id, image_ref, from_at, from_after)
- SELECT h.id, c.name, d.id, c.image_ref, 1, 0 FROM containers c JOIN hist_hosts h ON h.name=c.host JOIN hist_digests d ON d.digest=c.image_digest WHERE c.image_digest<>'' AND NOT EXISTS (SELECT 1 FROM container_deploy x WHERE x.host_id=h.id AND x.container=c.name)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO container_deploy(host_id, container, digest_id, image_ref, from_at, from_after, scan_ref, proven)
+ SELECT h.id, c.name, d.id, c.image_ref, 1, 0, c.scan_ref, c.ref_ok FROM containers c JOIN hist_hosts h ON h.name=c.host JOIN hist_digests d ON d.digest=c.image_digest WHERE c.image_digest<>'' AND NOT EXISTS (SELECT 1 FROM container_deploy x WHERE x.host_id=h.id AND x.container=c.name)`); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Now().Unix() - 100*86400

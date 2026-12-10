@@ -301,7 +301,7 @@ type edge struct {
 // edges lists the hosts that run the digest (scan reference set), with their tenant.
 func (b *aggBatch) edges(ctx context.Context, digest string) ([]edge, error) {
 	rows, err := b.tx.QueryContext(ctx, `SELECT c.host, COALESCE(h.tenant_id,''), COUNT(*) FROM containers c JOIN hosts h ON h.name=c.host
-WHERE c.image_digest=?1 AND c.scan_ref<>'' GROUP BY c.host`, digest)
+WHERE c.image_digest=?1 AND c.ref_ok=1 GROUP BY c.host`, digest)
 	if err != nil {
 		return nil, err
 	}
@@ -893,7 +893,7 @@ FROM image_findings i JOIN image_scans s ON s.digest=i.digest AND s.ok=1 GROUP B
 	}
 	rows, err := queryAllTx(ctx, tx, `SELECT c.image_digest, c.host, COALESCE(h.tenant_id,''), COUNT(*) FROM containers c
 JOIN hosts h ON h.name=c.host JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1
-WHERE c.scan_ref<>'' GROUP BY c.image_digest, c.host ORDER BY c.image_digest`,
+WHERE c.ref_ok=1 GROUP BY c.image_digest, c.host ORDER BY c.image_digest`,
 		func(r *sql.Rows, x *de) error { return r.Scan(&x.digest, &x.e.host, &x.e.tenant, &x.e.m) })
 	if err != nil {
 		return err

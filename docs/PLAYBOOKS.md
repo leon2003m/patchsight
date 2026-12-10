@@ -341,6 +341,8 @@ Why: a playbook that was never run on a distribution does not work on it.
 The distro test is not part of `make check`. It is heavy, it needs network and it needs docker.
 You can run one distribution: `make playbook-distro-test DISTROS="debian-trixie alpine-324"`.
 
+**Warning:** the distro test gives its runner container the Docker socket of the host. Access to the Docker socket is root access on the host. Run the distro test only by hand, on your own workstation or on a dedicated or rootless Docker daemon. Do not run it on a shared CI runner.
+
 Tested images (all with a pinned tag or digest):
 
 | Host name | Image |

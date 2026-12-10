@@ -3,6 +3,8 @@ package inventory
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -111,4 +113,117 @@ func writeTemp(t *testing.T, content string) string {
 	p := filepath.Join(t.TempDir(), "f")
 	writeFile(t, p, content, 0o644)
 	return p
+}
+
+// apkOwnDB is an apk database with kernel modules, files and directories for the ownership tests.
+const apkOwnDB = "P:busybox\nV:1.37.0-r12\nA:x86_64\nF:bin\nR:busybox\nF:usr/bin\nR:env\n\n" +
+	"P:linux-lts\nV:6.6.62-r0\nA:x86_64\nF:boot\nR:vmlinuz-lts\nF:lib/modules/6.6.62-0-lts\nR:modules.order\nF:lib/modules/6.6.62-0-lts/kernel/fs\nR:ext4.ko.gz\n\n" +
+	"P:myapp\nV:1.0-r0\nA:x86_64\nF:opt/owned-app/bin\nR:app\n\n" +
+	"P:zfs-lts\nV:2.2.6-r0\nA:x86_64\nF:lib/modules/6.6.62-0-lts/extra\nR:zfs.ko.gz\n\n"
+
+func TestScriptRebootApk(t *testing.T) {
+	h := newRPMHost(t)
+	none := filepath.Join(t.TempDir(), "none")
+	db := filepath.Join(t.TempDir(), "installed")
+	run := func(dbText, rel string) string {
+		writeFile(t, db, dbText, 0o644)
+		out, errs, rc := h.run("pw-reboot-required.sh", "PW_APK_DB="+db, "PW_KERNEL_RELEASE="+rel, "PW_VIRT_CONTAINER=", "PW_REBOOT_REQUIRED_FILE="+none)
+		if rc != 0 {
+			t.Fatalf("rc=%d %q", rc, errs)
+		}
+		return strings.TrimSpace(out)
+	}
+	for _, c := range []struct{ name, db, rel, want string }{
+		{"running kernel is the installed one", apkOwnDB, "6.6.62-0-lts", "0"},
+		{"kernel upgraded since boot", apkOwnDB, "6.6.58-0-lts", "1"},
+		{"booted kernel has no package", apkOwnDB, "6.6.62-0-virt", "1"},
+		{"two flavours installed, running one is there", apkOwnDB + "P:linux-virt\nV:6.6.62-r0\nA:x86_64\nF:lib/modules/6.6.62-0-virt\nR:modules.order\n\n", "6.6.62-0-virt", "0"},
+		{"no kernel package (container)", "P:busybox\nV:1.37.0-r12\nA:x86_64\nF:bin\nR:busybox\n\n", "6.1.0-28-amd64", "0"},
+	} {
+		if got := run(c.db, c.rel); got != c.want {
+			t.Errorf("%s: got %s want %s", c.name, got, c.want)
+		}
+	}
+	// the reboot-required file still counts
+	writeFile(t, db, apkOwnDB, 0o644)
+	req := filepath.Join(t.TempDir(), "req")
+	writeFile(t, req, "", 0o644)
+	out, _, _ := h.run("pw-reboot-required.sh", "PW_APK_DB="+db, "PW_KERNEL_RELEASE=6.6.62-0-lts", "PW_VIRT_CONTAINER=", "PW_REBOOT_REQUIRED_FILE="+req)
+	if strings.TrimSpace(out) != "1" {
+		t.Errorf("reboot-required file: %q", out)
+	}
+	// an unreadable database: unsure means 1
+	out, _, rc := h.run("pw-reboot-required.sh", "PW_APK_DB="+filepath.Join(t.TempDir(), "gone"), "PW_KERNEL_RELEASE=6.6.62-0-lts", "PW_VIRT_CONTAINER=", "PW_REBOOT_REQUIRED_FILE="+none)
+	if rc != 0 || strings.TrimSpace(out) != "1" {
+		t.Errorf("missing db: rc=%d %q", rc, out)
+	}
+}
+
+func TestScriptUnmanagedFilesApk(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("permission checks need an unprivileged user")
+	}
+	h := newRPMHost(t)
+	root := t.TempDir()
+	for _, d := range []string{"opt/owned-app/bin", "opt/stray-app/bin", "usr/local/bin"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(root, "opt/owned-app/bin/app"), "x", 0o644)
+	writeFile(t, filepath.Join(root, "opt/stray-app/bin/x"), "x", 0o644)
+	writeFile(t, filepath.Join(root, "usr/local/bin/tool"), "x", 0o755)
+	db := filepath.Join(t.TempDir(), "installed")
+	writeFile(t, db, apkOwnDB, 0o644)
+	out, errs, rc := h.run("pw-unmanaged-files.sh", "PW_ROOT="+root, "PW_APK_DB="+db)
+	if rc != 0 {
+		t.Fatalf("rc=%d err=%q out=%q", rc, errs, out)
+	}
+	r, err := ParseUnmanagedFiles(out)
+	if err != nil || r.Rejected != 0 {
+		t.Fatalf("%v %+v\n%s", err, r, out)
+	}
+	got := append([]string(nil), r.Items...)
+	sort.Strings(got)
+	if want := []string{"/opt/stray-app", "/usr/local/bin/tool"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v want %v", got, want)
+	}
+	// an unreadable database fails the run
+	if out, _, rc = h.run("pw-unmanaged-files.sh", "PW_ROOT="+root, "PW_APK_DB="+filepath.Join(t.TempDir(), "gone")); rc == 0 || strings.Contains(out, "#pw-v1") {
+		t.Errorf("no database: rc=%d %q", rc, out)
+	}
+}
+
+func TestScriptUnmanagedProcsApk(t *testing.T) {
+	h := newRPMHost(t)
+	// busybox realpath has no -m: the script must not drop every process then
+	if err := os.Remove(filepath.Join(h.bin, "realpath")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	h.tool("realpath", "exit 1")
+	db := filepath.Join(t.TempDir(), "installed")
+	writeFile(t, db, apkOwnDB, 0o644)
+	type pr = struct {
+		argv []string
+		exe  string
+	}
+	proc := fakeProc(t, map[string]pr{
+		"100": {[]string{"/bin/busybox", "httpd"}, "/bin/busybox"}, // owned
+		"101": {[]string{"/opt/stray-app/bin/../bin/x"}, ""},       // unowned, ".." resolved
+		"102": {[]string{"/opt/owned-app/bin/app"}, "/opt/owned-app/bin/app"},
+		"103": {[]string{"/tmp/dropper"}, "/tmp/dropper (deleted)"},
+	})
+	out, errs, rc := h.run("pw-unmanaged-procs.sh", "PW_PROC="+proc, "PW_APK_DB="+db)
+	if rc != 0 {
+		t.Fatalf("rc=%d err=%q out=%q", rc, errs, out)
+	}
+	r, err := ParseUnmanagedProcs(out)
+	if err != nil || r.Rejected != 0 {
+		t.Fatalf("%v %+v\n%s", err, r, out)
+	}
+	got := append([]string(nil), r.Items...)
+	sort.Strings(got)
+	if want := []string{"/opt/stray-app/bin/x", "/tmp/dropper (deleted)"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v want %v", got, want)
+	}
 }

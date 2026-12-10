@@ -62,6 +62,7 @@ type Store interface {
 	ScanDBVersionScoped(ctx context.Context, sc store.Scope) (string, error)
 	AppInstancesScoped(ctx context.Context, sc store.Scope) ([]store.AppInstance, error)
 	ContainerInventoryScoped(ctx context.Context, sc store.Scope, f store.ContainerFilter) (store.ContainerInventory, error)
+	HostVersionOrdersScoped(ctx context.Context, sc store.Scope, hosts []string) (map[string]store.VersionOrder, error)
 }
 
 // NVD looks up the software of a CVE (assetfeed.CVELookup). A nil NVD is off.

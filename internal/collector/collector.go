@@ -63,6 +63,9 @@ const (
 	// KeyFirmware is the firmware inventory of the host (JSON, docs/ZABBIX-KEYS.md "firmware"). It goes
 	// to the firmware tables (see firmware.go), not into the host snapshot.
 	KeyFirmware = "patchsight.firmware"
+	// KeySandboxed is the list of snaps, flatpak applications and AppImage files of the host (docs/ZABBIX-KEYS.md
+	// "sandboxed"). It goes into the host snapshot (HostSnapshot.Sandboxed) and is read only with Collector.Sandboxed.
+	KeySandboxed = "patchsight.sandboxed"
 	// KeyKmod is the kernel module, DKMS and NIC driver list of the host (JSON, docs/ZABBIX-KEYS.md
 	// "kmod"). It goes to the kmod tables (see kmod.go), not into the host snapshot.
 	KeyKmod = "patchsight.kmod"
@@ -133,9 +136,26 @@ const MaxItemAge = store.MaxItemAge
 // current. The hosts sit on storage that stalls for an hour under the nightly
 // backup: without the grace, every stall flips the coverage of the host to
 // unknown. After the grace the item is stale (coverage unknown) as before. It
-// is far below MaxItemAge. It does not apply to the reboot flag and the OS
-// release: a short-lived old value of these could hide a needed reboot.
+// is far below MaxItemAge. The hourly items get it, the OS release too (its
+// value has no kernel data, so an old one cannot hide a needed reboot). The
+// reboot flag has its own, shorter RebootGrace.
 const UnsupportedGrace = 4 * time.Hour
+
+// RebootGrace is the grace of the reboot flag. The item runs every 10 minutes
+// with a 30 second timeout: 30 minutes are two missed runs plus the timeouts.
+// Within the grace an old "1" stays, an old "0" becomes unknown (nil). Thus
+// no kernel build is marked not booted from an old "0" (a kernel installed
+// in the gap would be hidden), but the coverage of the host does not change.
+const RebootGrace = 30 * time.Minute
+
+// unsupportedGrace is how long the last good value of the checked item base
+// is still used while Zabbix marks the item unsupported.
+func unsupportedGrace(base string) time.Duration {
+	if base == KeyReboot {
+		return RebootGrace
+	}
+	return UnsupportedGrace
+}
 
 // futureTolerance is how far ahead of our clock a value may be dated.
 const futureTolerance = store.FutureTolerance
@@ -144,7 +164,7 @@ const futureTolerance = store.FutureTolerance
 // old history value in Zabbix, which must not be shown as current. These are
 // treated as unknown instead. The reboot flag and the OS release are in the
 // list: a stale reboot value would mark the running kernel as not booted.
-var coverageKeys = []string{KeyOrigin, KeyUnmanagedFiles, KeyUnmanagedProcs, KeyLang, KeyDocker, KeyReboot, KeyOS}
+var coverageKeys = []string{KeyOrigin, KeyUnmanagedFiles, KeyUnmanagedProcs, KeyLang, KeySandboxed, KeyDocker, KeyReboot, KeyOS}
 
 // bundleValue is the form of the fingerprint that pw-bundle.sh prints (agentbundle.Prefix and a sha256).
 var bundleValue = regexp.MustCompile(`^pwb1:[0-9a-f]{64}$`)
@@ -301,6 +321,9 @@ type Collector struct {
 	// FirmwareMaxAge is how old a scan of a host may be before the host counts as not covered.
 	Firmware       bool
 	FirmwareMaxAge time.Duration
+	// Sandboxed turns on the read of KeySandboxed into the host snapshot ([sandboxed] enabled). A host without a
+	// current valid list is then unknown (not covered), never "none found".
+	Sandboxed bool
 	// Kmod turns on the read of KeyKmod ([kmod] enabled). KmodMaxAge is how old a list may be.
 	Kmod       bool
 	KmodMaxAge time.Duration
@@ -410,7 +433,7 @@ func (c *Collector) refresh(ctx context.Context) error {
 			c.Log.Warn("host matches no tenant; it is scanned but belongs to no tenant", "host", h.Name)
 		}
 		snaps[h.ID] = &store.HostSnapshot{Name: h.Name, ZabbixID: h.ID, ZabbixName: zabbixName[h.ID],
-			TenantID: tenant, Ambiguous: len(matches) > 1, SourceID: "default"}
+			SandboxedOn: c.Sandboxed, TenantID: tenant, Ambiguous: len(matches) > 1, SourceID: "default"}
 		for _, a := range h.IPs {
 			snaps[h.ID].IPs = append(snaps[h.ID].IPs, a.String())
 		}
@@ -427,6 +450,9 @@ func (c *Collector) refresh(ctx context.Context) error {
 		}
 		if c.Firmware {
 			want = append(want, KeyFirmware)
+		}
+		if c.Sandboxed {
+			want = append(want, KeySandboxed)
 		}
 		if c.Kmod {
 			want = append(want, KeyKmod)
@@ -518,15 +544,17 @@ func (c *Collector) refresh(ctx context.Context) error {
 			}
 			checked := base == KeyDpkg || base == KeyUpgradable || slices.Contains(coverageKeys, base)
 			unsupported := it.State == "1"
-			if unsupported && checked && base != KeyReboot && base != KeyOS {
-				// A short unsupported spell keeps the last good value (UnsupportedGrace).
+			graceKept := false // an unsupported item whose last good value is used (see unsupportedGrace)
+			if unsupported && checked {
+				// A short unsupported spell (agent timeout under storage load) keeps the last good value.
 				_, clk, vok, verr := latest(it)
 				if verr != nil {
 					return verr
 				}
-				if age := c.clock().Sub(clk); vok && !clk.IsZero() && age >= -futureTolerance && age <= UnsupportedGrace {
-					c.Log.Info("item unsupported, last good value still recent: used", "host", snap.Name, "key", it.Key, "clock", clk, "grace", UnsupportedGrace)
-					unsupported = false
+				grace := unsupportedGrace(base)
+				if age := c.clock().Sub(clk); vok && !clk.IsZero() && age >= -futureTolerance && age <= grace {
+					c.Log.Info("item unsupported, last good value still recent: used", "host", snap.Name, "key", it.Key, "clock", clk, "grace", grace)
+					unsupported, graceKept = false, true
 				}
 			}
 			if unsupported && slices.Contains(coverageKeys, base) {
@@ -592,6 +620,10 @@ func (c *Collector) refresh(ctx context.Context) error {
 				c.applyApk(snap, it.Key, val)
 			} else {
 				c.apply(snap, it.Key, val)
+			}
+			if graceKept && base == KeyReboot && snap.RebootRequired != nil && !*snap.RebootRequired {
+				// An old "0" must not mark a kernel build as not booted (see RebootGrace).
+				snap.RebootRequired = nil
 			}
 			if viaPacman && base == KeyDpkg {
 				// The same item carries the foreign packages: it is also the origin report.
@@ -739,6 +771,12 @@ func (c *Collector) apply(s *store.HostSnapshot, rk, val string) {
 		var o inventory.Origins
 		if o, err = parse(val); err == nil && !o.Absent { // "absent": the origin stays unknown, never clean
 			s.Origin, s.Rejected = &o, s.Rejected+o.Rejected
+			if o.Rejected > 0 {
+				// A dropped origin row is a package whose origin is never
+				// checked (it could be outside the distribution): not clean.
+				c.Log.Warn("origin list has unreadable lines, treated as not covered", "host", s.Name, "key", key, "rejected_lines", o.Rejected)
+				s.Truncated = appendOnce(s.Truncated, key)
+			}
 		}
 	case KeyUnmanagedFiles, KeyUnmanagedProcs:
 		parse, dst := inventory.ParseUnmanagedFiles, &s.Files
@@ -751,6 +789,18 @@ func (c *Collector) apply(s *store.HostSnapshot, rk, val string) {
 			if r.Truncated { // the host cut its list: shown, but not fully covered
 				s.Truncated = appendOnce(s.Truncated, key)
 			}
+			if r.Rejected > 0 {
+				// A dropped path is an unmanaged program that is never shown:
+				// the list is incomplete, not "none found".
+				c.Log.Warn("unmanaged list has unreadable lines, treated as not covered", "host", s.Name, "key", key, "rejected_lines", r.Rejected)
+				s.Truncated = appendOnce(s.Truncated, key)
+			}
+			if len(r.Unreadable) > 0 { // paths without read permission: not scanned, never clean
+				s.Truncated = appendOnce(s.Truncated, key)
+				for _, p := range r.Unreadable {
+					s.Unreadable = append(s.Unreadable, store.UnreadablePath{Source: key, Path: p})
+				}
+			}
 		}
 	case KeyLang:
 		var l inventory.LangScan
@@ -759,6 +809,12 @@ func (c *Collector) apply(s *store.HostSnapshot, rk, val string) {
 				l.Plugins = nil
 			}
 			s.Rejected += l.Rejected
+			if len(l.Unreadable) > 0 {
+				s.Truncated = appendOnce(s.Truncated, key)
+				for _, p := range l.Unreadable {
+					s.Unreadable = append(s.Unreadable, store.UnreadablePath{Source: key, Path: p})
+				}
+			}
 			if l.Rejected > 0 {
 				// A row that cannot be read is a package that is never matched: not "none found".
 				c.Log.Warn("lang list has unreadable rows, treated as not covered", "host", s.Name, "key", key, "rejected_lines", l.Rejected)
@@ -770,6 +826,18 @@ func (c *Collector) apply(s *store.HostSnapshot, rk, val string) {
 			} else {
 				s.Lang = &l
 			}
+		}
+	case KeySandboxed:
+		var sc inventory.SandboxedScan
+		if sc, err = inventory.ParseSandboxed(val); err == nil {
+			s.Rejected += sc.Rejected
+			if sc.Rejected > 0 || sc.Truncated {
+				// A row that cannot be read, a list cut at the host's cap or a directory that the agent could
+				// not search: an application may be missing, so the source is not fully covered.
+				c.Log.Warn("sandboxed list incomplete, treated as not fully covered", "host", s.Name, "key", key, "rejected_lines", sc.Rejected, "truncated", sc.Truncated)
+				s.Truncated = appendOnce(s.Truncated, key)
+			}
+			s.Sandboxed = &sc
 		}
 	case KeyOS:
 		s.OS, err = inventory.ParseOS(val)

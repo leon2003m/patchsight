@@ -1,11 +1,11 @@
-# "Bring your own proxy": override file. It stops the bundled Traefik and publishes oauth2-proxy (UI) and the
-# status bridge (Zabbix status API) on a bind address, for your own reverse proxy (nginx, Caddy, HAProxy, Traefik).
+# "Bring your own proxy": override file. It stops the bundled Traefik and publishes oauth2-proxy (UI) on a bind
+# address and gives the status bridge (Zabbix status API) a unix socket in a host directory, for your own reverse proxy (nginx, Caddy, HAProxy, Traefik).
 # Use it as a second -f file. The base file stays unchanged:
 #
 #   docker compose -f deploy/compose.yaml -f deploy/compose.byo-proxy.yaml --env-file deploy/.env up -d
 #
 # Your proxy must send the UI to PW_BYO_BIND_IP:PW_BYO_UI_PORT (oauth2-proxy). It must NEVER reach the app any other way.
-# The status port has no login. Your proxy must put Basic Auth in front of it. docs/INSTALL.md, section 6.5.
+# The status API has no login. Your proxy must put Basic Auth in front of it. The socket admits only your proxy's group. docs/INSTALL.md, section 6.5.
 # Needs Docker Compose 2.24 or newer (the !reset and !override tags).
 services:
   traefik:
@@ -15,12 +15,18 @@ services:
     ports:
       - "${PW_BYO_BIND_IP:-127.0.0.1}:${PW_BYO_UI_PORT:-4180}:4180"
 
+  # The status bridge has NO network and NO published port. It listens on a unix socket in a host directory.
+  # The directory and the socket admit only the group PW_BYO_STATUS_GID, which is the group of YOUR proxy.
+  # Make the directory once, as root:  install -d -o 65532 -g <gid> -m 0750 <PW_BYO_STATUS_SOCK_DIR>
   status-bridge:
-    network_mode: !reset null
-    networks: [edge]
+    network_mode: none
+    user: "65532:${PW_BYO_STATUS_GID:?set PW_BYO_STATUS_GID in .env (numeric group id of your proxy)}"
     depends_on: !override
       volume-init: {condition: service_completed_successfully}
       patchsight: {condition: service_started}
-    ports:
-      - "${PW_BYO_BIND_IP:-127.0.0.1}:${PW_BYO_STATUS_PORT:-8081}:8081"
-    command: ["TCP-LISTEN:8081,reuseaddr,fork", "UNIX-CONNECT:/run/pwstatus/status.sock"]
+    volumes:
+      - pw-status:/run/pwstatus
+      - ${PW_BYO_STATUS_SOCK_DIR:-/opt/patchsight/status-sock}:/run/pwstatus-out
+    command:
+      - "UNIX-LISTEN:/run/pwstatus-out/status.sock,fork,unlink-early,mode=0660,gid=${PW_BYO_STATUS_GID}"
+      - "UNIX-CONNECT:/run/pwstatus/status.sock"

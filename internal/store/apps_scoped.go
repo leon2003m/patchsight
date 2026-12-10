@@ -15,7 +15,8 @@ func (s *Store) AppInstancesScoped(ctx context.Context, sc Scope) ([]AppInstance
 // NotCoveredAppsScoped lists the detected applications of the hosts in sc that
 // have no confirmed CVE source (see AppView.Covered), and the "lockfile not
 // scanned" markers of those hosts (AppInstance.Unparsed), sorted by host and
-// name. "No finding" for such an entry never means clean.
+// name. It also lists the paths the agent could not read (AppInstance.Unreadable). "No finding" for such an
+// entry never means clean.
 func (s *Store) NotCoveredAppsScoped(ctx context.Context, sc Scope) ([]AppInstance, error) {
 	return s.appsScoped(ctx, sc, true)
 }
@@ -51,6 +52,11 @@ WHERE `+unparsedRow+` AND host IN (SELECT name FROM hosts WHERE `+hostScopeSQL("
 			return nil, err
 		}
 		out = append(out, marks...)
+		unread, err := s.unreadableScoped(ctx, sc)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, unread...)
 		sort.SliceStable(out, func(i, j int) bool {
 			if out[i].Host != out[j].Host {
 				return out[i].Host < out[j].Host

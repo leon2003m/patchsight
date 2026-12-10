@@ -122,3 +122,25 @@ func TestParseUnmanagedTruncatedMarker(t *testing.T) {
 		t.Fatalf("%+v %v", r, err)
 	}
 }
+
+// "@unreadable <path>" lines are kept apart: they are no rows, no rejected lines, and the list is
+// marked as not complete only when the cap is hit.
+func TestParseUnmanagedFilesUnreadable(t *testing.T) {
+	r, err := ParseUnmanagedFiles("#pw-v1 unmanaged-files\n/opt/a\n@unreadable /opt/secret\n@unreadable /srv/private dir\n@unreadable relative\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Items) != 1 || r.Items[0] != "/opt/a" || len(r.Unreadable) != 1 || r.Unreadable[0] != "/opt/secret" || r.Rejected != 2 || r.Truncated {
+		t.Errorf("%+v", r)
+	}
+	// the procs item has no such marker: the line is rejected
+	p, _ := ParseUnmanagedProcs("#pw-v1 unmanaged-procs\n@unreadable /opt/x\n")
+	if len(p.Unreadable) != 0 || p.Rejected != 1 {
+		t.Errorf("procs: %+v", p)
+	}
+	big := "#pw-v1 unmanaged-files\n" + strings.Repeat("@unreadable /a\n", MaxUnreadable+1)
+	b, err := ParseUnmanagedFiles(big)
+	if err != nil || len(b.Unreadable) != MaxUnreadable || !b.Truncated {
+		t.Errorf("cap: %d %v %v", len(b.Unreadable), b.Truncated, err)
+	}
+}

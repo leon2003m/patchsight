@@ -541,8 +541,10 @@ else
 fi
 say "  $COMPOSE up -d"
 if [ "$TLS" = proxy ]; then
-	say "Own reverse proxy: Traefik does not run. oauth2-proxy listens on 127.0.0.1:4180 and the"
-	say "status bridge on 127.0.0.1:8081. Point your proxy at them (docs/INSTALL.md, section 6.5)."
+	say "Own reverse proxy: Traefik does not run. oauth2-proxy listens on 127.0.0.1:4180. The status"
+	say "bridge has no TCP port: it makes a unix socket in a host directory. Before the first start, set"
+	say "PW_BYO_STATUS_GID (the group id of your proxy) and PW_BYO_STATUS_SOCK_DIR in $ENV_FILE and make"
+	say "the directory (docs/INSTALL.md, section 6.5)."
 	say "Use the same -f files in every later compose command."
 fi
 if [ "$PROFILE" = recommended ]; then

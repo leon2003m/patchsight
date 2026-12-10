@@ -159,6 +159,8 @@ About 105 MB per month, 1.3 GB per year. `image_life` is the dominant term and t
 
 **Retention (config `[history]`, recommended defaults):** `pkg_changes`, `host_events`, `container_deploy`, `daily_counts`, `daily_host_activity`, `cve_flag_history`: forever (about 250 MB per year). Closed `finding_life` and the `image_life` of retired digests: 24 months (`retain_findings`), giving a steady state near 2.7 GB of history. `daily_host_counts`: daily for 13 months, then Mondays only. Setting `retain_findings` to 13 months roughly halves the total. A nightly prune deletes at most 5,000 rows per transaction.
 
+**Churn limits:** the package list comes from the monitored host, so the capture has a per-host daily limit instead of an age-based deletion. A host with `max_pkg_changes_per_host_day` (default 10000) change rows on one UTC day gets an inventory gap and one `churn_limit` event instead of more rows. The first list of the next day closes the gap with the net diff (`after_gap=1`). A diff that starts below the limit is always written in full. Reboot flag and OS events have their own limit (`max_state_events_per_host_day`, default 50): more flips update the last event of the day. See docs/CONFIG.md, "Churn limits".
+
 ## 2. Capture
 
 One hook per import path, each in its own file, each called once inside the existing write transaction. Hooks write nothing when nothing changed.

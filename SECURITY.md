@@ -71,8 +71,9 @@ AI output. It is built so that a bad input cannot run code or change your hosts.
   - oauth2-proxy (or another proxy that you trust fully) must set these headers in front of it.
   - Anyone who can reach the application listener directly can claim any identity.
   - The recommended setup uses a unix socket (a connection through a file) that only oauth2-proxy can reach.
-  - PatchSight refuses a TCP bind (a network port) that is not loopback, unless you set `allow_nonloopback = true`.
-    Loopback means the address `127.0.0.1`: only this computer can connect.
+  - PatchSight refuses a TCP bind (a network port) for the UI and the MCP listener, unless you set `allow_tcp_listen = true`.
+    Loopback (`127.0.0.1`) is no protection: every local user can connect to it and set the headers.
+    A TCP address that is not loopback also needs `allow_nonloopback = true`.
 - **Roles from groups.**
   - Members of the viewer group can read.
   - Members of the admin group can also change assessments.
@@ -119,6 +120,16 @@ AI output. It is built so that a bad input cannot run code or change your hosts.
   - The local AI only adds display text.
   - It can never approve a task or lower the urgency of a finding by itself.
   - PatchSight checks its output and treats it as untrusted.
+
+## Known limits
+
+These limits are known and not fixed in the current release. They are not vulnerabilities in the sense of this policy, but you must know them when you plan a setup.
+
+- **One set of registry credentials for all tenants.**
+  - The image scanner pulls every image with the same registry credentials (`[images]` in `config.toml`). The credentials are not per tenant.
+  - A host of tenant A can report the exact private image reference of tenant B (`registry/project/repo@sha256:...`). If the scanner credentials can read that project, the scanner pulls and scans the image, and the host of tenant A then sees the findings of that image.
+  - The host must know the full private reference with the digest. It cannot list or browse the images of other tenants. A host never sees the results of a digest through the reference of another host ([docs/REFERENCE.md](docs/REFERENCE.md), "Scan references of an image").
+  - What to do: give the scanner credentials read access only to the registry projects that all tenants may see. Or run one PatchSight instance per tenant when tenants keep private images in one registry.
 
 ## When in doubt, raise the alarm
 

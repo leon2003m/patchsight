@@ -260,7 +260,7 @@ LANGHOSTS=(pw-debian13 pw-debian12 pw-ubuntu2404)
 for h in "${LANGHOSTS[@]}"; do
   lc=pwlab-$h-1
   docker exec "$lc" systemctl start pw-lang-scan.service >/dev/null 2>&1 && ok "$h pw-lang-scan.service ran (hardened root oneshot)" || bad "$h pw-lang-scan.service failed"
-  [ "$(docker exec "$lc" stat -c '%a %U' /var/lib/patchsight/lang.txt 2>/dev/null)" = "644 root" ] && ok "$h lang.txt is root-owned, mode 0644" || bad "$h lang.txt ownership/mode"
+  [ "$(docker exec "$lc" stat -c '%a %U:%G' /var/lib/patchsight/lang.txt 2>/dev/null)" = "640 root:zabbix" ] && ok "$h lang.txt is root:zabbix, mode 0640" || bad "$h lang.txt ownership/mode"
   docker exec "$lc" systemctl show pw-lang-scan.service -p CapabilityBoundingSet --value | grep -qx cap_dac_read_search && ok "$h scanner capability set is only CAP_DAC_READ_SEARCH" || bad "$h scanner capability set"
   ! docker exec -u zabbix "$lc" ls /home/pwops/venv >/dev/null 2>&1 && ok "$h the zabbix user cannot read the 0700 home (hence the root scanner)" || bad "$h zabbix can read /home/pwops"
 done

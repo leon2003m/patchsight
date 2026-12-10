@@ -71,7 +71,7 @@ func imageAssessedSQL(host, repo, vuln, now string) string {
 // assessments, so the open counts are "all minus these" without testing every
 // container finding.
 const imageAssessedCounts = `SELECT c.host AS host, f.severity AS severity, COUNT(*) AS n FROM (` + currentImageNotAffected1 + `)
- JOIN containers c ON c.host=ni_host AND ` + `(CASE WHEN instr(c.scan_ref,'@')>1 AND substr(c.scan_ref,instr(c.scan_ref,'@')+1,7)='sha256:' THEN substr(c.scan_ref,1,instr(c.scan_ref,'@')-1) ELSE '' END)` + `=ni_image AND c.scan_ref<>''
+ JOIN containers c ON c.host=ni_host AND ` + `(CASE WHEN instr(c.scan_ref,'@')>1 AND substr(c.scan_ref,instr(c.scan_ref,'@')+1,7)='sha256:' THEN substr(c.scan_ref,1,instr(c.scan_ref,'@')-1) ELSE '' END)` + `=ni_image AND c.ref_ok=1
  JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1
  CROSS JOIN image_findings f ON f.digest=c.image_digest AND f.vuln_id=ni_vuln
  GROUP BY c.host, f.severity`
@@ -100,7 +100,7 @@ func findingPresentTx(ctx context.Context, tx *sql.Tx, host, image, vuln string)
 	} else {
 		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM containers c
  JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1 JOIN image_findings i ON i.digest=c.image_digest
- WHERE c.host=?1 AND c.scan_ref<>'' AND `+containerRepoSQL("c")+`=?2 AND i.vuln_id=?3 AND c.host IN (SELECT name FROM hosts)`,
+ WHERE c.host=?1 AND c.ref_ok=1 AND `+containerRepoSQL("c")+`=?2 AND i.vuln_id=?3 AND c.host IN (SELECT name FROM hosts)`,
 			host, image, vuln).Scan(&n)
 	}
 	return n > 0, err
@@ -213,7 +213,7 @@ func (s *Store) imageFindingRows(ctx context.Context, sc Scope, host, repo, vuln
 	return queryAll(ctx, s.q(), `SELECT c.name,c.image_ref,c.image_digest,i.pkg,i.installed,i.vuln_id,i.severity,i.fixed_version,i.status,i.title,i.url,
  i.attack_vector,i.priv_required,i.user_interaction,i.impact,i.remote_unauth
 FROM containers c JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1 JOIN image_findings i ON i.digest=c.image_digest
-WHERE c.host=?1 AND c.scan_ref<>'' AND `+containerRepoSQL("c")+`=?2 AND i.vuln_id=?3 AND `+hostScopeSQL("c.host", "?4")+`
+WHERE c.host=?1 AND c.ref_ok=1 AND `+containerRepoSQL("c")+`=?2 AND i.vuln_id=?3 AND `+hostScopeSQL("c.host", "?4")+`
 ORDER BY c.name, i.pkg, i.installed`,
 		func(r *sql.Rows, f *ImageFindingRow) error {
 			return r.Scan(&f.Container, &f.ImageRef, &f.Digest, &f.Pkg, &f.Installed, &f.VulnID, &f.Severity, &f.FixedVersion, &f.Status, &f.Title, &f.URL,
@@ -295,7 +295,7 @@ func (s *Store) BulkViewScoped(ctx context.Context, sc Scope, vuln string) (Bulk
 	ik, err := queryAll(ctx, s.q(), `SELECT c.host, `+repo+` AS repo, MIN(CASE i.severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END),
  'containers: ' || REPLACE(GROUP_CONCAT(DISTINCT c.name), ',', ', ')
 FROM containers c JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1 JOIN image_findings i ON i.digest=c.image_digest
-WHERE i.vuln_id=?1 AND c.scan_ref<>'' AND `+repo+`<>'' AND `+hostScopeSQL("c.host", "?2")+` GROUP BY c.host, repo ORDER BY c.host, repo LIMIT ?3`,
+WHERE i.vuln_id=?1 AND c.ref_ok=1 AND `+repo+`<>'' AND `+hostScopeSQL("c.host", "?2")+` GROUP BY c.host, repo ORDER BY c.host, repo LIMIT ?3`,
 		func(r *sql.Rows, t *bulkRow) error { return r.Scan(&t.host, &t.image, &t.rank, &t.detail) }, vuln, sc.json(), MaxBulkTargets+1)
 	if err != nil {
 		return v, err

@@ -71,6 +71,8 @@ scenario() {
   mkdir -p "$d"; cp "$W/zabbix.token" "$d/"; cp "$W/$pwf" "$d/pw.pass"
   [ "$ca" = yes ] && mount=(-v "$W/bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro")
   cat >"$d/config.toml" <<EOF
+# Lab only: the throwaway app needs TCP for curl. TCP is refused unless this opt-in is set.
+allow_tcp_listen = true
 listen = "127.0.0.1:8080"
 status_listen = "127.0.0.1:8081"
 cookie_secure = false

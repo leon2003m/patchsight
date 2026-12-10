@@ -92,9 +92,9 @@ ON CONFLICT(id) DO UPDATE SET tenant_id=excluded.tenant_id, kind=excluded.kind, 
 			_ = old.Close()
 			return err
 		}
-		// A confirmation of unmanaged software mirrors itself as an asset; the
+		// A confirmation of unmanaged software and a firmware component mirror themselves as assets; the
 		// assets file does not own it.
-		if !slices.Contains(keep, id) && !IsUnmanagedAsset(id) {
+		if !slices.Contains(keep, id) && !IsUnmanagedAsset(id) && !IsFirmwareAsset(id) {
 			gone = append(gone, id)
 		}
 	}

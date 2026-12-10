@@ -31,7 +31,7 @@ func startAssetFeeds(ctx context.Context, cfg *config.Config, st *store.Store, l
 	}
 	r := &assetfeed.Runner{Store: st, NVDURL: cfg.NVD.URL, APIKey: key, Refresh: cfg.NVD.Refresh.Duration,
 		AllowHTTP: cfg.NVD.AllowHTTP, Log: log,
-		CSAFRefresh: cfg.CSAF.Refresh.Duration, CSAFAllowHTTP: cfg.CSAF.AllowHTTP}
+		CSAFRefresh: cfg.CSAF.Refresh.Duration, CSAFAllowHTTP: cfg.CSAF.AllowHTTP, FirmwareMatch: cfg.Firmware.MatchCVEs}
 	for _, p := range cfg.CSAFProviders {
 		r.CSAF = append(r.CSAF, assetfeed.CSAFProvider{Name: p.Name, URL: p.URL, MirrorURL: p.MirrorURL, WindowDays: p.MaxAgeDays})
 	}

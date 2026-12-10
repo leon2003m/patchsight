@@ -4,6 +4,7 @@
 #   @generated\t<UTC timestamp>
 #   @truncated\t0|1
 #   <ecosystem>\t<name>\t<version>\t<sample path>\t<count>
+#   @unreadable <path>        (optional, after the header: a path that find could not open; not scanned)
 #
 # Python (pip, venvs, per-user installs) and npm packages are invisible to dpkg
 # and therefore to the CVE scan. This script finds them from package METADATA
@@ -79,6 +80,7 @@
 #           PatchSight counts such a row as not covered, never as clean. The row is never
 #           CVE-matched. Limits: Cargo.lock and gradle.lockfile 8 MiB, go.mod 1 MiB, pom.xml 2 MiB,
 #           at most 2000 jars (each read has a time limit); the rest is reported as not read.
+#           Plain pom.properties files: at most 5000 files and 2 MiB; beyond that "@truncated 1".
 #           Search roots and prunes as for python/npm, plus: node_modules, vendor, pkg/mod,
 #           .m2, .gradle, .cargo/registry are not descended (dependency caches hold the lock
 #           files of other projects).
@@ -96,9 +98,10 @@
 #
 # Home directories are 0700, so this runs as root from pw-lang-scan.service
 # (hardened, only CAP_DAC_READ_SEARCH) and writes the result atomically to
-# /var/lib/patchsight/lang.txt (0644). The Zabbix UserParameter (pw-lang.sh)
-# only cats that file. On any failure the old file stays untouched and ages out:
-# PatchSight then treats the state as unknown, never as "0 packages".
+# /var/lib/patchsight/lang.txt (0640, root and the Zabbix agent group: the paths below 0700 homes
+# are not for every user). The Zabbix UserParameter (pw-lang.sh) only cats that file. On any failure the old file stays untouched and ages out:
+# PatchSight then treats the state as unknown, never as "0 packages". A file or folder that a local user
+# removes during the scan is dropped and logged and the result gets "@truncated 1" (partial).
 #
 # Usage: pw-lang-scan.sh [output-file]
 set -euo pipefail
@@ -110,9 +113,13 @@ MAXPLUGFILES=20000  # plugin metadata files read; more are cut and marked "@trun
 DEPTH=14
 PLUGINS=${PW_PLUGINS:-0}
 MAXJARS=2000   # jars read for Maven metadata; more are reported as not read
-JARBUDGET=240  # seconds for all jars together
+JARBUDGET=240  # seconds for all jars and plain pom.properties files together
+MAXPOMPROPS=${PW_LANG_MAXPOMPROPS:-5000}      # plain pom.properties files read; more are not read, "@truncated 1"
+MAXPROPBYTES=${PW_LANG_MAXPROPBYTES:-2097152} # bytes of all plain pom.properties files together; same rule
+# (A hardlink farm makes thousands of paths of one small file; a cap keeps the work and the temporary file small.)
 # PW_LANG_ROOTS (space separated directories) and PW_LANG_DPKG_LISTS replace the fixed
-# search roots and the dpkg file lists. They exist for the unit tests only.
+# search roots and the dpkg file lists. They exist for the unit tests only, as does PW_LANG_AWK_TIMEOUT.
+AWKTMO=${PW_LANG_AWK_TIMEOUT:-120}  # seconds for one call of a file reading awk (500 files)
 
 roots=()
 # shellcheck disable=SC2086  # the override is a word list on purpose
@@ -130,6 +137,21 @@ prune=( \( -name .git -o -name .cache
         -o -path '*/.local/share/containers' -o -path '*/.local/share/docker' -o -path '*/.local/share/incus'
         -o -path '*/containers/storage' -o -path '/var/lib/docker' -o -path '/var/lib/containers'
         -o -path '/var/lib/lxc' -o -path '/var/lib/lxd' -o -path '/var/lib/incus' -o -path '/var/snap/lxd' \) -prune -o )
+
+# Result file access: root and the group of the Zabbix agent user only (mode 0640). The agent user is
+# "zabbix" on Debian, RHEL and Alpine packages; PW_AGENT_GROUP or PW_AGENT_USER (for example in
+# /etc/patchsight/lang-scan.env) name another one. When no group is found the file stays root-only (0600)
+# and the item becomes unsupported (unknown), never world-readable.
+restrict_file() {
+  local f=$1 g=${PW_AGENT_GROUP:-}
+  if [ -z "$g" ]; then g=$(id -gn "${PW_AGENT_USER:-zabbix}" 2>/dev/null) || g=""; fi
+  if [ -n "$g" ] && chgrp -- "$g" "$f" 2>/dev/null; then
+    chmod 0640 -- "$f"
+  else
+    echo "warning: no agent group found (set PW_AGENT_GROUP): $f stays root-only, the Zabbix item will be unsupported" >&2
+    chmod 0600 -- "$f"
+  fi
+}
 
 outdir=$(dirname "$OUT")
 work=$(mktemp -d)
@@ -150,50 +172,124 @@ lockre='.*/(Cargo\.lock|go\.mod|pom\.xml|[A-Za-z0-9._-]*gradle\.lockfile)'
 
 # Candidate metadata files. Only plain file names (the -regex) so that a hostile
 # directory name cannot inject lines or fields; .git and caches are not descended.
-# Any find error (unreadable tree, file gone during the walk) fails the run: the
-# old file stays and ages out, a partial list is never written.
+# A user can delete or replace its own files while this runs as root. So an entry that is gone
+# during the walk ("No such file or directory") is dropped, logged, and the result is marked
+# partial ("@truncated 1"). "Permission denied" (an NFS export with root squash, a tree that even
+# root may not open) is written as an "@unreadable <path>" line after the header, so that
+# PatchSight shows it as "not scanned (no read permission)" and never as clean. Every other find
+# error (EIO, ...) fails the run: the old file stays and ages out, a partial list is never
+# written without the marker.
+vtrunc=0   # 1 = an entry vanished during the scan: the result is partial
+: >"$work/unread"
+# find_failed: sorts the lines of find.err. Permission denied -> unreadable list, vanished entry ->
+# partial result, anything else (or no message at all) fails the run.
 find_failed() {
-  cat "$work/find.err" >&2
-  echo "file search failed, old file kept" >&2
-  exit 1
+  local line p bad=0 gone=0
+  while IFS= read -r line; do
+    case "$line" in
+      "find: '"*"': Permission denied")
+        p=${line#"find: '"}; p=${p%"': Permission denied"}
+        printf '%s\n' "$p" >>"$work/unread" ;;
+      "find: '"*"': No such file or directory") gone=1 ;;
+      *) bad=1 ;;
+    esac
+  done <"$work/find.err"
+  if [ "$bad" -eq 1 ]; then cat "$work/find.err" >&2; fi
+  if [ "$bad" -eq 1 ] || [ ! -s "$work/find.err" ]; then echo "file search failed, old file kept" >&2; exit 1; fi
+  if [ "$gone" -eq 1 ]; then
+    echo "entries vanished during the file search (dropped, result marked partial):" >&2
+    grep 'No such file or directory' "$work/find.err" >&2
+    vtrunc=1
+  fi
+}
+# run_find <output file> <find arguments...>: appends the paths found to the output file.
+run_find() {
+  local out=$1 rc=0
+  shift
+  find "$@" >>"$out" 2>"$work/find.err" || rc=$?
+  if [ "$rc" -ne 0 ]; then find_failed; fi
+}
+# run_awk_files <file list> <awk program file> <output file> <label> [awk options]: runs awk over the
+# listed files, 500 per call, each call with a time limit (a FIFO or device that replaced a file
+# would block the read). A call that fails is repeated file by file: a file that is gone or is no
+# longer a regular file is dropped and the result marked partial; a real read error, or a time
+# limit, fails the run.
+run_awk_files() {
+  local list=$1 prog=$2 out=$3 label=$4 c f rc cdir
+  shift 4
+  cdir="$work/chunks.$label"
+  mkdir -p "$cdir"
+  split -l 500 -d -a 6 "$list" "$cdir/c."
+  for c in "$cdir"/c.*; do
+    rc=0
+    timeout "$AWKTMO" xargs -d '\n' -a "$c" awk "$@" -f "$prog" >"$work/batch.out" 2>"$work/batch.err" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      cat "$work/batch.out" >>"$out"
+      continue
+    fi
+    cat "$work/batch.err" >&2
+    if [ "$rc" -eq 124 ]; then
+      echo "$label scan timed out (a file blocks reads?), old file kept" >&2
+      exit 1
+    fi
+    while IFS= read -r f; do
+      if [ ! -f "$f" ]; then
+        echo "dropped (gone, or no longer a regular file): $f" >&2
+        vtrunc=1
+        continue
+      fi
+      rc=0
+      timeout 20 awk "$@" -f "$prog" "$f" >"$work/one.out" 2>"$work/one.err" || rc=$?
+      if [ "$rc" -eq 0 ]; then
+        cat "$work/one.out" >>"$out"
+      elif [ "$rc" -ne 124 ] && [ ! -f "$f" ]; then
+        echo "dropped (gone while read): $f" >&2
+        vtrunc=1
+      else
+        cat "$work/one.err" >&2
+        echo "$label scan failed on $f (status $rc), old file kept" >&2
+        exit 1
+      fi
+    done <"$c"
+  done
 }
 : >"$work/cand"
 if [ "${#roots[@]}" -gt 0 ]; then
-  find "${roots[@]}" -maxdepth "$DEPTH" \
+  run_find "$work/cand" "${roots[@]}" -maxdepth "$DEPTH" \
     "${prune[@]}" \
     -type f -regex '/[A-Za-z0-9._+/@-]*' \
     \( \( \( -path '*/site-packages/*' -o -path '*/dist-packages/*' \) \
           \( -path '*.dist-info/METADATA' -o -path '*.egg-info/PKG-INFO' \) \) \
-       -o -path '*/node_modules/*/package.json' \) -print >>"$work/cand" 2>"$work/find.err" || find_failed
+       -o -path '*/node_modules/*/package.json' \) -print
 fi
 # composer: installed.json / installed.php below a vendor/composer directory, and
 # the optional version/<x.y.z> marker file of release tarballs.
 if [ "${#croots[@]}" -gt 0 ]; then
-  find "${croots[@]}" -maxdepth "$DEPTH" \
+  run_find "$work/cand" "${croots[@]}" -maxdepth "$DEPTH" \
     "${prune[@]}" -name node_modules -prune -o \
     -type f -regex '/[A-Za-z0-9._+/@-]*' \
     \( -path '*/vendor/composer/installed.json' -o -path '*/vendor/composer/installed.php' \
-       -o -regex '.*/version/[0-9][A-Za-z0-9.+_-]*' \) -print >>"$work/cand" 2>"$work/find.err" || find_failed
+       -o -regex '.*/version/[0-9][A-Za-z0-9.+_-]*' \) -print
 fi
 # lockfiles: cargo, golang, maven (pom.xml, gradle.lockfile), then jars and unpacked
 # pom.properties. Dependency caches are not descended (they hold other projects' files).
 : >"$work/jarcand"
 if [ "${#roots[@]}" -gt 0 ]; then
-  find "${roots[@]}" -maxdepth "$DEPTH" \
+  run_find "$work/cand" "${roots[@]}" -maxdepth "$DEPTH" \
     "${prune[@]}" \( -name node_modules -o -name vendor -o -path '*/pkg/mod' -o -name .m2 -o -name .gradle \
                       -o -path '*/.cargo/registry' \) -prune -o \
     -type f -regex '/[A-Za-z0-9._+/@-]*' \
-    \( -name Cargo.lock -o -name go.mod -o -name pom.xml -o -name '*gradle.lockfile' \) -print >>"$work/cand" 2>"$work/find.err" || find_failed
-  find "${roots[@]}" -maxdepth "$DEPTH" \
+    \( -name Cargo.lock -o -name go.mod -o -name pom.xml -o -name '*gradle.lockfile' \) -print
+  run_find "$work/jarcand" "${roots[@]}" -maxdepth "$DEPTH" \
     "${prune[@]}" \( -name node_modules -o -name .m2 -o -name .gradle -o -path '*/.cargo/registry' \) -prune -o \
     -type f -regex '/[A-Za-z0-9._+/@-]*' \
-    \( -name '*.jar' -o -name '*.war' -o -path '*/META-INF/maven/*/*/pom.properties' \) -print >>"$work/jarcand" 2>"$work/find.err" || find_failed
+    \( -name '*.jar' -o -name '*.war' -o -path '*/META-INF/maven/*/*/pom.properties' \) -print
 fi
 # plugins of web applications (off by default): metadata files only
 : >"$work/pcand"
 ptrunc=0
 if [ "$PLUGINS" = 1 ] && [ "${#croots[@]}" -gt 0 ]; then
-  find "${croots[@]}" -maxdepth "$DEPTH" \
+  run_find "$work/pcand" "${croots[@]}" -maxdepth "$DEPTH" \
     "${prune[@]}" -name node_modules -prune -o \
     -type f -regextype posix-extended -regex '/[A-Za-z0-9._+/@-]*' \
     \( -regex '.*/wp-content/plugins/[^/]+\.php' -o -regex '.*/wp-content/plugins/[^/]+/[^/]+\.php' \
@@ -206,7 +302,7 @@ if [ "$PLUGINS" = 1 ] && [ "${#croots[@]}" -gt 0 ]; then
        -o -regex '.*/plugins/[^/]+/[^/]+/[^/]+\.xml' \
        -o -regex '.*/templates/[^/]+/templateDetails\.xml' \
        -o -regex '.*/(mod|blocks|local|theme|auth|enrol|filter|report|repository|qtype|format|admin/tool)/[^/]+/version\.php' \
-       -o -regex '.*/lib/moodlelib\.php' \) -print >"$work/pcand" 2>"$work/find.err" || find_failed
+       -o -regex '.*/lib/moodlelib\.php' \) -print
   sort -u "$work/pcand" | comm -23 - "$work/owned" >"$work/pcand.sorted"
   if [ "$(wc -l <"$work/pcand.sorted")" -gt "$MAXPLUGFILES" ]; then
     ptrunc=1
@@ -226,8 +322,7 @@ grep -E "^$lockre\$" "$work/all" >"$work/lockfiles" || : >"$work/lockfiles"
 # field is validated to contain no whitespace).
 : >"$work/found"
 if [ -s "$work/files" ]; then
-  # shellcheck disable=SC2016  # awk program, no shell expansion wanted
-  xargs -d '\n' -n 500 awk -v markers="$work/markers" '
+  cat >"$work/meta.awk" <<'AWK'
     BEGIN {
       # app directory -> version of its version/<x.y.z> marker (ambiguous = none)
       while ((getline m < markers) > 0) {
@@ -327,14 +422,17 @@ if [ -s "$work/files" ]; then
       if (pver == "" && $0 ~ /^Version: /) pver = substr($0, 10)
     }
     END { flush() }
-  ' <"$work/files" >"$work/found" 2>/dev/null || { echo "metadata scan failed" >&2; exit 1; }
+AWK
+  run_awk_files "$work/files" "$work/meta.awk" "$work/found" metadata -v markers="$work/markers"
 fi
 
 # Lockfiles (cargo, golang, maven): one awk reads each file itself (bounded size and line
-# count, see the header). Sizes come from stat; a file that is gone is "not read".
+# count, see the header). Sizes come from stat and only regular files get a size: a file that is gone or
+# is no regular file any more (a FIFO would block the read) is "not read" (an "unparsed-lockfile" row).
 : >"$work/locksizes"
 if [ -s "$work/lockfiles" ]; then
-  xargs -d '\n' stat -c '%s %n' <"$work/lockfiles" >"$work/locksizes" 2>/dev/null || :
+  xargs -d '\n' stat -c '%F %s %n' <"$work/lockfiles" 2>/dev/null |
+    sed -n -E 's/^regular (empty )?file //p' >"$work/locksizes" || :
 fi
 if [ -s "$work/lockfiles" ]; then
   cat >"$work/lock.awk" <<'AWK'
@@ -540,8 +638,8 @@ function parse_pom(p,   line, r, cnt, i, ok, g, a, v) {
   else parse_gradle(path)
 }
 AWK
-  timeout 120 awk -v sizes="$work/locksizes" -f "$work/lock.awk" <"$work/lockfiles" >>"$work/found" 2>/dev/null ||
-    { echo "lockfile scan failed" >&2; exit 1; }
+  timeout "$AWKTMO" awk -v sizes="$work/locksizes" -f "$work/lock.awk" <"$work/lockfiles" >>"$work/found" 2>"$work/lock.err" ||
+    { cat "$work/lock.err" >&2; echo "lockfile scan failed (or timed out), old file kept" >&2; exit 1; }
 fi
 
 # Maven metadata of built artifacts. Unpacked pom.properties files are read as they are, jars and
@@ -551,15 +649,32 @@ sort -u "$work/jarcand" | comm -23 - "$work/owned" >"$work/jarlist"
 : >"$work/jarprops"
 nonce="@@$RANDOM$RANDOM$RANDOM$RANDOM"
 njar=0
+nprop=0
+propbytes=0
+proptrunc=0
 start=$SECONDS
 have_unzip=0
 if command -v unzip >/dev/null 2>&1; then have_unzip=1; fi
 while IFS= read -r f; do
   case "$f" in
     */META-INF/maven/*/*/pom.properties)
-      # plain file: at most 64 lines of at most 1 KiB each
+      # plain file: at most 64 lines of at most 1 KiB each. Only a regular file is opened (a FIFO would
+      # block), and the read has a time limit. A file that is gone gives no record: "not covered".
+      # The number of files, their total bytes and the time are capped. A file beyond a cap is not read
+      # and the result is partial ("@truncated 1"), never clean.
+      nprop=$((nprop + 1))
+      if [ "$nprop" -gt "$MAXPOMPROPS" ] || [ "$propbytes" -ge "$MAXPROPBYTES" ] || [ $((SECONDS - start)) -gt "$JARBUDGET" ]; then
+        if [ "$proptrunc" -eq 0 ]; then echo "pom.properties files: count, size or time cap reached, the rest is not read (result marked partial)" >&2; fi
+        proptrunc=1
+        vtrunc=1
+        continue
+      fi
       printf '%s J %s\n' "$nonce" "$f" >>"$work/jarprops"
-      head -n 64 -- "$f" 2>/dev/null | cut -c 1-1024 >>"$work/jarprops" || :
+      if [ -f "$f" ]; then
+        chunk=$(timeout 10 head -n 64 -- "$f" 2>/dev/null | cut -c 1-1024) || chunk=""
+        propbytes=$((propbytes + ${#chunk} + 1))
+        printf '%s\n' "$chunk" >>"$work/jarprops"
+      fi
       printf '%s E\n' "$nonce" >>"$work/jarprops"
       continue ;;
   esac
@@ -731,9 +846,9 @@ if [ "${PW_LANG_BINARIES:-0}" = 1 ] && [ "${#roots[@]}" -gt 0 ]; then
 
   # find executables of a plausible size (a Go or Rust program is never tiny); dpkg files are skipped
   : >"$work/bincand"
-  find "${roots[@]}" -maxdepth "$DEPTH" \
+  run_find "$work/bincand" "${roots[@]}" -maxdepth "$DEPTH" \
     "${prune[@]}" \( -name .m2 -o -name .gradle -o -path '*/.cargo/registry' -o -path '*/pkg/mod' \) -prune -o \
-    -type f -perm /111 -size +100k -size -262144k -regex '/[A-Za-z0-9._+/@-]*' -print >>"$work/bincand" 2>"$work/find.err" || find_failed
+    -type f -perm /111 -size +100k -size -262144k -regex '/[A-Za-z0-9._+/@-]*' -print
   sort -u "$work/bincand" | comm -23 - "$work/owned" >"$work/binlist"
   if [ "$(wc -l <"$work/binlist")" -gt "$MAXBIN" ]; then
     head -n "$MAXBIN" "$work/binlist" >"$work/binlist.cut"
@@ -771,8 +886,7 @@ set -o pipefail
 # Plugins of web applications: one awk over the metadata files. Prints
 # "plugin <app>/<kind>/<slug> <version> <path>". Only the head of each file is read.
 if [ -s "$work/pfiles" ]; then
-  # shellcheck disable=SC2016  # awk program, no shell expansion wanted
-  xargs -d '\n' -n 500 awk -v moodle="$work/moodle" '
+  cat >"$work/plugin.awk" <<'AWK'
     BEGIN {
       while ((getline m < moodle) > 0) { sub(/\/lib\/moodlelib\.php$/, "", m); mroot[m] = 1 }
       close(moodle)
@@ -892,7 +1006,8 @@ if [ -s "$work/pfiles" ]; then
       next
     }
     END { flush() }
-  ' <"$work/pfiles" >>"$work/found" 2>/dev/null || { echo "plugin scan failed" >&2; exit 1; }
+AWK
+  run_awk_files "$work/pfiles" "$work/plugin.awk" "$work/found" plugin -v moodle="$work/moodle"
 fi
 
 # Normalise python names like PEP 503 for deduplication only (Trivy side does
@@ -900,8 +1015,8 @@ fi
 {
   printf '#pw-v1 lang\n'
   printf '@generated\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  sort -k1,1 -k2,2 -k3,3 -k4,4 "$work/found" | awk -v max="$MAX" -v maxp="$MAXPLUG" -v ptrunc="$ptrunc" -v bintrunc="$bintrunc" '
-    BEGIN { OFS = "	"; trunc = (ptrunc + 0 || bintrunc + 0) ? 1 : 0 }
+  sort -k1,1 -k2,2 -k3,3 -k4,4 "$work/found" | awk -v max="$MAX" -v maxp="$MAXPLUG" -v ptrunc="$ptrunc" -v bintrunc="$bintrunc" -v vtrunc="$vtrunc" '
+    BEGIN { OFS = "	"; trunc = (ptrunc + 0 || bintrunc + 0 || vtrunc + 0) ? 1 : 0 }
     { key = $1 SUBSEP (($1 == "golang" || $1 == "maven") ? $2 : tolower($2)) SUBSEP $3 SUBSEP ($1 == "composer" && $4 ~ /\/vendor\/composer\/installed\.php$/)
       if (!(key in cnt)) { order[++n] = key; eco[key] = $1; nm[key] = $2; ver[key] = $3; path[key] = $4 }
       cnt[key]++ }
@@ -915,6 +1030,8 @@ fi
       print "@truncated" OFS (trunc ? 1 : 0)
       for (i = 1; i <= m; i++) print out[i]
     }'
+  # Paths that could not be read (at most 200, characters outside the path alphabet become "_").
+  sort -u "$work/unread" | head -n 200 | sed -e 's|[^A-Za-z0-9._+/@-]|_|g' -e 's|^|@unreadable |'
 } >"$tmp"
-chmod 0644 "$tmp"
+restrict_file "$tmp"
 mv -f "$tmp" "$OUT"

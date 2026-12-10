@@ -57,7 +57,7 @@ func (s *Store) SnapshotDaily(ctx context.Context) (bool, error) {
 		 GROUP BY h.id, c.tier_rank, c.sevrank, c.hasfix HAVING SUM(c.n) > 0`,
 		`INSERT INTO daily_host_counts(day, host_id, loc, tier_rank, sevrank, hasfix, n)
 		 SELECT ?1, h.id, 1, d.tier_rank, d.sevrank, d.hasfix, SUM(d.n * e.m)
-		 FROM (SELECT image_digest AS dg, host, COUNT(*) AS m FROM containers WHERE scan_ref <> '' GROUP BY image_digest, host) e
+		 FROM (SELECT image_digest AS dg, host, COUNT(*) AS m FROM containers WHERE ref_ok = 1 GROUP BY image_digest, host) e
 		 JOIN digest_counts d ON d.digest = e.dg JOIN hist_hosts h ON h.name = e.host
 		 GROUP BY h.id, d.tier_rank, d.sevrank, d.hasfix HAVING SUM(d.n * e.m) > 0`,
 	} {

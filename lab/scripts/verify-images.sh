@@ -75,6 +75,8 @@ else echo "SKIP  pw-localdeb-demo: cannot build pw-local/deb:1 (no debian:11 bas
 
 install -m 600 .secrets/zabbix.token "$W/zabbix.token"
 cat >"$W/config.toml" <<EOF
+# Lab only: the throwaway app needs TCP for curl. TCP is refused unless this opt-in is set.
+allow_tcp_listen = true
 listen = "127.0.0.1:8080"
 status_listen = "127.0.0.1:8081"
 cookie_secure = false

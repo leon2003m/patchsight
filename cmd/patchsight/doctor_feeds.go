@@ -32,11 +32,20 @@ func urlHost(raw string) string {
 // feedState judges one feed: OK when the last fetch worked and is not older than twice the
 // refresh time, WARN when it never worked, is old, or the last try failed.
 func feedState(name, rawURL, lastOK, lastTry, lastErr string, refresh time.Duration, now time.Time) feedLine {
-	var l feedLine
-	host := urlHost(rawURL)
-	if host == "" {
-		host = "the feed host"
+	l := feedBase(name, lastOK, lastTry, refresh, now)
+	if lastErr != "" {
+		l.warn = true
+		l.text += "; last try failed: " + oneLine(lastErr)
 	}
+	if l.warn {
+		l.text += " [" + feedHint(rawURL, urlHost(rawURL), lastErr) + "]"
+	}
+	return l
+}
+
+// feedBase judges the age of the last fetch: never fetched and stale are a WARN. It adds no hint.
+func feedBase(name, lastOK, lastTry string, refresh time.Duration, now time.Time) feedLine {
+	var l feedLine
 	switch ok, err := time.Parse(time.RFC3339Nano, lastOK); {
 	case lastOK == "" || err != nil:
 		l.warn = true
@@ -50,19 +59,15 @@ func feedState(name, rawURL, lastOK, lastTry, lastErr string, refresh time.Durat
 	default:
 		l.text = fmt.Sprintf("%s: ok, last fetch %s ago", name, age(now.Sub(ok)))
 	}
-	if lastErr != "" {
-		l.warn = true
-		l.text += "; last try failed: " + oneLine(lastErr)
-	}
-	if l.warn {
-		l.text += " [" + feedHint(rawURL, host, lastErr) + "]"
-	}
 	return l
 }
 
 // feedHint names the likely cause of a feed problem. Egress and DNS only for network errors; an HTTP
 // status error names the status and the URL base (the host answered, so the network is open).
 func feedHint(rawURL, host, lastErr string) string {
+	if host == "" {
+		host = "the feed host"
+	}
 	e := strings.ToLower(lastErr)
 	if m := httpStatusRe.FindStringSubmatch(lastErr); m != nil {
 		base := host
@@ -166,15 +171,37 @@ const (
 	noDataPercent = 95
 )
 
+// A per-CVE source asks every CVE alone, so a few single queries fail now and then (a timeout). A fresh
+// source with a small share of failed CVEs is OK: the failures are retried in the next round. The line
+// still names the count. A failed share of failedWarnPercent or more of the answered and failed CVEs is a WARN.
+const failedWarnPercent = 5
+
 // perCVELine judges a per-CVE source (Red Hat, Ubuntu) from vendor_cve_cache: these sources write no
 // vendor_feeds row. A source that answers empty (HTTP 404) for almost every CVE is a WARN: the base
-// URL may be wrong, and every CVE would look clean without an error.
+// URL may be wrong, and every CVE would look clean without an error. A failed query alone is no WARN, see
+// failedWarnPercent. It is a WARN when the source is not fresh, the failed share is high, a CVE keeps failing
+// for more than two refresh times, or no query worked in the last refresh time while a try failed.
 func perCVELine(name, rawURL string, cs store.VendorCVEStats, refresh time.Duration, now time.Time) feedLine {
+	l := feedBase(name, cs.NewestOK, cs.NewestTry, refresh, now)
 	lastErr := ""
 	if cs.LastError != "" && cs.ErrorAt > cs.NewestOK { // an error older than the newest success was retried
 		lastErr = cs.LastError
 	}
-	l := feedState(name, rawURL, cs.NewestOK, cs.NewestTry, lastErr, refresh, now)
+	var why []string
+	if cs.Failed > 0 && cs.OK+cs.Failed > 0 && cs.Failed*100 >= failedWarnPercent*(cs.OK+cs.Failed) {
+		why = append(why, fmt.Sprintf("%d of %d queries failed", cs.Failed, cs.OK+cs.Failed))
+	}
+	if ok, err := time.Parse(time.RFC3339Nano, cs.FailedOldestOK); err == nil && now.Sub(ok) > 2*refresh {
+		why = append(why, "some CVEs keep failing")
+	}
+	if lastErr != "" {
+		if ok, err := time.Parse(time.RFC3339Nano, cs.NewestOK); err != nil || now.Sub(ok) > refresh {
+			why = append(why, "no query worked in the last refresh time")
+		}
+	}
+	if len(why) > 0 {
+		l.warn = true
+	}
 	if cs.OK > 0 {
 		l.text += fmt.Sprintf(", %d CVEs queried", cs.OK)
 		if cs.NotFound > 0 {
@@ -183,13 +210,26 @@ func perCVELine(name, rawURL string, cs store.VendorCVEStats, refresh time.Durat
 	}
 	if cs.Failed > 0 {
 		l.text += fmt.Sprintf(", %d failed", cs.Failed)
+		if cs.LastError != "" {
+			l.text += " (last error: " + oneLine(cs.LastError) + ")"
+		}
+		if !l.warn {
+			l.text += ", retried next round"
+		}
 	}
 	if cs.Pending > 0 {
 		l.text += fmt.Sprintf(", %d still to ask", cs.Pending)
 	}
+	if len(why) > 0 {
+		l.text += "; " + strings.Join(why, "; ")
+	}
+	hint := l.warn // the hint only goes with a feed problem, not with the 404 text below
 	if cs.Known >= noDataMin && cs.NotFound*100 >= noDataPercent*cs.Known {
 		l.warn = true
 		l.text += fmt.Sprintf("; %d of %d CVEs gave HTTP 404: the base URL %s may be wrong", cs.NotFound, cs.Known, rawURL)
+	}
+	if hint {
+		l.text += " [" + feedHint(rawURL, urlHost(rawURL), cs.LastError) + "]"
 	}
 	return l
 }

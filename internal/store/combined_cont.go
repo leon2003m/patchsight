@@ -449,7 +449,7 @@ func (cs *contSide) fetch(ctx context.Context, b blockKey, k int) ([]pageRow, er
 	case blockFine:
 		q = `SELECT c.host,c.name,i.rowid,i.pkg,i.vuln_id,i.installed,i.tier_rank,i.sevrank,i.remote_unauth,i.impact_rank FROM containers c
 JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1 JOIN image_findings i ON i.digest=c.image_digest
-WHERE c.host=?11 AND c.scan_ref<>'' AND i.tier_rank=?12 AND i.sevrank=?13 AND i.remote_unauth=?14 AND i.impact_rank=?15 AND ` + hostScopeSQL("c.host", "?9") + rowSQL +
+WHERE c.host=?11 AND c.ref_ok=1 AND i.tier_rank=?12 AND i.sevrank=?13 AND i.remote_unauth=?14 AND i.impact_rank=?15 AND ` + hostScopeSQL("c.host", "?9") + rowSQL +
 			` ORDER BY i.pkg,i.vuln_id,c.name,i.installed`
 		args = append(args, b.host, b.tier, b.sev, b.rem, b.imp)
 	default:
@@ -458,7 +458,7 @@ WHERE c.host=?11 AND c.scan_ref<>'' AND i.tier_rank=?12 AND i.sevrank=?13 AND i.
 			col = "i.pkg"
 		}
 		q = `SELECT c.host,c.name,i.rowid,i.pkg,i.vuln_id,i.installed,i.tier_rank,i.sevrank,i.remote_unauth,i.impact_rank FROM image_findings i
-CROSS JOIN image_scans s ON s.digest=i.digest AND s.ok=1 CROSS JOIN containers c ON c.image_digest=i.digest AND c.scan_ref<>''
+CROSS JOIN image_scans s ON s.digest=i.digest AND s.ok=1 CROSS JOIN containers c ON c.image_digest=i.digest AND c.ref_ok=1
 WHERE ` + col + `=?11 AND (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND ` + hostScopeSQL("c.host", "?9") + rowSQL +
 			` ORDER BY i.tier_rank,i.sevrank,i.remote_unauth DESC,i.impact_rank,c.host,i.pkg,i.vuln_id,c.name,i.installed`
 		args = append(args, b.lead)
@@ -495,7 +495,7 @@ func (cs *contSide) fetchAll(ctx context.Context) ([]pageRow, error) {
 	args := append(slices.Clone(a9), f.CVE)
 	q := `SELECT c.host,c.name,i.rowid,i.pkg,i.vuln_id,i.installed,i.tier_rank,i.sevrank,i.remote_unauth,i.impact_rank FROM containers c
 JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1 JOIN image_findings i ON i.digest=c.image_digest
-WHERE (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND c.scan_ref<>'' AND ` + hostScopeSQL("c.host", "?9") + cs.rowSQL()
+WHERE (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND c.ref_ok=1 AND ` + hostScopeSQL("c.host", "?9") + cs.rowSQL()
 	rs, err := queryAll(ctx, cs.s.q(), q, scanContRow, cs.rowArgs(args)...)
 	if err != nil {
 		return nil, err

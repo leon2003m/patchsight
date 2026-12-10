@@ -146,7 +146,36 @@ func TestDoctorFeeds(t *testing.T) {
 			f.VendorFeeds = map[string]store.VendorState{store.VendorDebian: {LastOK: good}}
 			f.VendorWork = map[string]int{store.VendorRedHat: 30}
 			f.VendorCVE = map[string]store.VendorCVEStats{store.VendorRedHat: {OK: 25, Failed: 3, NewestOK: good, NewestTry: good, LastError: "download: HTTP 429", ErrorAt: good + "9"}}
-		}), docWarn, []string{"last try failed: download: HTTP 429", "HTTP 429 from https://rh.example.com/api"}},
+		}), docWarn, []string{"3 failed", "download: HTTP 429", "3 of 28 queries failed", "HTTP 429 from https://rh.example.com/api"}},
+		{"vendor per-CVE few failed is ok", "feed-vendor", vendorOn, withFacts(func(f *store.DoctorFacts) {
+			f.VendorFeeds = map[string]store.VendorState{store.VendorDebian: {LastOK: good}}
+			f.VendorWork = map[string]int{store.VendorRedHat: 2517}
+			f.VendorCVE = map[string]store.VendorCVEStats{store.VendorRedHat: {OK: 2503, Failed: 14, NewestOK: good, NewestTry: good, LastError: "download: context deadline exceeded", ErrorAt: good + "9", FailedNeverOK: 14}}
+		}), docOK, []string{"Red Hat: ok", "2503 CVEs queried", "14 failed", "retried next round", "context deadline exceeded"}},
+		{"vendor per-CVE high failed share", "feed-vendor", vendorOn, withFacts(func(f *store.DoctorFacts) {
+			f.VendorFeeds = map[string]store.VendorState{store.VendorDebian: {LastOK: good}}
+			f.VendorWork = map[string]int{store.VendorRedHat: 2000}
+			f.VendorCVE = map[string]store.VendorCVEStats{store.VendorRedHat: {OK: 1900, Failed: 100, NewestOK: good, NewestTry: good, LastError: "download: context deadline exceeded", ErrorAt: good + "9"}}
+		}), docWarn, []string{"100 of 2000 queries failed", "egress or DNS to rh.example.com"}},
+		{"vendor per-CVE persistent failures", "feed-vendor", vendorOn, withFacts(func(f *store.DoctorFacts) {
+			f.VendorFeeds = map[string]store.VendorState{store.VendorDebian: {LastOK: good}}
+			f.VendorWork = map[string]int{store.VendorRedHat: 2000}
+			f.VendorCVE = map[string]store.VendorCVEStats{store.VendorRedHat: {OK: 1990, Failed: 2, NewestOK: good, NewestTry: good, LastError: "download: HTTP 500", ErrorAt: good + "9", FailedOldestOK: old}}
+		}), docWarn, []string{"some CVEs keep failing", "HTTP 500 from"}},
+		{"vendor per-CVE whole round failed", "feed-vendor", vendorOn, withFacts(func(f *store.DoctorFacts) {
+			f.VendorFeeds = map[string]store.VendorState{store.VendorDebian: {LastOK: good}}
+			f.VendorWork = map[string]int{store.VendorRedHat: 2000}
+			older := docNow.Add(-30 * time.Hour).Format(time.RFC3339Nano)
+			f.VendorCVE = map[string]store.VendorCVEStats{store.VendorRedHat: {OK: 1990, Failed: 1, NewestOK: older, NewestTry: good, LastError: "download: HTTP 503", ErrorAt: good}}
+		}), docWarn, []string{"no query worked in the last refresh time", "HTTP 503 from"}},
+		{"vendor per-CVE stale", "feed-vendor", vendorOn, withFacts(func(f *store.DoctorFacts) {
+			f.VendorFeeds = map[string]store.VendorState{store.VendorDebian: {LastOK: good}}
+			f.VendorWork = map[string]int{store.VendorRedHat: 2000}
+			f.VendorCVE = map[string]store.VendorCVEStats{store.VendorRedHat: {OK: 1990, NewestOK: old, NewestTry: old}}
+		}), docWarn, []string{"Red Hat: stale", "egress to rh.example.com"}},
+		{"vendor Debian whole-feed error still warns", "feed-vendor", vendorOn, withFacts(func(f *store.DoctorFacts) {
+			f.VendorFeeds = map[string]store.VendorState{store.VendorDebian: {LastOK: good, Error: "download: context deadline exceeded"}}
+		}), docWarn, []string{"Debian: ok", "last try failed", "egress or DNS to deb.example.org"}},
 		{"vendor idle (a)", "feed-vendor", vendorOn, withFacts(func(f *store.DoctorFacts) {
 			f.VendorFeeds = map[string]store.VendorState{store.VendorDebian: {LastOK: good}}
 		}), docOK, []string{"Debian: ok", "Red Hat: idle, no Red Hat host with findings"}},

@@ -11,6 +11,7 @@ var itemNames = map[string]string{
 	"patchsight.dpkg.origin":       "package origins (dpkg, rpm or pacman)",
 	"patchsight.lang":              "language packages",
 	"patchsight.crypto.host":       "cryptography scan of the host",
+	"patchsight.sandboxed":         "snaps, flatpaks and AppImages",
 	"patchsight.firmware":          "firmware scan of the host",
 	"patchsight.kmod":              "kernel module list of the host",
 	"patchsight.reboot.required":   "reboot flag",

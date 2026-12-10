@@ -116,6 +116,7 @@ type GapHost struct {
 const (
 	GapKindApplication = "application"
 	GapKindLockfile    = "lockfile-not-scanned"
+	GapKindUnreadable  = "path-not-readable"
 )
 
 // GapApp is a part of a host that the CVE scan does not cover: a detected
@@ -133,6 +134,9 @@ type GapApp struct {
 
 // label is how the chat text names the entry.
 func (a GapApp) label() string {
+	if a.Kind == GapKindUnreadable {
+		return "path not scanned (no read permission " + a.Path + ")@" + a.Host
+	}
 	if a.Kind == GapKindLockfile {
 		return "lockfile not scanned (" + a.Ecosystem + " " + a.Path + ")@" + a.Host
 	}
@@ -348,7 +352,9 @@ func (c *Checker) Gaps(ctx context.Context) (CoverageGaps, error) {
 			break
 		}
 		ga := GapApp{Host: a.Host, Kind: GapKindApplication, Name: Plain(a.Name, 200), Version: Plain(a.Version, 100)}
-		if a.Unparsed {
+		if a.Unreadable {
+			ga.Kind, ga.Name, ga.Version, ga.Ecosystem, ga.Path = GapKindUnreadable, "", "", "", Plain(a.Path, 300)
+		} else if a.Unparsed {
 			ga.Kind, ga.Ecosystem, ga.Path = GapKindLockfile, Plain(a.Ecosystem, 20), Plain(a.Path, 300)
 		}
 		g.Apps = append(g.Apps, ga)
@@ -381,10 +387,10 @@ func (g CoverageGaps) Text() string {
 			return g.Hosts[i].Host
 		}, g.HostsNotOK))
 	}
-	fmt.Fprintf(&b, ". %d detected application(s) or lockfile(s) are not scanned (no CVE source, or the file could not be read)", g.AppsNotCovered)
+	fmt.Fprintf(&b, ". %d detected application(s), lockfile(s) or path(s) are not scanned (no CVE source, or no permission to read)", g.AppsNotCovered)
 	if g.AppsNotCovered > 0 {
 		b.WriteString(": " + names(len(g.Apps), func(i int) string { return g.Apps[i].label() }, g.AppsNotCovered))
 	}
-	b.WriteString(". Findings on those hosts, applications and lockfiles may be missing.")
+	b.WriteString(". Findings on those hosts, applications, lockfiles and paths may be missing.")
 	return b.String()
 }

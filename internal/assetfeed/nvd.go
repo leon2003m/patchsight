@@ -134,6 +134,32 @@ func (c *nvdClient) getCVE(ctx context.Context, id string) (*nvdPage, error) {
 	return c.do(ctx, q)
 }
 
+// client returns c.http. With an API key it returns a copy whose redirect policy
+// also removes the apiKey header when a redirect goes to another host: net/http
+// removes only the standard credential headers (Authorization, Cookie), not a
+// custom one, so the key would go to the redirect target.
+func (c *nvdClient) client() *http.Client {
+	if !c.key.IsSet() {
+		return c.http
+	}
+	hc := *c.http
+	next := c.http.CheckRedirect
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if next != nil {
+			if err := next(req, via); err != nil {
+				return err
+			}
+		} else if len(via) >= 10 { // the net/http default
+			return errors.New("stopped after 10 redirects")
+		}
+		if req.URL.Host != via[0].URL.Host {
+			req.Header.Del("apiKey")
+		}
+		return nil
+	}
+	return &hc
+}
+
 func (c *nvdClient) do(ctx context.Context, q url.Values) (*nvdPage, error) {
 	u, err := url.Parse(c.base)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && c.allowHTTP)) {
@@ -154,7 +180,7 @@ func (c *nvdClient) do(ctx context.Context, q url.Values) (*nvdPage, error) {
 	if c.key.IsSet() {
 		req.Header.Set("apiKey", c.key.Reveal())
 	}
-	resp, err := c.http.Do(req)
+	resp, err := c.client().Do(req)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {

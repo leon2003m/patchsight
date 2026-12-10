@@ -4,9 +4,9 @@
 # Final stage: scratch, nonroot uid 65532.
 #
 # The base is an amd64 digest: some registries refuse the multi-arch index digest as "without vulnerability scanning".
-ARG GO_BASE=docker.io/library/golang@sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586
+ARG GO_BASE=docker.io/library/golang@sha256:8880bf9b77fb0f31eaf36b526f5a11eeaa808318e3d54468af6ec8771f2229fb
 FROM ${GO_BASE} AS build
-# golang 1.27.4-alpine: the Debian golang images never pass the High gate (unfixed openssh/git/krb5 CVEs).
+# golang 1.27.5-alpine: the Debian golang images never pass the High gate (unfixed openssh/git/krb5 CVEs).
 WORKDIR /src
 COPY . .
 # .git is not in the build context, so the CI passes the commit as VERSION (shown as app_version in the diag log).
@@ -20,7 +20,7 @@ RUN mkdir -p /out/data/trivy-cache /out/run/pw /out/tmp \
 
 # Trivy CLI, built from the pinned v0.76.2 source archive (SHA256 checked) with patched modules, because the upstream
 # release binary ships an old Go stdlib and vulnerable modules that the registry's High gate blocks (x/crypto
-# GO-2026-5932, otel sdk CVE-2026-128085, klauspost/compress GO-2026-6865). Fetches modules from the Go proxy
+# GO-2026-5932, otel sdk CVE-2026-128085, klauspost/compress GO-2026-6865, x/net CVE-2026-97044/-97047). Fetches modules from the Go proxy
 # (checked against sum.golang.org). Drop the go get line once an upstream release carries these fixes.
 # PatchSight runs trivy offline against the DB in /data/trivy-cache.
 ARG TRIVY_VERSION=0.76.2
@@ -31,8 +31,9 @@ RUN set -eu; f="trivy-src-${TRIVY_VERSION}.tar.gz"; \
     mkdir -p /tmp/trivy && tar -xzf "/tmp/$f" -C /tmp/trivy --strip-components=1 && rm "/tmp/$f"; \
     cd /tmp/trivy; \
     export GOTOOLCHAIN=local GOFLAGS=-mod=mod CGO_ENABLED=0; \
-    go get golang.org/x/crypto@v0.58.1-0.20261009181718-2f1f834330b2 \
-        go.opentelemetry.io/otel/sdk@v1.47.0 github.com/klauspost/compress@v1.20.2; \
+    go get golang.org/x/crypto@v0.60.0 \
+        go.opentelemetry.io/otel/sdk@v1.47.0 github.com/klauspost/compress@v1.20.2 \
+        golang.org/x/net@v0.64.0; \
     go build -trimpath -ldflags="-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION}" -o /out/trivy ./cmd/trivy; \
     cd /; rm -rf /tmp/trivy "$(go env GOMODCACHE)" "$(go env GOCACHE)"
 

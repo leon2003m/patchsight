@@ -24,6 +24,15 @@ type History struct {
 	// PruneBatch is the maximum number of rows the nightly prune deletes per
 	// transaction. Default 5000.
 	PruneBatch int `toml:"prune_batch"`
+	// MaxPkgChangesPerHostDay is the churn limit of the package change log: a
+	// host with this many change rows on one day (UTC) gets an inventory gap for
+	// the rest of the day instead of more rows; the next day closes the gap with
+	// the net changes. A diff that starts below the limit is written in full.
+	// Default 10000.
+	MaxPkgChangesPerHostDay int `toml:"max_pkg_changes_per_host_day"`
+	// MaxStateEventsPerHostDay is the churn limit of the reboot and OS events of
+	// a host per day; further flips replace the last event of the day. Default 50.
+	MaxStateEventsPerHostDay int `toml:"max_state_events_per_host_day"`
 }
 
 // Defaults of [history].
@@ -32,6 +41,8 @@ const (
 	DefaultHistoryGoneGrace            = 7 * 24 * time.Hour
 	DefaultHistoryRetainDailyHostCount = 395 * 24 * time.Hour
 	DefaultHistoryPruneBatch           = 5000
+	DefaultHistoryMaxPkgChanges        = 10000
+	DefaultHistoryMaxStateEvents       = 50
 )
 
 // RetainFindingsOrDefault is the effective retention of closed finding lives.
@@ -66,12 +77,34 @@ func (h History) PruneBatchOrDefault() int {
 	return h.PruneBatch
 }
 
+// MaxPkgChangesPerHostDayOrDefault is the effective daily change-row limit per host.
+func (h History) MaxPkgChangesPerHostDayOrDefault() int {
+	if h.MaxPkgChangesPerHostDay <= 0 {
+		return DefaultHistoryMaxPkgChanges
+	}
+	return h.MaxPkgChangesPerHostDay
+}
+
+// MaxStateEventsPerHostDayOrDefault is the effective daily reboot and OS event limit per host.
+func (h History) MaxStateEventsPerHostDayOrDefault() int {
+	if h.MaxStateEventsPerHostDay <= 0 {
+		return DefaultHistoryMaxStateEvents
+	}
+	return h.MaxStateEventsPerHostDay
+}
+
 func (h History) validate() error {
 	if h.RetainFindings.Duration < 0 || h.GoneGrace.Duration < 0 || h.RetainDailyHostCounts.Duration < 0 {
 		return fmt.Errorf("config: history durations must not be negative")
 	}
 	if h.PruneBatch < 0 || h.PruneBatch > 1_000_000 {
 		return fmt.Errorf("config: history.prune_batch must be between 0 (default) and 1000000")
+	}
+	if h.MaxPkgChangesPerHostDay < 0 || h.MaxPkgChangesPerHostDay > 10_000_000 {
+		return fmt.Errorf("config: history.max_pkg_changes_per_host_day must be between 0 (default) and 10000000")
+	}
+	if h.MaxStateEventsPerHostDay < 0 || h.MaxStateEventsPerHostDay > 100_000 {
+		return fmt.Errorf("config: history.max_state_events_per_host_day must be between 0 (default) and 100000")
 	}
 	return nil
 }

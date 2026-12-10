@@ -15,6 +15,10 @@ import (
 // exception rows (assessed, kernel, orphaned, third-party) are read out of it and
 // judged here by their real state.
 func (s *Store) funnelUpdatesLive(ctx context.Context, f CombinedFilter, exc []excRow, act map[string]bool, out *Funnel) error {
+	ords, err := s.hostOrders(ctx) // one version order per host, resolved once
+	if err != nil {
+		return err
+	}
 	if f.Location == LocContainer {
 		return nil // image findings need a new image, not a package update
 	}
@@ -94,7 +98,7 @@ func (s *Store) funnelUpdatesLive(ctx context.Context, f CombinedFilter, exc []e
 	list := make([]FunnelUpdate, 0, len(units))
 	for k, u := range units {
 		hosts[k.host] = true
-		list = append(list, u.update(k))
+		list = append(list, u.update(k, ords.of(k.host)))
 	}
 	slices.SortFunc(list, func(a, b FunnelUpdate) int {
 		if c := rankOf(severityRank, a.Worst) - rankOf(severityRank, b.Worst); c != 0 {

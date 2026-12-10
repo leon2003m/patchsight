@@ -379,8 +379,9 @@ type deployRow struct {
 }
 
 type deployWant struct {
-	digest string
-	ref    string
+	digest  string
+	ref     string
+	scanRef string // the scan reference of the container (proves the deployment, migration 0175)
 }
 
 // histSyncDeployments is the container hook (docs/HISTORY-DESIGN.md 2.1 item 6).
@@ -406,7 +407,7 @@ func (s *Store) histSyncDeployments(ctx context.Context, tx *sql.Tx, hostID int6
 		alts[c.Name] = append(alts[c.Name], c.ImageDigest)
 		// one deployment per name: the smallest digest, whatever the list order (histPickDigest)
 		if w, ok := want[c.Name]; !ok || c.ImageDigest < w.digest {
-			want[c.Name] = deployWant{c.ImageDigest, c.ImageRef}
+			want[c.Name] = deployWant{c.ImageDigest, c.ImageRef, c.ScanRef}
 		}
 	}
 	open, err := queryAllTx(ctx, tx, `SELECT id, container, digest_id, image_ref FROM container_deploy WHERE host_id = ? AND to_at IS NULL`,
@@ -505,8 +506,9 @@ func (s *Store) histSyncDeployments(ctx context.Context, tx *sql.Tx, hostID int6
 		if baseline { // a baseline row is not an event and has no previous digest (VerifyHistory)
 			prev = 0
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO container_deploy(host_id, container, digest_id, image_ref, from_at, from_after, prev_digest_id) VALUES (?,?,?,?,?,?,?)`,
-			hostID, n, id, w.ref, at, after, prev); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO container_deploy(host_id, container, digest_id, image_ref, from_at, from_after, prev_digest_id, scan_ref, proven)
+ VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8<>'' AND (?8 LIKE 'local-image/%' OR EXISTS(SELECT 1 FROM image_ref_scans WHERE digest=?9 AND ref=?8 AND ok=1)))`,
+			hostID, n, id, w.ref, at, after, prev, w.scanRef, w.digest); err != nil {
 			return err
 		}
 		opened[id] = true

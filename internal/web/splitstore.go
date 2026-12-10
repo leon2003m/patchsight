@@ -465,3 +465,19 @@ func (s splitStore) FirmwareInUse(ctx context.Context, sc store.Scope) (bool, er
 func (s splitStore) HostOutOfDistroScoped(ctx context.Context, sc store.Scope, host string) ([]inventory.OutOfDistro, error) {
 	return s.r.HostOutOfDistroScoped(ctx, sc, host)
 }
+
+func (s splitStore) ListFirmwareModelsScoped(ctx context.Context, sc store.Scope) ([]store.FirmwareModel, error) {
+	return s.r.ListFirmwareModelsScoped(ctx, sc)
+}
+
+func (s splitStore) FirmwareMatchCoverageScoped(ctx context.Context, sc store.Scope) (store.FirmwareCoverCounts, error) {
+	return s.r.FirmwareMatchCoverageScoped(ctx, sc)
+}
+
+func (s splitStore) FirmwareHostMatchesScoped(ctx context.Context, sc store.Scope, host string) (map[string]store.FirmwareHostMatch, error) {
+	return s.r.FirmwareHostMatchesScoped(ctx, sc, host)
+}
+
+func (s splitStore) FirmwareModelFindingsScoped(ctx context.Context, sc store.Scope, tenant, kind, vendor, model string, limit int) ([]store.AssetFinding, error) {
+	return s.r.FirmwareModelFindingsScoped(ctx, sc, tenant, kind, vendor, model, limit)
+}

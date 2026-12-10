@@ -80,6 +80,12 @@ func (s *Server) Routes() []Route {
 	// The firmware page exists only when [firmware] is on.
 	if s.firmware {
 		rs = append(rs, Route{http.MethodGet, "/firmware", RoleViewer, s.handleFirmware})
+		if s.firmwareMatch {
+			rs = append(rs,
+				Route{http.MethodGet, "/firmware/matching", RoleViewer, s.handleFirmwareMatching},
+				Route{http.MethodPost, "/firmware/matching/confirm", RoleAdmin, s.handleFirmwareMatchingConfirm},
+				Route{http.MethodPost, "/firmware/matching/remove", RoleAdmin, s.handleFirmwareMatchingRemove})
+		}
 	}
 	// The overdue list exists only when [sla] is on.
 	if s.sla != nil {

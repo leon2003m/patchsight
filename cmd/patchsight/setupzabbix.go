@@ -33,8 +33,8 @@ func runSetupZabbix(args []string, w io.Writer) int {
 	fs.BoolVar(&o.RotateToken, "rotate-token", false, "replace an existing read-only token")
 	fs.BoolVar(&o.UpdatePassword, "update-password", false, "write the status password macro again")
 	fs.BoolVar(&o.UpdateTemplates, "update-templates", false, "import the templates again when they exist")
-	fs.StringVar(&o.InventoryTemplate, "inventory-template", "lab/zabbix/patchsight-template.yaml", "inventory template file")
-	fs.StringVar(&o.StatusTemplate, "status-template", "lab/zabbix/patchsight-status-template.yaml", "status template file")
+	fs.StringVar(&o.InventoryTemplate, "inventory-template", "", "inventory template file (default: lab/zabbix/"+zabbixsetup.InventoryTemplateFile+" of the checkout of the binary, never of the working directory)")
+	fs.StringVar(&o.StatusTemplate, "status-template", "", "status template file (default: lab/zabbix/"+zabbixsetup.StatusTemplateFile+" of the checkout of the binary, never of the working directory)")
 	fs.StringVar(&o.StatusHost, "status-host", "patchsight-app", "name of the Zabbix host that carries the status template")
 	fs.StringVar(&o.StatusUser, "status-user", "pw-status", "value of the macro {$PW.STATUS.USER}")
 	if err := fs.Parse(args); err != nil {

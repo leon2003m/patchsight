@@ -29,9 +29,9 @@ func (s *Store) ConfirmationCollisionsScoped(ctx context.Context, sc Scope, host
 	}
 	// one host, or (AllHosts) every host of its tenant
 	if in.AllHosts {
-		return s.collisions(ctx, `host IN (SELECT name FROM hosts WHERE tenant_id=?1)`, tenant, in)
+		return s.collisions(ctx, `host IN (SELECT name FROM hosts WHERE tenant_id=?1)`, tenant, tenant, in)
 	}
-	return s.collisions(ctx, `host=?1`, host, in)
+	return s.collisions(ctx, `host=?1`, host, tenant, in)
 }
 
 // ConfirmationCollisionsOfScoped is the same check for a saved confirmation c
@@ -42,12 +42,15 @@ func (s *Store) ConfirmationCollisionsOfScoped(ctx context.Context, sc Scope, c 
 	}
 	in := UnmanagedConfirmationInput{Product: c.Product, CPEVendor: c.CPEVendor, CPEProduct: c.CPEProduct, AllHosts: c.Host == ""}
 	if c.Host == "" {
-		return s.collisions(ctx, `host IN (SELECT name FROM hosts WHERE tenant_id=?1)`, c.TenantID, in)
+		return s.collisions(ctx, `host IN (SELECT name FROM hosts WHERE tenant_id=?1)`, c.TenantID, c.TenantID, in)
 	}
-	return s.collisions(ctx, `host=?1`, c.Host, in)
+	return s.collisions(ctx, `host=?1`, c.Host, c.TenantID, in)
 }
 
-func (s *Store) collisions(ctx context.Context, hostSet string, arg any, in UnmanagedConfirmationInput) ([]string, error) {
+// collisions builds the hints. tenant is the tenant of the confirmation: the NVD
+// hint names only feeds of that tenant's own assets, because a feed name carries
+// a vendor:product that another tenant tracks (as AssetFeedStates does).
+func (s *Store) collisions(ctx context.Context, hostSet string, arg any, tenant string, in UnmanagedConfirmationInput) ([]string, error) {
 	names := collisionNames(in)
 	if len(names) == 0 {
 		return nil, nil
@@ -77,8 +80,11 @@ func (s *Store) collisions(ctx context.Context, hostSet string, arg any, in Unma
 	}
 	if in.CPEProduct != "" {
 		own := FeedPrefixNVD + "a:" + in.CPEVendor + ":" + in.CPEProduct
-		fs, err := queryAll(ctx, s.db, `SELECT name FROM feed_state WHERE name LIKE ?1 ESCAPE '\' AND name<>?2 ORDER BY name LIMIT 5`,
-			func(r *sql.Rows, p *string) error { return r.Scan(p) }, FeedPrefixNVD+`a:%:`+likeEscape(in.CPEProduct), own)
+		fs, err := queryAll(ctx, s.db, `SELECT f.name FROM feed_state f WHERE f.name LIKE ?1 ESCAPE '\' AND f.name<>?2
+  AND EXISTS (SELECT 1 FROM assets a WHERE a.tenant_id=?3 AND a.cpe_product=?4
+    AND ?5||(CASE WHEN a.cpe_part='' THEN 'a' ELSE a.cpe_part END)||':'||a.cpe_vendor||':'||a.cpe_product=f.name)
+ORDER BY f.name LIMIT 5`,
+			func(r *sql.Rows, p *string) error { return r.Scan(p) }, FeedPrefixNVD+`a:%:`+likeEscape(in.CPEProduct), own, tenant, in.CPEProduct, FeedPrefixNVD)
 		if err != nil {
 			return nil, err
 		}

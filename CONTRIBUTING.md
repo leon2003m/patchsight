@@ -28,6 +28,7 @@ You do not need network access to build.
 | `make build` | Builds `bin/patchsight`, a static binary. |
 | `make test` | Runs `go test -race ./...`. |
 | `make check` | Runs vet + test + lint + sec. This is the gate: every change must pass it. |
+| `make vendor-check` | Runs `go mod verify` and `go mod vendor`. Fails when `vendor/` is not the same as `go.mod` and `go.sum` make it. Needs network access or a filled module cache. The CI runs it before `make check`. |
 | `make fuzz-short` | Runs every fuzz target for 10 seconds. Set `FUZZTIME=30s` to change the time. |
 
 A fuzz target feeds random input to a parser to find crashes.
@@ -60,6 +61,8 @@ Include the vendor diff in your pull request. The vendor diff is the change in t
 `git diff vendor/` shows it, and `git add vendor` includes it.
 
     go get -u ./... && go mod tidy && go mod vendor && make check
+
+Do not edit files in `vendor/` by hand. The CI runs `make vendor-check` and fails on such a change.
 
 Do not add dependencies without a good reason. The project prefers the Go standard library (the code that comes with
 Go) and a few vendored modules. Use no Node.js. Use no CDN at runtime. A CDN is a public server that delivers files to the browser.

@@ -392,6 +392,20 @@ Fix proposals and rollouts do not exist for container findings. The "Containers"
 
 Source of the data: the running containers of a host (`patchsight.docker.containers`, see [ZABBIX-KEYS.md](ZABBIX-KEYS.md)).
 
+### Scan references of an image
+
+A host chooses the repository in the scan reference of its container (`registry/repo@sha256:...`). Several hosts can name different repositories for one [digest](GLOSSARY.md#digest). The list of containers of a host is untrusted input.
+
+- PatchSight stores each attempt per digest and reference (table `image_ref_scans`): the result, the last error and the time of the next try.
+- The scanner tries one reference of every host before it tries a second reference of any host. A host that names many false repositories cannot keep the references of other hosts out of the first tries.
+- A reference that failed waits for its retry time (24 hours for "digest not found", else the normal retry time). The scanner skips it until then and tries the next reference.
+- One pass tries at most 3 references of a digest. If more references remain, PatchSight stores no failure for the digest. The digest stays due, and the next pass tries the rest.
+- A new reference of a digest that failed earlier is tried at once. It does not wait for the old retry time.
+- PatchSight removes these records when no container uses the digest any more.
+- PatchSight stores the result of a digest once. A host sees that result only when a scan through one of its own references of the digest succeeded. Until then the image shows as "not covered" on that host, with the reason "waiting for the first scan through the image reference of this host". It is never shown as clean, and the findings do not count for that host on any page, in the counts, in the SLA list or in the history. A host that names the digest of another tenant with a false repository thus gets no results of that digest.
+- Two hosts that name the same reference share the proof: one successful scan covers both.
+- Limit: the scanner uses one set of registry credentials for all tenants. A host that names the exact private reference of an image of another tenant gets that image scanned and sees its findings, if the scanner credentials can read it. See SECURITY.md, "Known limits".
+
 ### Language packages in images
 
 Trivy reports two kinds of results for an image: OS packages and language packages (class `lang-pkgs`: Python, Node, PHP, Java, Go, Rust, .NET, Ruby and more). PatchSight stores both.
@@ -626,7 +640,7 @@ A fourth source is the container inventory. Containers whose image is not scanne
 
 A missing, unsupported or malformed item is shown as **unknown**. An empty list is shown as "none found". PatchSight never mixes the two.
 
-One exception: an item can be unsupported for a short time, for example when the agent run times out because the storage is busy. If the last good value is younger than 4 hours, PatchSight keeps using it and the coverage does not change. After 4 hours the item is unknown. The reboot flag and the OS release have no such grace time. A missing item, or an item with no value, is always unknown.
+One exception: an item can be unsupported for a short time, for example when the agent run times out because the storage is busy. If the last good value is younger than 4 hours, PatchSight keeps using it and the coverage does not change. After 4 hours the item is unknown. The OS release item has the same 4 hours. The reboot flag runs every 10 minutes and has 30 minutes (two failed runs). In these 30 minutes an old `1` stays. An old `0` shows as "reboot unknown", so that no kernel build is marked "not booted" from old data. The coverage does not change. After 30 minutes the reboot flag is unknown. A missing item, or an item with no value, is always unknown.
 
 Example: the GLPI agent from its perl installer (`glpi-agent-<ver>-linux-installer.pl`) installs bundled `.deb` files. So it appears under kind 1 with origin `dpkg-status`.
 
@@ -694,7 +708,7 @@ What the host page shows:
 | Confirmed, matched, no CVE | "covered (confirmed), no known CVEs" |
 | Confirmed, matched, CVEs | the number of open CVEs, with a link to the confirmation |
 
-**Same name as a package.** The findings of a confirmation come only from its CPE vendor and product. A package with the same name never gives its findings to a confirmation, and a confirmation never changes the findings of a package. A deb, pypi or npm package is matched by ecosystem and source. If the product name or the CPE product equals the name of a package on the host (on a host of the tenant, when the confirmation applies to all hosts), the form and the detail page show the text "Same name" with the package and its ecosystem. If the NVD data of the same product name is also fetched under another vendor, the text names that vendor. A hint does not block the confirmation and does not lower a finding. Use it to check that the product and the vendor are right.
+**Same name as a package.** The findings of a confirmation come only from its CPE vendor and product. A package with the same name never gives its findings to a confirmation, and a confirmation never changes the findings of a package. A deb, pypi or npm package is matched by ecosystem and source. If the product name or the CPE product equals the name of a package on the host (on a host of the tenant, when the confirmation applies to all hosts), the form and the detail page show the text "Same name" with the package and its ecosystem. If the NVD data of the same product name is also fetched under another vendor for an asset of the same tenant, the text names that vendor. The text never names a vendor or product that only another tenant tracks. A hint does not block the confirmation and does not lower a finding. Use it to check that the product and the vendor are right.
 
 Each confirmed entry shows "last confirmed <date> by <user>". An edit by another admin replaces this line. The first confirmation (user and date) stays on the detail page.
 
@@ -1237,7 +1251,7 @@ Rules:
 
 Why: this list shows the safety rules of the running program. Check it before you open PatchSight to a network.
 
-- **Listening address.** PatchSight listens on 127.0.0.1 (the own computer only) or on a unix socket only. PatchSight refuses a TCP bind that is not loopback unless `allow_nonloopback = true`.
+- **Listening address.** PatchSight listens on a unix socket by default. PatchSight refuses a TCP bind for the UI and the MCP listener (loopback too) unless `allow_tcp_listen = true`. A TCP bind that is not loopback also needs `allow_nonloopback = true`.
 - **Status listener.** `status_listen` is optional. It serves only `GET /api/v1/status` (numbers for each host, for Zabbix) on its own listener. It has no auth of its own. The reverse proxy must enforce Basic Auth (a user name and a password) and be the only client. See [ZABBIX-KEYS.md](ZABBIX-KEYS.md). A reverse proxy is a server in front of PatchSight that receives the web requests.
 - **Routes and roles.** `internal/web/routes.go` declares every route with a role. A test fails if a route has no role or if a non-GET route is not admin.
 - **POST requests.** A POST needs all of these:

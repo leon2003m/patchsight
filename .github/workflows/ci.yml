@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # golang 1.27.5 (multi-arch index digest). Bump on purpose: docker buildx imagetools inspect golang:<version>.
+  GO_IMAGE: golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -30,7 +34,12 @@ jobs:
           set -eu
           goversion="$(awk '/^go [0-9]/ {print $2; exit}' src/go.mod)"
           echo "Go version from go.mod: $goversion"
+          # The image is pinned by digest. Bump GO_IMAGE together with the go line of go.mod.
+          case "$GO_IMAGE" in
+            "golang:${goversion}@sha256:"*) ;;
+            *) echo "GO_IMAGE $GO_IMAGE does not match go $goversion in go.mod" >&2; exit 1 ;;
+          esac
           docker run --rm -v "$PWD/src:/src" -w /src \
             -e GOFLAGS=-mod=vendor -e CGO_ENABLED=0 \
-            "golang:${goversion}" \
-            sh -c 'git config --global --add safe.directory /src && make sec-tools && make check RACE='
+            "$GO_IMAGE" \
+            sh -c 'git config --global --add safe.directory /src && make sec-tools && make vendor-check && make check RACE='

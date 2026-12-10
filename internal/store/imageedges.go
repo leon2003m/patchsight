@@ -19,7 +19,7 @@ import (
 
 // scopedEdgesSQL is the read of scopedEdges; the container pair counts name it as a dependency too.
 var scopedEdgesSQL = `SELECT c.image_digest,c.host,c.name,c.scan_ref FROM containers c JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1
-WHERE c.scan_ref<>'' AND (?1='' OR c.host=?1) AND (?2='' OR c.host IN (SELECT value FROM json_each(?2))) AND ` + hostScopeSQL("c.host", "?3") + `
+WHERE c.ref_ok=1 AND (?1='' OR c.host=?1) AND (?2='' OR c.host IN (SELECT value FROM json_each(?2))) AND ` + hostScopeSQL("c.host", "?3") + `
  AND (?4='' OR c.host IN (SELECT value FROM json_each(?4))) ORDER BY c.host,c.name`
 
 // ctrRef is one container of an edge.

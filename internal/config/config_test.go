@@ -21,7 +21,7 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Listen != "127.0.0.1:8080" || c.AdminGroup != "patchsight-admin" || c.MaxTasksPerHour != 5 ||
+	if c.Listen != "unix:/run/patchsight/web.sock" || c.AdminGroup != "patchsight-admin" || c.MaxTasksPerHour != 5 ||
 		c.Zabbix.Timeout.Seconds() != 15 || !c.CookieSecure {
 		t.Errorf("%+v", c)
 	}
@@ -30,7 +30,7 @@ func TestLoadDefaults(t *testing.T) {
 func TestLoadRejects(t *testing.T) {
 	for name, in := range map[string]string{
 		"no kill switch":           `listen = "127.0.0.1:1"`,
-		"status shares listener":   "kill_switch_path = \"/k\"\nstatus_listen = \"127.0.0.1:8080\"",
+		"status shares listener":   "kill_switch_path = \"/k\"\nstatus_listen = \"unix:/run/patchsight/web.sock\"",
 		"unknown key":              "kill_switch_path = \"/k\"\nlisten_addr = \"x\"",
 		"bad duration":             "kill_switch_path = \"/k\"\n[zabbix]\ntimeout = \"soon\"",
 		"zabbix no token":          "kill_switch_path = \"/k\"\n[zabbix]\nurl = \"https://z\"",
@@ -475,5 +475,32 @@ func TestImagesCredentialRegistry(t *testing.T) {
 	c.Images.CredentialRegistry = "evil.example"
 	if err := c.validateImages(); err == nil {
 		t.Error("credential_registry outside registries accepted")
+	}
+}
+
+func TestListenTCPNeedsOptIn(t *testing.T) {
+	// TCP without the opt-in is refused, loopback included.
+	for name, in := range map[string]string{
+		"loopback tcp":           "kill_switch_path = \"/k\"\nlisten = \"127.0.0.1:8080\"",
+		"wildcard tcp":           "kill_switch_path = \"/k\"\nlisten = \"0.0.0.0:8080\"\nallow_nonloopback = true",
+		"mcp loopback tcp":       "kill_switch_path = \"/k\"\n[mcp]\nenabled = true\nlisten = \"127.0.0.1:8082\"",
+		"opt-in is per listener": "kill_switch_path = \"/k\"\nallow_tcp_listen = true\n[mcp]\nenabled = true\nlisten = \"127.0.0.1:8082\"",
+	} {
+		_, err := Load(write(t, in))
+		if err == nil || !strings.Contains(err.Error(), "allow_tcp_listen") {
+			t.Errorf("%s: want allow_tcp_listen error, got %v", name, err)
+		}
+	}
+	// Unix sockets and an explicit opt-in are accepted.
+	for name, in := range map[string]string{
+		"default unix":   "kill_switch_path = \"/k\"",
+		"unix":           "kill_switch_path = \"/k\"\nlisten = \"unix:/run/pw/web.sock\"",
+		"tcp opt-in":     "kill_switch_path = \"/k\"\nlisten = \"127.0.0.1:8080\"\nallow_tcp_listen = true",
+		"mcp unix":       "kill_switch_path = \"/k\"\n[mcp]\nenabled = true\nlisten = \"unix:/run/pw/mcp.sock\"",
+		"mcp tcp opt-in": "kill_switch_path = \"/k\"\n[mcp]\nenabled = true\nlisten = \"127.0.0.1:8082\"\nallow_tcp_listen = true",
+	} {
+		if _, err := Load(write(t, in)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

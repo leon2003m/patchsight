@@ -397,6 +397,18 @@ Choose one design:
   Use the standard browser flow with the OTP step set to required. Or use the required action "Configure OTP" for the two groups. TODO(admin): choose and test this in your realm.
 - **B (what the lab does; tested by `lab/auth/e2e.py`).** A custom browser flow `browser-pw`. Everybody enters a password. Then a conditional sub-flow runs: `Condition - user role` (realm role `pw-mfa`, granted by group `patchsight-admin`) and `OTP Form`. Viewers log in with a password only. The JSON is in `lab/auth/scripts/init.py` (`authenticationFlows`). In V1 this protects nothing extra, because the admin role has no extra function.
 
+**Rule for both designs: enroll the OTP first, then add the admin group.**
+Keycloak does not deny a login when a required OTP step has no OTP credential. It shows the "Configure OTP" page instead.
+Thus a person who knows only the password of an admin-group member without OTP can enroll an own OTP app and get the admin role.
+The realm key `userSetupAllowed: False` does not stop this.
+
+1. Add a new user without an admin group (`patchsight-admin` or a tenant admin group that grants `pw-mfa`).
+2. The user logs in and enrolls OTP. Make sure that the user does this, for example in a call.
+3. In the admin console, open the user, tab "Credentials". Make sure that it shows an `otp` credential.
+4. Only then add the user to the admin group.
+
+Before you delete or reset the OTP credential of an admin, remove the user from all admin groups. Then do steps 2 to 4 again.
+
 The throwaway test realm of this runbook had **no MFA**. Only the group restriction, the login and the cookies were tested.
 
 ### 6.4 Session values
@@ -420,7 +432,7 @@ TODO(admin): the Keycloak SSO session idle time, the SSO session maximum, and th
 
 Why: the app trusts `X-Forwarded-Email`, `X-Forwarded-User` and `X-Forwarded-Groups` without a check. Anyone who talks to the app directly can pretend to be any user. These six measures prevent that.
 
-1. **No TCP listener.** The config sets `listen = "unix:/run/pw/web.sock"`. The code refuses a TCP bind to a non-loopback address unless `allow_nonloopback = true`. Do not set that key.
+1. **No TCP listener.** The config sets `listen = "unix:/run/pw/web.sock"`. The code refuses every TCP bind (loopback too) unless `allow_tcp_listen = true`. Do not set that key.
    Check: `netstat -lnt` in the network namespace of the container shows no listener except Docker's DNS. [`netstat`](GLOSSARY.md#netstat) lists the open network ports.
 2. **The socket is in a volume that only oauth2-proxy shares** (`pw-sock`). The status socket is in `pw-status`. Only `status-bridge` shares it.
    Check: run this command. It must list only `patchsight` and `oauth2-proxy` (and the exited `volume-init`).
@@ -620,7 +632,7 @@ Why: old data can hide a new problem. So PatchSight accepts only fresh values.
 - A value is flagged when one of these is true:
   - It is older than 24 hours.
   - It is dated more than 1 hour in the future.
-  - The item is unsupported (the agent run failed, and Zabbix keeps the old history value).
+  - The item is unsupported (the agent run failed, and Zabbix keeps the old history value), and the last good value is older than the grace time: 4 hours, 30 minutes for the reboot flag. In the grace time PatchSight uses the last good value. Thus an agent timeout under the nightly backup load does not change the coverage. The collector logs `item unsupported, last good value still recent: used` with the host and the key.
   - A dpkg or upgradable item has no value on an otherwise collected host.
 - Then the host list shows "outdated". The host page shows a banner that names the items. The status API gives `coverage_state` `unknown` and the keys in `stale_items`. The collector logs `inventory item stale` with the host and the key.
 - PatchSight still uses a stale dpkg list. Known findings stay. It does not use other stale values as current data.
@@ -1289,6 +1301,7 @@ To skip a host that you keep off, do nothing: it shows as offline. To skip a hos
   WARN until the first fetch worked.
 - Red Hat and Ubuntu are asked per CVE. They keep their state per CVE, so the doctor counts it: `N CVEs queried
   (M not found (404))`, `F failed`, `P still to ask`. The time of the last fetch is the newest successful query.
+- A fresh per-CVE source with a few failed queries is OK. The line names the count (`14 failed, retried next round`), and the refresher asks these CVEs again. It is a WARN when: the failed share is 5 percent or more of the answered and failed CVEs; a CVE that worked before has kept failing for more than two refresh times; or no query worked in the last refresh time and a try failed. The hint in brackets only appears with a WARN. A CVE that never worked and fails again counts only in the share. Debian, Arch and the exploit feeds are whole feeds: one failed fetch is a WARN.
 - The check is a WARN when a per-CVE source has 20 or more recorded answers and 95 percent or more of them
   are HTTP 404. An answer with no verdict rows (for example a fix that is already released) is not a 404.
   Answers stored before this check existed have no recorded type. The doctor does not count them. The base URL may be wrong. Check `[vendor] redhat_url` or `ubuntu_url`.

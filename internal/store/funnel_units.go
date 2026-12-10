@@ -249,13 +249,13 @@ func scanFunnelUnit(r *sql.Rows, x *funnelUnitRow) error {
 }
 
 // funnelUnitUpdate turns the members of a unit into the FunnelUpdate of the list.
-func funnelUnitUpdate(u funnelUnitRow) FunnelUpdate {
+func funnelUnitUpdate(u funnelUnitRow, cmp VersionOrder) FunnelUpdate {
 	acc := unitAcc{kernel: u.kernel}
 	for _, m := range parseFunnelMembers(u.members) {
 		acc.add(m.vuln, m.sev, m.installed, m.fixed, m.fam)
 	}
 	return FunnelUpdate{Host: u.host, Ecosystem: u.eco, Package: u.pkg, Kernel: u.kernel, KernelFamily: acc.family(),
-		Installed: pickDeb(acc.installed, -1), FixedIn: pickDeb(acc.fixd, 1), CVEs: u.ncve, Worst: severityOf(u.worst)}
+		Installed: pickVersion(acc.installed, -1, cmp), FixedIn: pickVersion(acc.fixd, 1, cmp), CVEs: u.ncve, Worst: severityOf(u.worst)}
 }
 
 // funnelUnitKey is the identity of a unit.
@@ -267,6 +267,10 @@ func funnelUnitKey(host, eco, pkg, ver string) string {
 // scope, with the units that hold an exception group computed from their members and the
 // exception rows by their real state. limit > 0 cuts the list (the counts stay exact).
 func (s *Store) readFunnelUnits(ctx context.Context, f CombinedFilter, exc []excRow, act map[string]bool, limit int, out *Funnel) (list []FunnelUpdate, err error) {
+	ords, err := s.hostOrders(ctx) // one version order per host, resolved once
+	if err != nil {
+		return nil, err
+	}
 	hostsJSON := ""
 	if f.Hosts != nil {
 		b, _ := json.Marshal(f.Hosts)
@@ -445,10 +449,10 @@ func (s *Store) readFunnelUnits(ctx context.Context, f CombinedFilter, exc []exc
 	}
 	all := make([]sortable, 0, len(base)+len(units))
 	for _, u := range base {
-		all = append(all, sortable{funnelUnitUpdate(u), u.ver})
+		all = append(all, sortable{funnelUnitUpdate(u, ords.of(u.host)), u.ver})
 	}
 	for k, u := range units {
-		all = append(all, sortable{u.update(k), k.ver})
+		all = append(all, sortable{u.update(k, ords.of(k.host)), k.ver})
 	}
 	slices.SortFunc(all, func(a, b sortable) int {
 		if c := rankOf(severityRank, a.Worst) - rankOf(severityRank, b.Worst); c != 0 {

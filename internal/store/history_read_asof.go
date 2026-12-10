@@ -351,7 +351,7 @@ func (s *Store) histAsOfContainers(ctx context.Context, sc Scope, q HistAsOfQuer
 		deploy histDeploy
 	}
 	evid, err := queryAll(ctx, s.db, `SELECT `+histDeployCols+`, i.id, i.pkg, i.installed, i.opened_at, i.initial, i.closed_at
- FROM image_life i JOIN container_deploy d ON d.digest_id=i.digest_id JOIN hist_hosts h ON h.id=d.host_id JOIN hist_digests g ON g.id=d.digest_id
+ FROM image_life i JOIN container_deploy d ON d.digest_id=i.digest_id AND d.proven=1 JOIN hist_hosts h ON h.id=d.host_id JOIN hist_digests g ON g.id=d.digest_id
  WHERE i.vuln_id=?1 AND `+life+` AND `+live+` AND `+histScopeCond+` AND (?4='' OR h.name=?4)`,
 		func(r *sql.Rows, v *lr) error {
 			var closed sql.NullInt64

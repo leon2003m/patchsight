@@ -2,11 +2,19 @@
 # Install the PatchSight agent side on THIS host (the no-Ansible way; same result as
 # playbooks/agent-install.yml). Run it as root from a copy of the lab/agent folder.
 #
-#   sh install.sh --server proxy.example.com [--hostname NAME] [--active-only] [--lang-scan] [--crypto-scan] [--firmware-scan] [--no-restart]
+#   sh install.sh --server proxy.example.com [--hostname NAME] [--active-only] [--lang-scan] [--crypto-scan] [--firmware-scan] [--root-helper] [--allow-local-passive] [--no-restart]
 #
 # --hostname NAME replaces an existing Hostname= line. Without it, an existing active Hostname= line is kept
 # and a host with none gets the output of hostname.
+# --root-helper turns on the optional root helper (off by default, see docs/INSTALL.md, "Root helper"):
+# a sudoers rule that lets the user zabbix run the one read-only script pw-root-read.sh, the list
+# /etc/patchsight/root-read.paths (written only when it does not exist) and the switch file
+# /etc/patchsight/root-helper.enabled. Needs sudo and visudo.
 # --active-only deletes the Server= line (passive checks off). Without it, Server= stays.
+# On a Docker host (/var/run/docker.sock exists) the script refuses to run when Server= admits a local address
+# (127.0.0.0/8, ::1, localhost, an address or name of this host, or any range): every local user could then
+# read the patchsight.docker.* items through the passive agent port. Use --active-only, remove the local
+# entries from Server=, or accept the exposure with --allow-local-passive.
 #
 # Safe to run again: a second run changes nothing and does not restart the agent.
 # Environment: PW_CONF (default /etc/zabbix/zabbix_agent2.conf), PW_CONF_DIR (default /etc/zabbix/zabbix_agent2.d).
@@ -21,12 +29,14 @@ name=
 lang=0
 crypto=0
 firmware=0
+roothelper=0
 active=0
+localpassive=0
 restart=1
 changed=0
 
 die() { echo "install.sh: $*" >&2; exit 1; }
-usage() { echo "usage: sh install.sh --server HOST [--hostname NAME] [--active-only] [--lang-scan] [--crypto-scan] [--firmware-scan] [--no-restart]" >&2; exit 2; }
+usage() { echo "usage: sh install.sh --server HOST [--hostname NAME] [--active-only] [--lang-scan] [--crypto-scan] [--firmware-scan] [--root-helper] [--allow-local-passive] [--no-restart]" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -36,6 +46,8 @@ while [ $# -gt 0 ]; do
     --lang-scan) lang=1; shift ;;
     --crypto-scan) crypto=1; shift ;;
     --firmware-scan) firmware=1; shift ;;
+    --root-helper) roothelper=1; shift ;;
+    --allow-local-passive) localpassive=1; shift ;;
     --no-restart) restart=0; shift ;;
     *) usage ;;
   esac
@@ -51,6 +63,37 @@ case $name in
 esac
 [ -f "$conf" ] || die "$conf not found. Install zabbix-agent2 first."
 [ -f "$src/patchsight.conf" ] || die "patchsight.conf not found next to install.sh"
+
+# local_servers: print the Server= entries that a local user can use to reach the passive agent port.
+# Conservative: a range (with /) always counts, and so does a name that resolves to an address of this host.
+local_servers() {
+  own=$( { ip -o addr show 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }'; hostname -i 2>/dev/null | tr ' ' '\n'; } | sort -u)
+  grep '^Server=' "$conf" | sed 's/^Server=//; s/#.*//' | tr ',' '\n' | while read -r e; do
+    [ -n "$e" ] || continue
+    a=$(printf '%s' "$e" | tr -d '[]' | sed 's/%.*//' | tr '[:upper:]' '[:lower:]')
+    case $a in
+      127.* | ::1 | ::ffff:127.* | 0:0:0:0:0:0:0:1 | localhost | localhost.* | */*) echo "$e"; continue ;;
+    esac
+    addrs=$a
+    case $a in
+      *[!0-9a-f.:]*) addrs=$(getent ahosts "$a" 2>/dev/null | awk '{ print $1 }' | sort -u) ;;
+    esac
+    for x in $addrs; do
+      case $x in 127.* | ::1 | ::ffff:127.*) echo "$e"; break ;; esac
+      if printf '%s\n' "$own" | grep -qxF -- "$x"; then echo "$e"; break; fi
+    done
+  done
+}
+if [ "$active" -eq 0 ] && [ -S /var/run/docker.sock ] && grep -q '^Server=' "$conf"; then
+  hits=$(local_servers | tr '\n' ' ')
+  if [ -n "$hits" ]; then
+    if [ "$localpassive" -eq 1 ]; then
+      echo "WARNING: Server= admits local users ($hits); every local user can read the patchsight.docker.* items (--allow-local-passive)" >&2
+    else
+      die "this is a Docker host and Server= admits local users ($hits). Every local user could read the patchsight.docker.* items through the passive agent port. Use --active-only, remove the local entries from Server=, or accept it with --allow-local-passive. Nothing was changed."
+    fi
+  fi
+fi
 
 # put <source> <destination> <mode>: copy only when the content or the mode differs.
 put() {
@@ -122,14 +165,40 @@ timer_units() {
   if [ "$units" -eq 1 ]; then systemctl daemon-reload; fi
   systemctl enable --now "$1.timer"
 }
+if [ "$lang$crypto$firmware" != "000" ] && ! command -v systemctl >/dev/null 2>&1; then
+  die "the scan timers need systemd (this host has none, for example Alpine). Run again without --lang-scan, --crypto-scan and --firmware-scan."
+fi
 if [ "$lang" -eq 1 ]; then timer_units pw-lang-scan; fi
 if [ "$crypto" -eq 1 ]; then timer_units pw-crypto-scan; fi
 if [ "$firmware" -eq 1 ]; then timer_units pw-firmware-scan; fi
 
+if [ "$roothelper" -eq 1 ]; then
+  [ -f "$src/patchsight-root-read.sudoers" ] || die "patchsight-root-read.sudoers not found next to install.sh"
+  command -v visudo >/dev/null 2>&1 || die "visudo not found: install sudo first"
+  visudo -cf "$src/patchsight-root-read.sudoers" >/dev/null || die "the sudoers file is not valid"
+  install -d -m 0755 -o root -g root /etc/patchsight /etc/sudoers.d
+  put "$src/patchsight-root-read.sudoers" /etc/sudoers.d/patchsight-root-read 440
+  if [ ! -e /etc/patchsight/root-read.paths ]; then
+    printf '%s\n' '# Directories that pw-root-read.sh may list (one absolute path per line). See docs/INSTALL.md.' /opt /srv /var/www /var/opt \
+      >/etc/patchsight/root-read.paths
+    chmod 0644 /etc/patchsight/root-read.paths
+    chown root:root /etc/patchsight/root-read.paths
+    echo "wrote /etc/patchsight/root-read.paths"
+  fi
+  if [ ! -e /etc/patchsight/root-helper.enabled ]; then
+    : >/etc/patchsight/root-helper.enabled
+    echo "root helper switched on (/etc/patchsight/root-helper.enabled)"
+  fi
+fi
+
 if [ "$changed" -eq 0 ]; then
   echo "nothing to change"
 elif [ "$restart" -eq 1 ]; then
-  systemctl restart zabbix-agent2
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl restart zabbix-agent2
+  else
+    rc-service zabbix-agent2 restart
+  fi
   echo "restarted zabbix-agent2"
 else
   echo "changed; restart zabbix-agent2 yourself"

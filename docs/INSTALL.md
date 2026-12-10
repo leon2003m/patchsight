@@ -100,7 +100,7 @@ PatchSight reads the OS of each host from the Zabbix item `system.sw.os.get` (th
 | Ubuntu | `Ubuntu <YY.MM>[.n] ...` | same as Debian | Trivy | Full |
 | RHEL, CentOS (Stream and Linux), Rocky, AlmaLinux, Oracle Linux, Fedora | `<name> <major>[.minor] ...` | `patchsight.rpm`, `.rpm.updates` (dnf or yum), `.rpm.origin` | Trivy | Full |
 | SUSE Linux Enterprise Server, openSUSE Leap | `SUSE Linux Enterprise Server 15 SP5`, `openSUSE Leap 15.6` | `patchsight.rpm`, `.rpm.updates` (zypper), `.rpm.origin` | Trivy | Full |
-| Alpine Linux | `Alpine Linux v<major>.<minor>` | `patchsight.apk`, `.apk.upgradable` | Trivy (Alpine secdb) | Full for packages and fixes. No "outside the distribution" list. The reboot, unmanaged-files and unmanaged-programs items do not know `apk` yet: they show as not covered. |
+| Alpine Linux | `Alpine Linux v<major>.<minor>` | `patchsight.apk`, `.apk.upgradable` | Trivy (Alpine secdb) | Full for packages and fixes. No "outside the distribution" list. The reboot, unmanaged-files and unmanaged-programs items read the apk database. |
 | Arch Linux | `Arch Linux` (exactly) | `patchsight.pacman`, `.pacman.upgradable` | Arch Linux Security Tracker (`[arch]` feed) | Full (curated data, see ZABBIX-KEYS.md) |
 | openSUSE Tumbleweed | | none read | none | Not supported: no release number to match, so **not covered** |
 | Alpine edge | `Alpine Linux edge` | none read | none | Not supported: no release, **not covered** |
@@ -108,6 +108,9 @@ PatchSight reads the OS of each host from the Zabbix item `system.sw.os.get` (th
 | Arch derivatives (Manjaro, EndeavourOS, Arch Linux ARM) | | none read | none | Not supported: own repositories, **not covered** |
 | Gentoo, NixOS, Void, Slackware, and any other Linux | | none read | none | Not supported: **not covered** |
 | FreeBSD and any other kernel | | none read | none | Not supported: **not covered** |
+
+PatchSight compares package versions with the rules of the package manager of the host: dpkg for Debian and Ubuntu,
+rpm for the RPM families, apk for Alpine and pacman for Arch Linux. A host with an unknown OS uses the dpkg rules.
 
 A host in a "Not supported" row is **not covered: OS not supported**. It is never shown as clean. PatchSight shows it
 in the host list (Data column "unsupported OS"), on the host page (banner), in the scan state, in the status API
@@ -141,9 +144,13 @@ is the `[arch]` feed in the PatchSight config (on in `deploy/patchsight.toml.tem
 `security.archlinux.org`). See [ZABBIX-KEYS.md](ZABBIX-KEYS.md), "Arch Linux hosts".
 
 The playbook is `playbooks/agent-install.yml`. It uses only `ansible.builtin` modules. It works on the Debian family,
-the RHEL family (including Fedora), SUSE and Arch Linux. It skips a host with any other OS (for example Alpine or
-Gentoo), prints a message and changes nothing there. For an Alpine host use `lab/agent/install.sh` (Way 2: it is
-plain `sh`) and install `bash` first. PatchSight shows a host with an OS that it cannot match as "unsupported OS".
+the RHEL family (including Fedora), SUSE, Arch Linux and Alpine. It skips a host with any other OS (for example
+Gentoo), prints a message and changes nothing there. On Alpine the playbook installs `bash` when it is missing (the
+agent scripts need it) and restarts the agent with OpenRC (`rc-service`). It does not run `apk update` or
+`apk upgrade`: run `apk update` from cron on the host. Alpine has no systemd, so the playbook skips the language,
+crypto and firmware scan timers and the Docker info service there and prints a warning. Those items stay not covered
+on an Alpine host. `lab/agent/install.sh` (Way 2) also works on Alpine and refuses the scan options there.
+PatchSight shows a host with an OS that it cannot match as "unsupported OS".
 The host is not covered, and it is not clean. Run it from a PatchSight checkout, with your own inventory:
 
     ansible-playbook -i inventory.ini playbooks/agent-install.yml -e pw_zabbix_server=proxy.example.com
@@ -159,6 +166,13 @@ The playbook does these steps on each host:
 - It sets `Timeout=30` only when the agent is older than 7.0 (or the version is unknown). See "Agent Timeout" below.
 - It does not change an existing `Server=` line. Existing passive checks keep working. The PatchSight items are
   active items, so they do not need a change there.
+- On a Docker host (`/var/run/docker.sock` exists, not Alpine) it stops before any change when `Server=` admits a
+  local address: `127.0.0.0/8`, `::1`, `localhost`, an address or name of the host, or a range that contains one.
+  The passive agent port checks only the source address, not the user. Every local user could then read the
+  `patchsight.docker.*` items (containers, images, compose paths). This includes the upstream default
+  `Server=127.0.0.1`. Do one of these: set `pw_active_only=true` (recommended), remove the local entries from
+  `Server=`, set `pw_docker_info=false`, or accept the exposure with `pw_docker_info_local_passive=true`.
+  The playbook checks only the main agent config, not included files.
 - It does not change an existing active `Hostname=` line, so the host keeps its name in Zabbix.
   A host with no active `Hostname=` line gets the inventory host name.
 - It restarts `zabbix-agent2` only when it changed something.
@@ -173,6 +187,7 @@ These variables change the behavior:
 | `pw_integration_mode` | `false` | `true` writes only drop-in files and never changes the main config. See "Integration mode" below. |
 | `pw_zabbix_hostname` | not set | The host name in Zabbix (`Hostname=`). When set, it replaces an existing `Hostname=` line. When not set, an existing active line stays, and a host with none gets the inventory host name. |
 | `pw_active_only` | `false` | `true` deletes the `Server=` line. This turns passive checks off. Use it only when no other check on the host is passive. |
+| `pw_docker_info_local_passive` | `false` | `true` accepts that every local user can read the Docker items through a local `Server=` entry (see above). The playbook then prints a warning. |
 | `pw_lang_scan` | `false` | `true` also installs and enables the language scan timer (step 4 below). |
 | `pw_crypto_scan` | `false` | `true` also installs and enables the daily cryptography scan timer (for the cryptography inventory; see [ZABBIX-KEYS.md](ZABBIX-KEYS.md), step 3b). |
 | `pw_hosts` | `all` | An inventory host or group. Use it to start with a few hosts. |
@@ -206,12 +221,13 @@ runtime. Set `Timeout=30` there.
 
 **Way 2, the install script (no Ansible).** Copy the `lab/agent/` folder to the host. Run the script there as root:
 
-    sh install.sh --server proxy.example.com [--hostname NAME] [--active-only] [--lang-scan] [--crypto-scan]
+    sh install.sh --server proxy.example.com [--hostname NAME] [--active-only] [--lang-scan] [--crypto-scan] [--root-helper] [--allow-local-passive]
 
 The script does the same steps as the playbook for this one host. `--hostname` replaces an existing `Hostname=` line. Without it, an existing active `Hostname=` line stays,
 and a host with none gets the output of `hostname`. `--active-only` deletes the `Server=` line (passive checks off).
-Without it, `Server=` stays.
-`--lang-scan` installs the language scan timer. `--crypto-scan` installs the daily cryptography scan timer. `--no-restart` stops the agent restart. A second run changes nothing.
+Without it, `Server=` stays. On a Docker host the script stops before any change when `Server=` admits a local
+address, the same check as the playbook. `--allow-local-passive` accepts the exposure and prints a warning.
+`--lang-scan` installs the language scan timer. `--crypto-scan` installs the daily cryptography scan timer. `--root-helper` turns on the optional root helper (see "Root helper" above). `--no-restart` stops the agent restart. A second run changes nothing.
 Run the script again after each PatchSight update: a host keeps its old scripts until you do. The item `patchsight.agent.bundle` reports a fingerprint of the installed scripts. PatchSight shows a host with another fingerprint, or without the item, as "agent scripts outdated" (docs/ZABBIX-KEYS.md).
 Do not pipe the script from the network into a shell. Copy the folder and read the script first.
 
@@ -267,6 +283,64 @@ configuration is needed. The template has the items `patchsight.rpm`, `patchsigh
 Zabbix limits plain text items to 65535 bytes. The agent therefore compresses the lists.
 PatchSight marks a host as "not covered" when a value is cut, damaged or older than 24 hours.
 
+### Root helper (optional, off by default)
+
+Why: the Zabbix agent runs as the user `zabbix`. This user cannot read some paths, for example `/root`, a
+folder with mode 700, or the home folder of another user. A path that the agent cannot read is not scanned.
+
+PatchSight always makes this gap visible. It needs no helper for that:
+
+- Each script that reads paths reports the paths it could not read, as `@unreadable <path>` lines (see
+  [ZABBIX-KEYS.md](ZABBIX-KEYS.md)).
+- PatchSight shows them on the host page as "not scanned (no read permission)". They count as not covered and appear in
+  the coverage lists of the vulnerability check and the MCP tools. They never count as clean.
+- The language scan (`patchsight.lang`) already runs as root, through a systemd job (see "Python, npm, composer, Cargo, Go and
+  Maven packages" in [ZABBIX-KEYS.md](ZABBIX-KEYS.md)).
+
+The root helper closes the rest of the gap for the item `patchsight.unmanaged.files`. It is optional.
+
+**What it is.** One script, `pw-root-read.sh`, runs as root for the user `zabbix` through one sudoers rule:
+
+    zabbix ALL=(root) NOPASSWD: /usr/local/lib/patchsight/pw-root-read.sh ""
+
+The empty `""` at the end means: sudo allows no argument. The script has these limits:
+
+- It takes no argument and no environment value. It reads the list of folders from the file
+  `/etc/patchsight/root-read.paths`. That file and its folder must belong to root and must not be writable by
+  other users. If not, the script stops.
+- It only lists the entries directly below each listed folder (`find`, no `-exec`, no `-delete`). It never reads
+  the content of a file. It writes nothing except its output.
+- A bad line in the list stops the script (a relative path, a `..` part, a symlink, a character outside letters, digits and
+  `. _ + / @ -`). It handles at most 50 folders and 2000 entries, and runs at most 45 seconds. On any error it prints
+  no list.
+- The script `pw-unmanaged-files.sh` calls it only when the file `/etc/patchsight/root-helper.enabled` exists. Without this file
+  nothing changes.
+
+**Security trade-off.** The helper gives the user `zabbix` a read-only view of folder listings as root. An
+attacker who controls the user `zabbix` can then see which entries exist in the listed folders (the names, and
+whether a directory is empty). The attacker can not read file content, can not write, and can not choose which folders
+are listed, if the list file is root-owned. The risk grows with each folder you add to the list. It also grows
+if you make the script or its folder writable by others. In that case a user who can write there gets root. Keep
+`/usr/local/lib/patchsight` root-owned (the install steps above do this). Add only folders that hold software,
+never `/` or `/etc`. If you do not accept this trade-off, leave the helper off. The paths then stay "not
+scanned" and you check them by hand.
+
+**Switch it on.**
+
+- Playbook: `-e pw_root_helper=true`.
+- Install script: `sh install.sh --server <server> --root-helper`.
+- By hand, as root: copy `lab/agent/patchsight-root-read.sudoers` to `/etc/sudoers.d/patchsight-root-read` with
+  mode 0440 and check it with `visudo -cf /etc/sudoers.d/patchsight-root-read`. Write the folders (one per line, for example
+  `/opt`, `/srv`, `/var/www`, `/var/opt`) into `/etc/patchsight/root-read.paths` with mode 0644. Then create the empty file
+  `/etc/patchsight/root-helper.enabled`.
+
+**Switch it off.** Delete `/etc/patchsight/root-helper.enabled`. To remove it fully, also delete
+`/etc/sudoers.d/patchsight-root-read` and `/etc/patchsight/root-read.paths`. Playbook and install script never
+remove these files.
+
+**Check.** Run `sudo -u zabbix sudo -n /usr/local/lib/patchsight/pw-root-read.sh`. The first line must be
+`#pw-v1 root-read`. Then run `sudo -u zabbix /usr/local/lib/patchsight/pw-unmanaged-files.sh` and look for `@unreadable` lines.
+
 ### 2.2 Read-only API user and token
 
 PatchSight calls exactly three API methods: `host.get`, `item.get` and `history.get`.
@@ -276,26 +350,33 @@ The command `patchsight setup-zabbix` does sections 2.2 and 2.3 and steps 1 and 
 It uses the API of Zabbix 7.0 or 8.0. It needs a one-time admin token and the status password.
 
 1. In Zabbix, make a temporary API token for a user with the Super admin role.
-   Save it to a file, and delete the file and the token after the run:
+   Save it to a file in a private folder, and delete the folder and the token after the run.
+   Set `umask 077` and make the folder before you write a secret. Then each file is private from the first byte.
+   Do not write a secret to a fixed name in `/tmp` and use `chmod` afterwards: another local user can open the file before the `chmod`.
 
-       printf '%s' 'PASTE-THE-ADMIN-TOKEN-HERE' > /tmp/zabbix_admin_token
-       chmod 600 /tmp/zabbix_admin_token
+       umask 077
+       PW_SETUP_DIR=$(mktemp -d)
+       printf '%s' 'PASTE-THE-ADMIN-TOKEN-HERE' > "$PW_SETUP_DIR/zabbix_admin_token"
 
-2. Make the status password file (clear text). Section 4 explains the password. Use the same value there:
+2. Make the status password file (clear text) in the same shell. Section 4 explains the password. Use the same value there:
 
-       openssl rand -hex 24 | tr -d '\n' > /tmp/status_password
-       chmod 600 /tmp/status_password
+       openssl rand -hex 24 | tr -d '\n' > "$PW_SETUP_DIR/status_password"
 
-3. Run the command from your PatchSight checkout. Add `-dry-run` first: it prints the planned API calls and changes nothing.
+3. Run the command. Add `-dry-run` first: it prints the planned API calls and changes nothing.
+   The command reads the template files from `lab/zabbix/` of the checkout that holds the binary (`bin/patchsight` after `make build`).
+   It does not use the files in the working directory. With a binary in another place, give the files with `-inventory-template` and `-status-template`.
+   If a file is not found, the command stops with an error that names the folders it examined. The summary shows the file that it imported.
    Replace the values in `< >`:
 
        patchsight setup-zabbix \
          -url https://<zabbix host>/api_jsonrpc.php \
-         -admin-token-file /tmp/zabbix_admin_token \
+         -admin-token-file "$PW_SETUP_DIR/zabbix_admin_token" \
          -host-group "<host group 1>,<host group 2>" \
          -patchsight-url https://<patchsight host> \
-         -status-password-file /tmp/status_password \
+         -status-password-file "$PW_SETUP_DIR/status_password" \
          -token-out secrets/zabbix_token
+
+   After the run, delete the folder (`rm -r "$PW_SETUP_DIR"`) and the admin token in Zabbix.
 
 The command does these things. It finds each object by name, so you can run it again. A second run changes nothing.
 
@@ -488,7 +569,8 @@ A secret is a password or key. All secrets are files.
 The script `deploy/init.sh` (section 3) makes all of them.
 The rest of this section is for a manual install. It shows what the script does.
 The containers run as user ID 65532 and group ID 65532. The secret files must be readable by this user and group.
-Create them with `umask 077` (new files are private) or fix the modes afterwards.
+Run `umask 077` before you write a secret file, so that each new file is private from the first byte.
+Then give the files to group 65532 (`chown root:65532` and `chmod 0640`). Do not write a secret with the default umask and fix the modes afterwards.
 Keep them out of git and out of unencrypted backups.
 
 ### Or by hand
@@ -509,6 +591,7 @@ Go to the secrets folder first. The commands below write into the current folder
 
 To save a token in a file, use this form. Replace the text in quotes with the real token:
 
+    umask 077
     printf '%s' 'PASTE-THE-TOKEN-HERE' > zabbix_token
 
 The audit key cannot be rotated or removed later. If you lose it, PatchSight cannot verify the audit log of the
@@ -591,9 +674,10 @@ Edit `deploy/.env`. This table gives the meaning of each value and an example.
 |---|---|---|
 | `PW_HOST` | The DNS name of PatchSight. | `patchsight.example.com` |
 | `PW_BIND_IP` | The address that the host uses for ports 443 and 80. `0.0.0.0` means all addresses. | `0.0.0.0` |
-| `PW_BYO_BIND_IP` | Only with `compose.byo-proxy.yaml` (section 6.5). The address for the UI port and the status port. | `127.0.0.1` |
+| `PW_BYO_BIND_IP` | Only with `compose.byo-proxy.yaml` (section 6.5). The address for the UI port. | `127.0.0.1` |
 | `PW_BYO_UI_PORT` | Only with `compose.byo-proxy.yaml`. The port of oauth2-proxy. | `4180` |
-| `PW_BYO_STATUS_PORT` | Only with `compose.byo-proxy.yaml`. The port of the status bridge. It has no login. | `8081` |
+| `PW_BYO_STATUS_GID` | Only with `compose.byo-proxy.yaml`. Required. The numeric group ID of your proxy. Only this group can open the status socket. | `990` |
+| `PW_BYO_STATUS_SOCK_DIR` | Only with `compose.byo-proxy.yaml`. The host directory of the status socket. | `/opt/patchsight/status-sock` |
 | `PW_OIDC_ISSUER` | The issuer address of your OIDC realm. It must equal the `issuer` field at `<issuer>/.well-known/openid-configuration`. | `https://keycloak.example.com/realms/main` |
 | `PW_OIDC_CLIENT_ID` | The client ID from section 5. | `patchsight` |
 | `PW_ACME_CA_SERVER` | The ACME directory address of your CA. | `https://ca.example.com/acme/acme/directory` |
@@ -640,6 +724,12 @@ cache_dir = "/data/trivy-cache"
 enabled = false                                 # V1: analysis only
 ```
 
+Do not change `listen` to a TCP address. PatchSight refuses a TCP address at startup, loopback too,
+unless you set `allow_tcp_listen = true`. Use that option for a lab only.
+The reason: the UI trusts the identity headers of oauth2-proxy, and every local user can connect to a TCP port and set them.
+If you update a host install that used a TCP address (for example `127.0.0.1:8080`), PatchSight does not start until you
+use a unix socket or set the option.
+
 Notes on the keys:
 
 - Paths that start with `/data` or `/run` are paths **inside the container**.
@@ -680,7 +770,7 @@ The bundled Traefik does not run in this mode. Your proxy does the TLS and the r
 
 Auth stays the same. oauth2-proxy does the OIDC login. PatchSight trusts the headers of oauth2-proxy.
 **Point your proxy at oauth2-proxy. Never point it at PatchSight.** PatchSight has no TCP port. It listens on a
-unix socket that only oauth2-proxy and the status bridge can reach.
+unix socket that only oauth2-proxy and the status bridge can reach. The status bridge has no TCP port.
 
 1. Run `sh deploy/init.sh --tls proxy`. Or add the extra file to every compose command yourself:
 
@@ -688,19 +778,32 @@ unix socket that only oauth2-proxy and the status bridge can reach.
 
    This mode needs Docker Compose 2.24 or newer.
 
-2. The extra file publishes two ports. The default bind address is `127.0.0.1`.
+2. The extra file publishes one port: the UI port of `oauth2-proxy`. The default bind address is `127.0.0.1`.
+   To change it, set `PW_BYO_BIND_IP` and `PW_BYO_UI_PORT` in `deploy/.env`.
+   Use another bind address only when your proxy runs on another host. Then protect the port with a firewall.
 
-   | Service | Default address | What your proxy sends to it |
+   The status API has **no TCP port**. The status API has no login, and a local port is no access control:
+   any local user or container could read it. The `status-bridge` has no network. It makes a unix socket
+   `status.sock` in a host directory. Only the group of your proxy can open it.
+
+   1. Find the numeric group ID of your proxy user (for example `id -g www-data`). Set it as `PW_BYO_STATUS_GID`
+      in `deploy/.env`. Set `PW_BYO_STATUS_SOCK_DIR` to the host directory (default `/opt/patchsight/status-sock`).
+   2. Make the directory once. Use mode `0750`. The bridge user (65532) owns it, and the group of your proxy
+      can enter it:
+
+          install -d -o 65532 -g <gid> -m 0750 /opt/patchsight/status-sock
+
+   3. Add the proxy user to that group. The socket has mode `0660` and the same group.
+
+   | Service | Where it listens | What your proxy sends to it |
    |---|---|---|
    | `oauth2-proxy` | `127.0.0.1:4180` | Everything, except the status path. |
-   | `status-bridge` | `127.0.0.1:8081` | Only `GET /api/v1/status`, after Basic Auth. |
-
-   To change them, set `PW_BYO_BIND_IP`, `PW_BYO_UI_PORT` and `PW_BYO_STATUS_PORT` in `deploy/.env`.
-   Use another bind address only when your proxy runs on another host. Then protect the path with a firewall.
+   | `status-bridge` | `<PW_BYO_STATUS_SOCK_DIR>/status.sock` | Only `GET /api/v1/status`, after Basic Auth. |
 
 3. Configure your proxy with these rules:
-   - Send `GET /api/v1/status` to the status port. Require HTTP Basic Auth. Use the user `pw-status` and the
-     password hash from `status_htpasswd` (section 4). The status port has **no login of its own**.
+   - Send `GET /api/v1/status` to the status socket. Require HTTP Basic Auth. Use the user `pw-status` and the
+     password hash from `status_htpasswd` (section 4). The status socket has **no login of its own**.
+     Your proxy must support a unix socket as upstream (nginx, Caddy and HAProxy do).
    - Send all other requests to the UI port.
    - Keep the `Host` header. PatchSight checks the `Origin` of every form against `public_url` in `config.toml`.
    - Set `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`.
@@ -714,12 +817,13 @@ unix socket that only oauth2-proxy and the status bridge can reach.
    - nginx: `deploy/byo-proxy/nginx.conf`
    - Caddy: `deploy/byo-proxy/Caddyfile`
 
-   Both files were tested with a real oauth2-proxy and the status bridge.
-   A request to `/` returned a redirect to the OIDC login. `GET /api/v1/status` without a password returned 401.
-   A `POST` to the status path returned 403.
+   Both files use the socket path `/opt/patchsight/status-sock/status.sock`. Change it if you chose another directory.
+   Test it: a request to `/` must redirect to the OIDC login. `GET /api/v1/status` without a password must return 401.
+   A `POST` to the status path must return 403.
 
-5. Check that only your proxy can reach the ports. Run `docker ps --format '{{.Names}} {{.Ports}}'`.
-   Only `oauth2-proxy` and `status-bridge` may show a port. The bind address must be the one that you chose.
+5. Check that only your proxy can reach the UI port and the socket. Run `docker ps --format '{{.Names}} {{.Ports}}'`.
+   Only `oauth2-proxy` may show a port. The bind address must be the one that you chose.
+   Run `ls -ld` on the socket directory and the socket. The group must be `PW_BYO_STATUS_GID`, and others must have no access.
 
 For HAProxy or another proxy, copy the rules in step 3. They are the same as in `deploy/traefik-dynamic.yaml`.
 

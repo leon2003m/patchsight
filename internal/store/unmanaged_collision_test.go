@@ -96,6 +96,10 @@ func TestCollisionHintsDebAndPyPI(t *testing.T) {
 func TestCollisionHintsOtherVendor(t *testing.T) {
 	s := collEnv(t)
 	ctx := context.Background()
+	// an asset of the same tenant tracks redislabs:redis
+	if err := s.SyncAssets(ctx, []AssetRow{{ID: "rl", TenantID: "a", Kind: "app", Name: "Redis", CPEVendor: "redislabs", CPEProduct: "redis", Version: "7"}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.SaveNVD(ctx, "a:redislabs:redis", nil, true); err != nil {
 		t.Fatal(err)
 	}
@@ -148,5 +152,60 @@ func TestCollisionHintsAllHostsAndSaved(t *testing.T) {
 	}
 	if hs, err := s.ConfirmationCollisionsOfScoped(ctx, AllScope, c); err != nil || len(hs) != 1 {
 		t.Errorf("saved confirmation hints: %v %v", hs, err)
+	}
+}
+
+// The other-vendor hint names only the NVD feeds of the caller's own tenant: a
+// feed name of another tenant's asset or confirmation (vendor:product) must not
+// show (audit finding: confirmation hint leaks other tenants' product names).
+func TestCollisionHintsNoOtherTenantFeedName(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	err := s.ReplaceSnapshot(ctx, []HostSnapshot{
+		{Name: "a1", ZabbixID: "1", TenantID: "a", Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{Items: []string{"/opt/x/bin/x"}}, Procs: &inventory.Result[string]{}},
+		{Name: "b1", ZabbixID: "2", TenantID: "b", Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{Items: []string{"/opt/y/bin/y"}}, Procs: &inventory.Result[string]{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// tenant b confirms its product and has an asset; the runner records both NVD feeds
+	if _, err := s.ConfirmUnmanagedScoped(ctx, TenantScope("b"), "bob", UnmanagedConfirmationInput{Host: "b1", Kind: UnmanagedFile, Path: "/opt/y/bin/y", Product: "Hidden", CPEVendor: "secretvendor", CPEProduct: "hiddenproduct", Version: "1.0"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SyncAssets(ctx, []AssetRow{{ID: "bx", TenantID: "b", Kind: "app", Name: "X", CPEVendor: "othersecret", CPEProduct: "hiddenproduct", Version: "2"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveAssetFeedFailure(ctx, FeedPrefixNVD+"a:secretvendor:hiddenproduct", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveNVD(ctx, "a:othersecret:hiddenproduct", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	in := UnmanagedConfirmationInput{Host: "a1", Kind: UnmanagedFile, Path: "/opt/x/bin/x", Product: "Probe", CPEVendor: "probe", CPEProduct: "hiddenproduct", Version: "1.0"}
+	hs, err := s.ConfirmationCollisionsScoped(ctx, TenantScope("a"), "a1", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.ConfirmUnmanagedScoped(ctx, TenantScope("a"), "alice", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.ConfirmationCollisionsOfScoped(ctx, TenantScope("a"), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, txt := range []string{strings.Join(hs, "\n"), strings.Join(saved, "\n")} {
+		if strings.Contains(txt, "secretvendor") || strings.Contains(txt, "othersecret") {
+			t.Errorf("hint names a vendor of tenant b: %q", txt)
+		}
+	}
+	// tenant b still gets the hint for its own other feed
+	inB := UnmanagedConfirmationInput{Host: "b1", Kind: UnmanagedFile, Path: "/opt/y/bin/y", Product: "Hidden", CPEVendor: "secretvendor", CPEProduct: "hiddenproduct", Version: "1.0"}
+	hb, err := s.ConfirmationCollisionsScoped(ctx, TenantScope("b"), "b1", inB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if txt := strings.Join(hb, "\n"); !strings.Contains(txt, "othersecret") {
+		t.Errorf("own-tenant hint missing: %q", txt)
 	}
 }

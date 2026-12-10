@@ -1,6 +1,17 @@
 # Lab target host: systemd + sshd (key only) + Zabbix Agent 2 + PatchSight
 # UserParameters. Runs under sysbox-runc (no --privileged).
 ARG BASE_IMAGE
+
+# --- PatchSight Docker info service (cmd/pw-docker-info), the same binary as production -----
+# The named build context "src" is the repository root (lab/compose.yaml: additional_contexts).
+# The command uses only the standard library, so go.mod and vendor/modules.txt are enough.
+FROM golang:1.27.4-bookworm AS docker-info
+WORKDIR /src
+COPY --from=src go.mod go.sum ./
+COPY --from=src vendor/modules.txt vendor/modules.txt
+COPY --from=src cmd/pw-docker-info/ cmd/pw-docker-info/
+RUN CGO_ENABLED=0 go build -mod=vendor -trimpath -o /pw-docker-info ./cmd/pw-docker-info
+
 FROM ${BASE_IMAGE}
 ARG ZBX_RELEASE_URL
 ARG WITH_DOCKER=0
@@ -35,6 +46,7 @@ COPY targets/ssh-prep.conf /etc/systemd/system/ssh.service.d/10-pwlab.conf
 
 # --- Zabbix agent 2 + patchsight user parameters -----------------------------
 COPY agent/ /usr/local/lib/patchsight/
+COPY --from=docker-info /pw-docker-info /usr/local/lib/patchsight/pw-docker-info
 RUN mv /usr/local/lib/patchsight/patchsight.conf /etc/zabbix/zabbix_agent2.d/patchsight.conf \
  && chown -R root:root /usr/local/lib/patchsight && chmod 0755 /usr/local/lib/patchsight/*.sh \
  && test -x /usr/local/lib/patchsight/pw-compress.sh \
@@ -91,10 +103,12 @@ RUN chmod 0755 /usr/local/sbin/pw-lab-* /usr/local/sbin/pw-stacks-up \
  && if [ "${WITH_DOCKER}" = 1 ]; then \
       mkdir -p /etc/docker /etc/patchsight \
       && echo '{"insecure-registries":["registry:5000"],"dns":["10.77.42.1"]}' > /etc/docker/daemon.json \
-      # INSECURE LEGACY proxy path, kept so the lab tests cover it; the secure path is pw-docker-info
-      && echo 'tcp://127.0.0.1:2375' > /etc/patchsight/docker-host \
-      && systemctl enable docker pw-stacks-up.service; \
-    else rm -rf /opt/docker; fi
+      # Docker items through the PatchSight Docker info service (unix socket, zabbix only), as in production.
+      # No generic Docker socket proxy and no /etc/patchsight/docker-host.
+      && chmod 0755 /usr/local/lib/patchsight/pw-docker-info \
+      && mv /usr/local/lib/patchsight/pw-docker-info.socket /usr/local/lib/patchsight/pw-docker-info.service /etc/systemd/system/ \
+      && systemctl enable docker pw-docker-info.socket pw-stacks-up.service; \
+    else rm -rf /opt/docker /usr/local/lib/patchsight/pw-docker-info; fi
 
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]

@@ -47,6 +47,8 @@ type reportHost struct {
 	TruncatedItems []string `json:"truncated_items"`
 	StaleItems     []string `json:"stale_items"`
 	ScanLimits     []string `json:"scan_limits"`
+	// UnreadablePaths: paths the agent could not read (no permission). Not scanned, never clean.
+	UnreadablePaths []string `json:"unreadable_paths"`
 }
 
 type reportSummary struct {
@@ -195,7 +197,10 @@ func (s *Server) buildHostReport(ctx context.Context, sc store.Scope, host store
 		Findings: []reportFinding{}, Packages: []reportPackage{}, Assessments: []reportAssessment{}, Facts: []reportFact{}, PackageChanges: []reportChange{}, Limits: []string{}}
 	rep.Host = reportHost{Name: host.Name, OS: host.OS.Pretty, IPs: nonNil(host.IPs), Type: host.TypeLabel(), RebootRequired: host.RebootRequired,
 		LastReport: host.ReportedAt, LastScan: host.ScannedAt, Scanned: host.Scanned, ScanFailed: host.ScanFailed,
-		TruncatedItems: nonNil(host.TruncatedItems), StaleItems: nonNil(host.StaleItems), ScanLimits: nonNil(host.ScanLimits)}
+		TruncatedItems: nonNil(host.TruncatedItems), StaleItems: nonNil(host.StaleItems), ScanLimits: nonNil(host.ScanLimits), UnreadablePaths: []string{}}
+	for _, u := range host.Unreadable {
+		rep.Host.UnreadablePaths = append(rep.Host.UnreadablePaths, u.Path)
+	}
 	if !host.Scanned {
 		rep.Limits = append(rep.Limits, "findings: the host has no scan yet, so no findings do not mean clean")
 	}

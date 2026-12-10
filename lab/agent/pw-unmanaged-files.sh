@@ -2,7 +2,7 @@
 # patchsight.unmanaged.files  -- ZABBIX-KEYS "unmanaged-files" v1
 #   <path>        one per line
 #
-# Software that sits outside the package manager (dpkg, rpm, or pacman on Arch Linux) and therefore outside
+# Software that sits outside the package manager (dpkg, rpm, pacman on Arch Linux, or apk on Alpine Linux) and therefore outside
 # the CVE scan:
 #   /opt/*, /srv/*, /var/www/*, /var/opt/*
 #                                     top-level entries (a "lost+found" directory is skipped)
@@ -23,8 +23,17 @@
 # with the line "@truncated".
 #
 # A directory entry the unprivileged user cannot read (root-only /opt/containerd) is
-# listed as a candidate (unreadable = treat as non-empty); an unreadable scanned directory
-# itself fails the run.
+# listed as a candidate (unreadable = treat as non-empty) and also reported as
+# "@unreadable <path>" (no read permission, so its content was not looked at). A scanned
+# directory that is unreadable itself is reported the same way and its part of the list is
+# missing. These lines come after the header and the paths. PatchSight shows them as "not
+# scanned (no read permission)": never as clean. At most 200 of them are printed.
+# Optional root helper (off by default): when the file /etc/patchsight/root-helper.enabled
+# exists, the entries of /opt, /srv, /var/www and /var/opt that the zabbix user cannot read
+# are looked up through "sudo -n /usr/local/lib/patchsight/pw-root-read.sh" (fixed read-only
+# script, see docs/INSTALL.md, "Root helper"). An entry that the helper could check is no
+# "@unreadable" line any more (an empty one is dropped, a non-empty one is a candidate). If the
+# helper is missing or fails, the "@unreadable" line stays.
 # Read-only, runs as the unprivileged zabbix user. One dpkg-query -S call for
 # all candidates (rpm -qf per candidate on an RPM host). Failure exits non-zero (item "unsupported"); an empty list
 # means "nothing found", never "could not check".
@@ -33,28 +42,71 @@ export LC_ALL=C
 MAX=200
 
 cand=()
+unread=()
+declare -A skip=() hdirs=() hents=()
+helper_state=new   # new | ok | none
 tmp=$(mktemp)
 errf=$(mktemp)
 trap 'rm -f -- "$tmp" "$errf"' EXIT
 # PW_ROOT moves the scanned directories for the test (lab/scripts/test-pw-unmanaged-files.sh);
 # candidates are recorded without it.
 root=${PW_ROOT:-}
-# A find that fails fails the run: a process substitution would swallow the error and the
-# candidate would be left out. One exception: `! -empty` has to open each directory entry
-# to look inside, and that fails for an entry the zabbix user must not read (root-only
+# A find that fails fails the run, except for "Permission denied": a process substitution would
+# swallow the error and the candidate would be left out. `! -empty` has to open each directory
+# entry to look inside, and that fails for an entry the zabbix user must not read (root-only
 # /opt/containerd). Such an entry is listed anyway (unreadable = treat as non-empty), so it
-# goes through the package ownership check and is reported if unowned. That is only accepted
-# when the scanned directory itself could be read (checked first) and every stderr line is
-# a "Permission denied" (depth-1 entries are all find can fail on then).
+# goes through the package ownership check and is reported if unowned, and its path is noted
+# as unreadable (unread). A scanned directory that cannot be read at all is noted the same way.
+# Every other stderr line of find is an error and fails the run.
+note_unread() { unread+=("${1#"$root"}"); }
+# Ask the root helper once (only when the owner switched it on). It prints "@dir <dir>" for each
+# directory it listed and the non-empty or non-directory entries below it.
+helper_load() {
+  [ "$helper_state" = new ] || return 0
+  helper_state=none
+  [ -e "${PW_ROOT_HELPER_FLAG:-/etc/patchsight/root-helper.enabled}" ] || return 0
+  local out line hdr=0
+  if [ -n "${PW_ROOT_HELPER:-}" ]; then out=$(timeout 30 "$PW_ROOT_HELPER" 2>/dev/null) || return 0
+  else out=$(timeout 30 sudo -n /usr/local/lib/patchsight/pw-root-read.sh 2>/dev/null) || return 0; fi
+  while IFS= read -r line; do
+    if [ "$hdr" -eq 0 ]; then [ "$line" = '#pw-v1 root-read' ] || return 0; hdr=1; continue; fi
+    case "$line" in
+      "@dir "/*) hdirs["${line#@dir }"]=1 ;;
+      /*) hents["$line"]=1 ;;
+    esac
+  done <<<"$out"
+  [ "$hdr" -eq 1 ] && helper_state=ok
+  return 0
+}
+# helper_decides <entry>: 0 = the helper looked inside, the answer is in hents; 1 = ask nobody
+helper_decides() {
+  local e=$1 dir
+  dir=${e%/*}
+  case "$dir" in /opt|/srv|/var/www|/var/opt) ;; *) return 1 ;; esac
+  helper_load
+  [ "$helper_state" = ok ] && [ -n "${hdirs[$dir]:-}" ]
+}
 add() {
   local p rc=0 line
-  ls -A -- "$1" >/dev/null 2>"$errf" || { echo "cannot read $1" >&2; exit 1; }
+  ls -A -- "$1" >/dev/null 2>"$errf" || {
+    case "$(cat "$errf")" in *": Permission denied") note_unread "$1"; return 0 ;; esac
+    echo "cannot read $1" >&2; exit 1
+  }
   find "$@" -print0 >"$tmp" 2>"$errf" || rc=$?
   if [ "$rc" -ne 0 ]; then
     while IFS= read -r line; do
-      case "$line" in *": Permission denied") ;; *) echo "find failed ($1): $line" >&2; exit 1 ;; esac
+      case "$line" in
+        "find: '"*"': Permission denied")
+          p=${line#"find: '"}; p=${p%"': Permission denied"}
+          if helper_decides "${p#"$root"}"; then
+            [ -n "${hents[${p#"$root"}]:-}" ] || skip["${p#"$root"}"]=1   # the helper saw it: empty
+          else
+            note_unread "$p"
+          fi ;;
+        *) echo "find failed ($1): $line" >&2; exit 1 ;;
+      esac
     done <"$errf"
-    [ "$rc" -eq 1 ] && [ -s "$errf" ] || { echo "find failed ($1)" >&2; exit 1; }
+    if [ "$rc" -ne 1 ] || [ ! -s "$errf" ]; then echo "find failed ($1)" >&2; exit 1; fi
   fi
   while IFS= read -r -d '' p; do cand+=("${p#"$root"}"); done <"$tmp"
 }
@@ -67,6 +119,16 @@ done
 for d in /usr/local/lib /usr/local/share; do
   if [ -d "$root$d" ]; then add "$root$d" -mindepth 1 -maxdepth 1 -type d ! -empty; fi
 done
+# The "@unreadable" lines of the host (sanitised, at most 200, sorted), printed after the header.
+print_unread() {
+  local u n=0
+  [ "${#unread[@]}" -gt 0 ] || return 0
+  while IFS= read -r u; do
+    n=$((n + 1))
+    if [ "$n" -gt "$MAX" ]; then printf '@truncated\n'; break; fi
+    printf '@unreadable %s\n' "${u//[^A-Za-z0-9._+\/@-]/_}"
+  done < <(printf '%s\n' "${unread[@]}" | sort -u)
+}
 
 # Programs in /home, /root and the temporary folders. Errors are ignored here on purpose (unreadable folders
 # of other users are normal); a find that runs out of time marks the list as cut.
@@ -93,11 +155,11 @@ rscan() {
 }
 HOMEDIR=/home   # written without the trailing slash on purpose (public export leak scan)
 for d in "$root$HOMEDIR"/* "$root/root" "$root/tmp" "$root/var/tmp" "$root/dev/shm"; do rscan "$d"; done
-if [ "${#cand[@]}" -eq 0 ]; then printf '#pw-v1 unmanaged-files\n'; exit 0; fi
+if [ "${#cand[@]}" -eq 0 ]; then printf '#pw-v1 unmanaged-files\n'; print_unread; exit 0; fi
 
 # Which of the paths does a package own? On a dpkg host one dpkg-query -S call; on an Arch Linux host one
 # `pacman -Qo` call (an owned path reads "<path> is owned by <package> <version>", exit 1 = some not
-# owned); on an RPM host one `rpm -qf` call per path (a path with several owners prints several lines, so
+# owned); on an Alpine host one pass over /lib/apk/db/installed; on an RPM host one `rpm -qf` call per path (a path with several owners prints several lines, so
 # the lines of one call could not be matched to the paths). Failing to read the package database fails
 # the run.
 declare -A owned=()
@@ -125,8 +187,30 @@ mark_owned() {
     while IFS= read -r line; do
       case "$line" in /*" is owned by "*) owned["${line%% is owned by *}"]=1 ;; esac
     done <<<"$out"
+  elif [ -e "${PW_APK_DB:-/lib/apk/db/installed}" ]; then
+    # Alpine Linux: one pass over the apk database (stanzas of "F:<dir>" and "R:<file>" lines; the
+    # paths have no leading slash). A directory entry owns the directory and its parents, a file entry
+    # the file. apk is never started. Needs no root: the database is readable for every user.
+    local out line
+    out=$(awk '
+      FNR == NR { want[$0] = 1; next }
+      /^F:/ {
+        dir = substr($0, 3); d = dir
+        while (d != "") {
+          if (("/" d) in want) print "/" d
+          if (match(d, /\/[^\/]*$/)) d = substr(d, 1, RSTART - 1); else d = ""
+        }
+        next
+      }
+      /^R:/ {
+        f = (dir == "") ? substr($0, 3) : dir "/" substr($0, 3)
+        if (("/" f) in want) print "/" f
+      }
+      /^$/ { dir = "" }
+    ' <(printf '%s\n' "$@") "${PW_APK_DB:-/lib/apk/db/installed}" 2>/dev/null) || { echo "apk database not readable" >&2; exit 1; }
+    while IFS= read -r line; do [ -z "$line" ] || owned["$line"]=1; done <<<"$out"
   else
-    echo "neither dpkg-query, rpm nor pacman found" >&2
+    echo "neither dpkg-query, rpm, pacman nor the apk database found" >&2
     exit 1
   fi
 }
@@ -140,6 +224,7 @@ rn=0
 cut=$rtrunc
 for p in "${cand[@]}"; do
   [ -z "${owned[$p]:-}" ] || continue
+  [ -z "${skip[$p]:-}" ] || continue
   case "$p" in /usr/local/lib/patchsight|/usr/local/lib/patchsight/*) continue ;; esac
   if [ -n "${risky[$p]:-}" ]; then
     rn=$((rn + 1))
@@ -152,3 +237,4 @@ for p in "${cand[@]}"; do
   printf '%s\n' "${p//[^A-Za-z0-9._+\/@-]/_}"
 done
 if [ "$cut" -eq 1 ]; then printf '@truncated\n'; fi
+print_unread

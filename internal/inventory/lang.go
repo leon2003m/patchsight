@@ -91,6 +91,9 @@ type LangScan struct {
 	// scanner (metadata only). They have no advisory source: never covered.
 	Plugins  []AppPlugin
 	Rejected int
+	// Unreadable: directories or files the host scanner could not read ("@unreadable <path>"
+	// lines after the header). Not scanned, never clean.
+	Unreadable []string
 }
 
 // AppPlugin is one plugin, theme or module of a web application found on a host, deduplicated by
@@ -134,7 +137,19 @@ func ParseLang(s string) (LangScan, error) {
 	}
 	body := parts[0]
 	if len(parts) == 4 {
-		body += "\n" + parts[3]
+		var rows []string
+		for _, line := range strings.Split(parts[3], "\n") {
+			if p, ok := strings.CutPrefix(line, "@unreadable "); ok {
+				if len(l.Unreadable) < MaxUnreadable && len(p) <= maxLangPath && reLangPath.MatchString(p) {
+					l.Unreadable = append(l.Unreadable, p)
+				} else {
+					l.Truncated = true // a marker that is too many or invalid: part of the gap list is lost
+				}
+				continue
+			}
+			rows = append(rows, line)
+		}
+		body += "\n" + strings.Join(rows, "\n")
 	}
 	seen := map[[4]string]bool{}
 	r, err := parse(body, "lang", 5, func(f []string) (LangPackage, bool) {

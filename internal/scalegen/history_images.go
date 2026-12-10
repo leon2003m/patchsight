@@ -151,7 +151,9 @@ func seedImages(ctx context.Context, st *store.Store, r *rand.Rand, hosts []*see
 		if _, err := tx.ExecContext(ctx, `DELETE FROM container_deploy`); err != nil {
 			return err
 		}
-		ins, err := tx.PrepareContext(ctx, `INSERT INTO container_deploy(host_id, container, digest_id, image_ref, from_at, from_after, to_at, to_after, prev_digest_id) VALUES (?,?,?,?,?,?,?,?,?)`)
+		// The generated images are scanned through the reference of each host, so
+		// every deployment is proven (as migration 0175 sets it for old data).
+		ins, err := tx.PrepareContext(ctx, `INSERT INTO container_deploy(host_id, container, digest_id, image_ref, from_at, from_after, to_at, to_after, prev_digest_id, proven) VALUES (?,?,?,?,?,?,?,?,?,1)`)
 		if err != nil {
 			return err
 		}

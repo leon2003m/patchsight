@@ -1,18 +1,24 @@
 # Release: on a tag vX.Y.Z, run `make check`, build the image with SBOM and provenance, push it to ghcr.io
-# as X.Y.Z and latest, and create the GitHub release from the annotated tag message. linux/amd64 only. Only shell steps: no third-party actions, no Node.js.
+# as X.Y.Z (and as latest when it is the highest release; only for a tag on main), and create the GitHub release from the annotated tag message. linux/amd64 only. Only shell steps: no third-party actions, no Node.js.
 name: Release
 
 on:
   push:
     tags: ["v*"]
 
+# Read-only by default. Only the image job, which publishes, gets write access.
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+env:
+  # golang 1.27.5 (multi-arch index digest). Bump on purpose: docker buildx imagetools inspect golang:<version>.
+  GO_IMAGE: golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     timeout-minutes: 120
     steps:
       - name: Check out
@@ -30,14 +36,23 @@ jobs:
           set -eu
           goversion="$(awk '/^go [0-9]/ {print $2; exit}' src/go.mod)"
           echo "Go version from go.mod: $goversion"
+          # The image is pinned by digest. Bump GO_IMAGE together with the go line of go.mod.
+          case "$GO_IMAGE" in
+            "golang:${goversion}@sha256:"*) ;;
+            *) echo "GO_IMAGE $GO_IMAGE does not match go $goversion in go.mod" >&2; exit 1 ;;
+          esac
           docker run --rm -v "$PWD/src:/src" -w /src \
             -e GOFLAGS=-mod=vendor -e CGO_ENABLED=0 \
-            "golang:${goversion}" \
-            sh -c 'git config --global --add safe.directory /src && make sec-tools && make check RACE='
+            "$GO_IMAGE" \
+            sh -c 'git config --global --add safe.directory /src && make sec-tools && make vendor-check && make check RACE='
 
   image:
     needs: check
     runs-on: ubuntu-latest
+    # packages: push to ghcr.io. contents: create the GitHub release.
+    permissions:
+      contents: write
+      packages: write
     timeout-minutes: 30
     steps:
       - name: Check out
@@ -47,8 +62,20 @@ jobs:
           set -eu
           auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
           git -c "http.extraHeader=$auth" clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" src
-          git -C src -c "http.extraHeader=$auth" fetch --quiet --depth=1 origin "+$GITHUB_REF:$GITHUB_REF"
+          # Full history (no --depth): the next step compares the tag with main and with the other tags.
+          git -C src -c "http.extraHeader=$auth" fetch --quiet --tags origin "+$GITHUB_REF:$GITHUB_REF" \
+            "+refs/heads/main:refs/remotes/origin/main"
           git -C src checkout --quiet "$GITHUB_SHA"
+
+      - name: Check that the tag is on main
+        run: |
+          set -eu
+          cd src
+          # Publish only a released commit: a tag on a side branch or on an unmerged commit stops here.
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "tag $GITHUB_REF_NAME ($GITHUB_SHA) is not on main: no release" >&2
+            exit 1
+          fi
 
       - name: Log in to ghcr.io
         env:
@@ -67,11 +94,23 @@ jobs:
           esac
           owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
           image="ghcr.io/$owner/patchsight"
+          # "latest" moves only to the highest vX.Y.Z tag on main. A later patch release of an older line
+          # (for example v1.4.9 after v1.5.0) and a pre-release tag do not move it back.
+          highest=$(git -C src tag -l 'v[0-9]*.[0-9]*.[0-9]*' --merged origin/main |
+            { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || [ $? -eq 1 ]; } | sort -V | tail -n 1)
+          tags="-t $image:${tag#v}"
+          if [ "$tag" = "$highest" ]; then
+            tags="$tags -t $image:latest"
+          else
+            echo "$tag is not the highest release ($highest): latest stays"
+          fi
           # SBOM and provenance attestations need the docker-container driver.
           docker buildx create --use --driver docker-container --name release >/dev/null
+          # $tags is split on purpose: it holds only -t options with image names (no spaces).
+          # shellcheck disable=SC2086
           docker buildx build --platform linux/amd64 --sbom=true --provenance=mode=max \
             --build-arg "VERSION=${tag#v}" \
-            -f src/Dockerfile -t "$image:${tag#v}" -t "$image:latest" --push src
+            -f src/Dockerfile $tags --push src
 
       - name: GitHub release
         env:

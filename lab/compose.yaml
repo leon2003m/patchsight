@@ -151,6 +151,8 @@ services:
     build:
       context: .
       dockerfile: targets/Dockerfile
+      additional_contexts:
+        src: ..   # repository root, for cmd/pw-docker-info
       args:
         BASE_IMAGE: debian:13.7-slim
         ZBX_RELEASE_URL: https://repo.zabbix.com/zabbix/8.0/release/debian/pool/main/z/zabbix-release/zabbix-release_latest_8.0+debian13_all.deb
@@ -167,6 +169,8 @@ services:
     build:
       context: .
       dockerfile: targets/Dockerfile
+      additional_contexts:
+        src: ..   # repository root, for cmd/pw-docker-info
       args:
         BASE_IMAGE: debian:12.15-slim
         WITH_APPS: "1"
@@ -180,6 +184,8 @@ services:
     build:
       context: .
       dockerfile: targets/Dockerfile
+      additional_contexts:
+        src: ..   # repository root, for cmd/pw-docker-info
       args:
         BASE_IMAGE: ubuntu:24.04
         ZBX_RELEASE_URL: https://repo.zabbix.com/zabbix/8.0/release/ubuntu/pool/main/z/zabbix-release/zabbix-release_latest_8.0+ubuntu24.04_all.deb

@@ -57,7 +57,7 @@ func containerListOrder(sort string, desc bool) string {
 		o = "c.state " + dir
 	case "scan":
 		o = `(CASE WHEN c.skip_reason<>'' OR c.scan_ref='' THEN 5 WHEN s.ok=1 THEN (CASE WHEN s.limits<>'' THEN 1 ELSE 0 END)
- WHEN s.ok=0 THEN 3 ELSE 2 END) ` + dir
+ WHEN s.ok=0 OR COALESCE(rr.error,'')<>'' THEN 3 ELSE 2 END) ` + dir
 	case "findings":
 		o = "findings " + dir
 	default:
@@ -91,9 +91,9 @@ func (s *Store) ContainerListScoped(ctx context.Context, sc Scope, f ContainerLi
 	var err error
 	out.Rows, err = queryAll(ctx, s.db, `
 SELECT c.host,c.name,c.compose_project,c.state,c.image_ref,c.image_digest,c.scan_ref,c.skip_reason,c.stale_since,
-  COALESCE(s.ok,-1), COALESCE(s.limits,''), COALESCE(s.error,''),
+  `+ctrScanOK+`, COALESCE(s.limits,''), `+ctrScanErr+`,
   COALESCE((SELECT SUM(n) FROM digest_counts d WHERE d.digest=c.image_digest AND s.ok=1),0) AS findings
-FROM containers c LEFT JOIN image_scans s ON s.digest=c.image_digest AND c.scan_ref<>''`+where+ // #nosec G202 -- constant fragments, values bound
+FROM containers c `+ctrScanJoin+where+ // #nosec G202 -- constant fragments, values bound
 		` ORDER BY `+containerListOrder(f.Sort, f.Desc)+` LIMIT ?3 OFFSET ?4`,
 		func(r *sql.Rows, v *ContainerListRow) error {
 			if err := r.Scan(&v.Host, &v.Name, &v.Compose, &v.State, &v.Ref, &v.Digest, &scanRef, &skip, &v.StaleSince, &ok, &limits, &errmsg, &v.Findings); err != nil {
@@ -156,13 +156,16 @@ func (s *Store) ImageDetailScoped(ctx context.Context, sc Scope, digest, sort st
 	refs := map[string]bool{}
 	pairs := map[[2]string]bool{}
 	var scanRef, skip string
-	cs, err := queryAll(ctx, s.db, `SELECT c.host,c.name,c.compose_project,c.state,c.stale_since,c.image_ref,c.scan_ref,c.skip_reason FROM containers c
+	proven := false // a container in scope counts (ref_ok): only then the results of the digest apply
+	cs, err := queryAll(ctx, s.db, `SELECT c.host,c.name,c.compose_project,c.state,c.stale_since,c.image_ref,c.scan_ref,c.skip_reason,c.ref_ok FROM containers c
  WHERE c.image_digest=?2 AND `+hostScopeSQL("c.host", "?1")+` ORDER BY c.host, c.name`, // #nosec G202 -- constant fragment, values bound
 		func(r *sql.Rows, v *ContainerUse) error {
 			var ref, sref, sk string
-			if err := r.Scan(&v.Host, &v.Name, &v.Compose, &v.State, &v.StaleSince, &ref, &sref, &sk); err != nil {
+			var rok int
+			if err := r.Scan(&v.Host, &v.Name, &v.Compose, &v.State, &v.StaleSince, &ref, &sref, &sk, &rok); err != nil {
 				return err
 			}
+			proven = proven || rok == 1
 			hosts[v.Host] = true
 			if !refs[ref] {
 				refs[ref] = true
@@ -188,6 +191,9 @@ func (s *Store) ImageDetailScoped(ctx context.Context, sc Scope, digest, sort st
 	}
 	if err != nil {
 		return d, err
+	}
+	if !proven { // the stored results of the digest are not proven for this scope
+		ok, limits, errmsg, d.ScannedAt, d.DBVersion = ImageRefUnproven, "", "", "", ""
 	}
 	d.Scan, d.Reason, d.Limits = imageScanState(skip, scanRef, ok, limits, errmsg)
 	if d.Scan != ImageScanned && d.Scan != ImageLimited {

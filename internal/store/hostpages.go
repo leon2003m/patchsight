@@ -152,7 +152,7 @@ func (s *Store) hostFindCTE() string {
   AND a.id=(SELECT MAX(x.id) FROM assessments x WHERE x.host=a.host AND x.image=a.image AND x.vuln_id=a.vuln_id)
 ), ct AS MATERIALIZED (
  SELECT c.name AS name, c.image_digest AS dg, ` + containerRepoSQL("c") + ` AS repo FROM containers c
- JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1 WHERE c.host=?1 AND c.scan_ref<>''
+ JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1 WHERE c.host=?1 AND c.ref_ok=1
 ), f AS (
  SELECT CASE g.ecosystem WHEN 'deb' THEN 'os' WHEN ?5 THEN 'php' ELSE 'lang' END AS src, '' AS cont, '' AS repo, g.ecosystem AS eco,
   g.vuln_id AS vuln, g.pkg AS pkg, g.installed AS installed, g.fixed_version AS fixed, g.severity AS severity, g.sevrank AS sevrank,
@@ -451,6 +451,8 @@ const (
 	OriginUnmanaged  = "unmanaged"
 	OriginLanguage   = "language"
 	OriginPHP        = "php"
+	// OriginSandboxed filters the snaps, flatpaks and AppImages.
+	OriginSandboxed = "sandboxed"
 )
 
 // Sort keys of HostSoftwareFilter.
@@ -567,7 +569,7 @@ const hostSoftCTE = `WITH cur AS MATERIALIZED (
  SELECT a.vuln_id AS v FROM assessments a WHERE a.host=?1 AND a.image='' AND a.state='not_affected' AND a.expires_at>?2
   AND a.id=(SELECT MAX(x.id) FROM assessments x WHERE x.host=a.host AND x.image=a.image AND x.vuln_id=a.vuln_id)
 ), hh AS MATERIALIZED (
- SELECT origin_state, files_state, procs_state, lang_state, EXISTS(SELECT 1 FROM scan_state WHERE host=?1 AND ok=1) AS scanned FROM hosts WHERE name=?1
+ SELECT origin_state, files_state, procs_state, lang_state, sandboxed_state, EXISTS(SELECT 1 FROM scan_state WHERE host=?1 AND ok=1) AS scanned FROM hosts WHERE name=?1
 ), fc AS MATERIALIZED (
  SELECT ecosystem AS eco, pkg, COUNT(DISTINCT vuln_id) AS n,
   MIN(CASE severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END) AS worst,
@@ -640,6 +642,12 @@ const hostSoftCTE = `WITH cur AS MATERIALIZED (
  -- plugins, themes and modules of web applications: no advisory source exists, so never scanned
  SELECT 'plugin', p.slug, p.version, 'Plugin of ' || p.app, '', p.path, '', 0, 0, 5, 'php', '', '', 0
  FROM app_plugins p WHERE p.host=?1 AND (SELECT lang_state FROM hh)='ok'
+ UNION ALL
+ -- snaps, flatpaks and AppImages: no product match, so never scanned (not covered, never clean)
+ SELECT 'sandbox', a.name, a.version,
+  CASE a.kind WHEN 'snap' THEN 'Snap' WHEN 'flatpak' THEN 'Flatpak' ELSE 'AppImage' END || CASE WHEN a.origin<>'' THEN ' ' || a.origin ELSE '' END,
+  '', a.path, '', 0, 0, 5, 'sandbox', '', '', 0
+ FROM sandboxed_apps a WHERE a.host=?1 AND (SELECT sandboxed_state FROM hh)='ok'
 ), s1 AS (
  SELECT s0.*, CASE WHEN kg<>'' THEN ROW_NUMBER() OVER (PARTITION BY kg ORDER BY (name GLOB 'linux-image-[0-9]*' OR name GLOB 'linux-image-unsigned-[0-9]*' OR name GLOB 'proxmox-kernel-[0-9]*' OR name GLOB 'pve-kernel-[0-9]*') DESC, name) ELSE 1 END AS rn,
   CASE WHEN kg<>'' THEN COUNT(*) OVER (PARTITION BY kg) ELSE 1 END AS nb,
@@ -665,6 +673,8 @@ func (f HostSoftwareFilter) where(args []any) (string, []any) {
 		c = append(c, `kind IN ('pypi','npm','composer')`)
 	case OriginPHP:
 		c = append(c, `kind IN ('php','plugin')`)
+	case OriginSandboxed:
+		c = append(c, `kind='sandbox'`)
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		if r := []rune(q); len(r) > maxQueryRunes {
@@ -733,14 +743,14 @@ func (s *Store) HostSoftwareCountsScoped(ctx context.Context, sc Scope, host str
 		}
 		return nil, err
 	}
-	var all, upg, out, unm, lang, php sql.NullInt64
+	var all, upg, out, unm, lang, php, sbx sql.NullInt64
 	err := s.q().QueryRowContext(ctx, hostSoftCTE+` SELECT COUNT(*), SUM(kind IN ('dist','outside') AND upd<>''), SUM(kind='outside'), SUM(kind IN ('file','proc','kmod')),
- SUM(kind IN ('pypi','npm','composer')), SUM(kind IN ('php','plugin')) FROM s`, s.hostSoftArgs(host, covered)...).Scan(&all, &upg, &out, &unm, &lang, &php) // #nosec G202 -- constant fragments
+ SUM(kind IN ('pypi','npm','composer')), SUM(kind IN ('php','plugin')), SUM(kind='sandbox') FROM s`, s.hostSoftArgs(host, covered)...).Scan(&all, &upg, &out, &unm, &lang, &php, &sbx) // #nosec G202 -- constant fragments
 	if err != nil {
 		return nil, err
 	}
 	return []OriginCount{{OriginAll, int(all.Int64)}, {OriginUpgradable, int(upg.Int64)}, {OriginOutside, int(out.Int64)},
-		{OriginUnmanaged, int(unm.Int64)}, {OriginLanguage, int(lang.Int64)}, {OriginPHP, int(php.Int64)}}, nil
+		{OriginUnmanaged, int(unm.Int64)}, {OriginLanguage, int(lang.Int64)}, {OriginPHP, int(php.Int64)}, {OriginSandboxed, int(sbx.Int64)}}, nil
 }
 
 // ---- tab counts, assessments, proposals ----
@@ -770,9 +780,9 @@ SELECT
  (SELECT COUNT(*) FROM finding_groups g WHERE g.host=?1 AND NOT EXISTS(SELECT 1 FROM cur WHERE im='' AND v=g.vuln_id)
    AND NOT (g.hasfix=0 AND ?3<>'' AND g.first_seen<>'' AND g.first_seen<?3))
  + (SELECT COALESCE(SUM(d.crit+d.high+d.med+d.low+d.unk),0) FROM containers c JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1
-     JOIN image_summary d ON d.digest=c.image_digest WHERE c.host=?1 AND c.scan_ref<>'')
+     JOIN image_summary d ON d.digest=c.image_digest WHERE c.host=?1 AND c.ref_ok=1)
  - (SELECT COUNT(*) FROM containers c JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1
-     JOIN cur ON cur.im<>'' AND cur.im=`+containerRepoSQL("c")+` JOIN image_findings i ON i.digest=c.image_digest AND i.vuln_id=cur.v WHERE c.host=?1 AND c.scan_ref<>''),
+     JOIN cur ON cur.im<>'' AND cur.im=`+containerRepoSQL("c")+` JOIN image_findings i ON i.digest=c.image_digest AND i.vuln_id=cur.v WHERE c.host=?1 AND c.ref_ok=1),
  0,
  (SELECT COUNT(*) FROM containers WHERE host=?1),
  (SELECT COUNT(*) FROM host_facts WHERE host=?1) + (SELECT COUNT(*) FROM cur)`, host, s.nowStr(), s.parkCutoff()).
@@ -806,9 +816,9 @@ func (s *Store) HostAssessmentsScoped(ctx context.Context, sc Scope, host string
 	return queryAll(ctx, s.q(), `
 SELECT a.vuln_id, a.image, a.justification, a.note, a.actor, a.created_at, a.expires_at,
  COALESCE(CASE WHEN a.image='' THEN (SELECT g.severity FROM finding_groups g WHERE g.host=a.host AND g.vuln_id=a.vuln_id ORDER BY g.sevrank LIMIT 1)
-               ELSE (SELECT i.severity FROM containers c JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1 JOIN image_findings i ON i.digest=c.image_digest WHERE c.host=a.host AND c.scan_ref<>'' AND `+containerRepoSQL("c")+`=a.image AND i.vuln_id=a.vuln_id ORDER BY i.sevrank LIMIT 1) END, ''),
+               ELSE (SELECT i.severity FROM containers c JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1 JOIN image_findings i ON i.digest=c.image_digest WHERE c.host=a.host AND c.ref_ok=1 AND `+containerRepoSQL("c")+`=a.image AND i.vuln_id=a.vuln_id ORDER BY i.sevrank LIMIT 1) END, ''),
  COALESCE(CASE WHEN a.image='' THEN (SELECT g.pkg FROM finding_groups g WHERE g.host=a.host AND g.vuln_id=a.vuln_id ORDER BY g.sevrank LIMIT 1)
-               ELSE (SELECT i.pkg FROM containers c JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1 JOIN image_findings i ON i.digest=c.image_digest WHERE c.host=a.host AND c.scan_ref<>'' AND `+containerRepoSQL("c")+`=a.image AND i.vuln_id=a.vuln_id ORDER BY i.sevrank LIMIT 1) END, '')
+               ELSE (SELECT i.pkg FROM containers c JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1 JOIN image_findings i ON i.digest=c.image_digest WHERE c.host=a.host AND c.ref_ok=1 AND `+containerRepoSQL("c")+`=a.image AND i.vuln_id=a.vuln_id ORDER BY i.sevrank LIMIT 1) END, '')
 FROM assessments a WHERE a.host=?1 AND a.state='not_affected' AND a.expires_at>?2
  AND a.id=(SELECT MAX(x.id) FROM assessments x WHERE x.host=a.host AND x.image=a.image AND x.vuln_id=a.vuln_id)
 ORDER BY a.created_at DESC, a.vuln_id`,
@@ -867,8 +877,8 @@ func (s *Store) HostContainersScoped(ctx context.Context, sc Scope, host string)
 	}
 	rows, err := queryAll(ctx, s.q(), `
 SELECT c.name,c.image_ref,c.image_digest,c.compose_project,c.state,c.scan_ref,c.skip_reason,
-  COALESCE(s.ok,-1), COALESCE(s.error,''), COALESCE(s.limits,''), COALESCE(s.source,''), c.stale_since
-FROM containers c LEFT JOIN image_scans s ON s.digest=c.image_digest AND c.scan_ref<>''
+  `+ctrScanOK+`, `+ctrScanErr+`, COALESCE(s.limits,''), COALESCE(s.source,''), c.stale_since
+FROM containers c `+ctrScanJoin+`
 WHERE c.host=? ORDER BY c.name`,
 		func(r *sql.Rows, v *row) error {
 			c := &v.Container
@@ -887,7 +897,7 @@ WITH cur AS MATERIALIZED (
  SELECT a.image AS im, a.vuln_id AS v FROM assessments a WHERE a.host=?1 AND a.image<>'' AND a.state='not_affected' AND a.expires_at>?2
   AND a.id=(SELECT MAX(x.id) FROM assessments x WHERE x.host=a.host AND x.image=a.image AND x.vuln_id=a.vuln_id)
 )
-SELECT c.name, i.sevrank, COUNT(*) FROM containers c JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1 JOIN image_findings i ON i.digest=c.image_digest WHERE c.host=?1 AND c.scan_ref<>''
+SELECT c.name, i.sevrank, COUNT(*) FROM containers c JOIN image_scans sc ON sc.digest=c.image_digest AND sc.ok=1 JOIN image_findings i ON i.digest=c.image_digest WHERE c.host=?1 AND c.ref_ok=1
  AND NOT (`+containerRepoSQL("c")+`<>'' AND EXISTS(SELECT 1 FROM cur WHERE im=`+containerRepoSQL("c")+` AND v=i.vuln_id)) GROUP BY c.name, i.sevrank`,
 		func(r *sql.Rows, c *cnt) error { return r.Scan(&c.cont, &c.rank, &c.n) }, host, s.nowStr())
 	if err != nil {

@@ -217,6 +217,11 @@ type VendorCVEStats struct {
 	NewestTry string
 	LastError string // error of the newest failed try, "" = none
 	ErrorAt   string // time of that try
+	// FailedOldestOK is the oldest last_ok among the failed CVEs that worked once ("" = none). A CVE
+	// that failed and whose last_ok is old has failed in more than one round: the refresher asks a
+	// CVE again every round, and a success would renew last_ok.
+	FailedOldestOK string // RFC3339Nano
+	FailedNeverOK  int    // failed CVEs that never worked (a new CVE and a lasting failure look the same)
 }
 
 // vendorCVEStats reads the per-CVE query state of Red Hat and Ubuntu.
@@ -237,6 +242,10 @@ func (s *Store) vendorCVEStats(ctx context.Context, q querier) (map[string]Vendo
 		}
 		if err := q.QueryRowContext(ctx, `SELECT COALESCE(error,''), COALESCE(last_try,'') FROM vendor_cve_cache
 			WHERE source=? AND error<>'' ORDER BY last_try DESC LIMIT 1`, src.key).Scan(&st.LastError, &st.ErrorAt); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if err := q.QueryRowContext(ctx, `SELECT COALESCE(MIN(CASE WHEN last_ok<>'' THEN last_ok END),''), COALESCE(SUM(last_ok=''),0)
+			FROM vendor_cve_cache WHERE source=? AND error<>''`, src.key).Scan(&st.FailedOldestOK, &st.FailedNeverOK); err != nil {
 			return nil, err
 		}
 		args := []any{src.key}

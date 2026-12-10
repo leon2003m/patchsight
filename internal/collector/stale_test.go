@@ -254,7 +254,7 @@ func TestUnsupportedGrace(t *testing.T) {
 	}
 }
 
-// No value at all, or an unsupported reboot flag with a fresh value: still unknown.
+// No value at all: still unknown, whatever the grace.
 func TestUnsupportedGraceNoValue(t *testing.T) {
 	e := newStaleEnv(t)
 	e.src.unsupported = map[string]bool{"1-" + KeyDocker: true}
@@ -262,5 +262,121 @@ func TestUnsupportedGraceNoValue(t *testing.T) {
 	_, s := e.run()
 	if s.CoverageState != store.StateUnknown {
 		t.Fatalf("unsupported without any value must be unknown: %+v", s)
+	}
+}
+
+// The reboot flag (10 minute item) times out under the nightly storage load
+// for one or two runs. The coverage stays ok; an old "1" stays, an old "0" is
+// unknown, so no kernel build is marked not booted. A longer outage is unknown.
+func TestUnsupportedGraceReboot(t *testing.T) {
+	kernels := "#pw-v1 dpkg\n" +
+		"linux-image-6.8.0-1-generic\t6.8.0-1\tamd64\tlinux\t6.8.0-1\n" +
+		"linux-image-6.8.0-2-generic\t6.8.0-2\tamd64\tlinux\t6.8.0-2\n"
+	for _, tc := range []struct {
+		val  string
+		want *bool
+	}{{"0", nil}, {"1", new(true)}} {
+		t.Run(tc.val, func(t *testing.T) {
+			e := newStaleEnv(t)
+			e.src.values["1-"+KeyDpkg] = kernels
+			e.src.values["1-"+KeyReboot] = tc.val
+			e.src.unsupported = map[string]bool{"1-" + KeyReboot: true}
+			for _, age := range []time.Duration{11 * time.Minute, 21 * time.Minute, RebootGrace} {
+				e.src.clocks["1-"+KeyReboot] = e.now.Add(-age)
+				_, s := e.run()
+				if len(s.StaleItems) != 0 || s.CoverageState != store.StateOK {
+					t.Fatalf("%v unsupported with a recent value must stay covered: %+v", age, s)
+				}
+				if (s.RebootRequired == nil) != (tc.want == nil) || (s.RebootRequired != nil && *s.RebootRequired != *tc.want) {
+					t.Fatalf("%v: reboot flag %v, want %v", age, s.RebootRequired, tc.want)
+				}
+				m, err := e.st.InactiveKernels(context.Background(), "web1")
+				if err != nil || len(m) != 0 {
+					t.Fatalf("an old flag may not mark a build not booted: %v %v", m, err)
+				}
+			}
+			e.src.clocks["1-"+KeyReboot] = e.now.Add(-RebootGrace - time.Minute)
+			_, s := e.run()
+			if !slices.Equal(s.StaleItems, []string{KeyReboot}) || s.CoverageState != store.StateUnknown || s.RebootRequired != nil {
+				t.Fatalf("beyond the grace must be unknown: %+v", s)
+			}
+		})
+	}
+}
+
+// The OS release item times out for a short time: the host keeps its OS and
+// its coverage. After UnsupportedGrace it is unknown.
+func TestUnsupportedGraceOS(t *testing.T) {
+	e := newStaleEnv(t)
+	e.src.values["1-"+KeyOS] = `{"os_type":"linux","product_name":"Debian GNU/Linux 12 (bookworm)"}`
+	e.src.unsupported = map[string]bool{"1-" + KeyOS: true}
+	e.src.clocks["1-"+KeyOS] = e.now.Add(-2 * time.Hour)
+	h, s := e.run()
+	if len(s.StaleItems) != 0 || s.CoverageState != store.StateOK || h.OS.ID != "debian" {
+		t.Fatalf("2h unsupported with a recent value must stay covered: %+v %+v", h.OS, s)
+	}
+	e.src.clocks["1-"+KeyOS] = e.now.Add(-UnsupportedGrace - time.Minute)
+	h, s = e.run()
+	if !slices.Equal(s.StaleItems, []string{KeyOS}) || s.CoverageState != store.StateUnknown || h.OS.ID != "" {
+		t.Fatalf("beyond the grace must be unknown: %+v %+v", h.OS, s)
+	}
+}
+
+// The night stall of the deployment feedback: on several hosts at once every
+// checked item times out in the same refresh. No host leaves "ok". When the
+// items stay unsupported beyond the grace, every host turns unknown.
+func TestNightStallNoFlap(t *testing.T) {
+	e := newStaleEnv(t)
+	names := []string{"web1", "web2", "web3"}
+	e.src.hosts = nil
+	e.src.unsupported = map[string]bool{}
+	for i, n := range names {
+		id := string(rune('1' + i))
+		e.src.hosts = append(e.src.hosts, zabbix.Host{ID: id, Name: n})
+		for _, k := range []string{KeyDpkg, KeyUpgradable, KeyOrigin, KeyUnmanagedFiles, KeyUnmanagedProcs, KeyDocker, KeyLang} {
+			e.src.values[id+"-"+k] = e.src.values["1-"+k]
+		}
+		e.src.values[id+"-"+KeyReboot] = "0"
+		e.src.values[id+"-"+KeyOS] = `{"os_type":"linux","product_name":"Debian GNU/Linux 12 (bookworm)"}`
+	}
+	ctx := context.Background()
+	states := func() map[string]string {
+		t.Helper()
+		if err := e.c.Once(ctx); err != nil {
+			t.Fatal(err)
+		}
+		st, err := e.st.HostStatus(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, h := range st {
+			out[h.Name] = h.CoverageState
+		}
+		return out
+	}
+	for n, st := range states() {
+		if st != store.StateOK {
+			t.Fatalf("before the stall %s is %s", n, st)
+		}
+	}
+	// The stall: every item of every host fails its run; the last good values are from the run before.
+	for id := range e.src.values {
+		e.src.unsupported[id] = true
+		e.src.clocks[id] = e.now.Add(-11 * time.Minute)
+	}
+	for n, st := range states() {
+		if st != store.StateOK {
+			t.Fatalf("one slow cycle flipped %s to %s", n, st)
+		}
+	}
+	// A real outage: the items stay unsupported beyond the grace.
+	for id := range e.src.values {
+		e.src.clocks[id] = e.now.Add(-UnsupportedGrace - time.Minute)
+	}
+	for n, st := range states() {
+		if st != store.StateUnknown {
+			t.Fatalf("a long outage must be unknown, %s is %s", n, st)
+		}
 	}
 }

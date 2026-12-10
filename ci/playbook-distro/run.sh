@@ -7,6 +7,9 @@
 # packages). The containers cannot reboot, so reboot.yml runs with test_skip_reboot=true.
 # Usage: run.sh [host-name ...]     (default: all distros of the table below)
 # Do not run it in the backup window; it is heavy (many package downloads).
+# SECURITY: the runner container gets the Docker socket of the host (-v $SOCK). Access to the socket is
+# root on the host, also with --cap-drop ALL and a read-only container. Run this only by hand on your own
+# workstation or on a dedicated or rootless Docker daemon. NEVER run it on a shared CI runner.
 set -u
 CONTAINER=${CONTAINER:-docker}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)

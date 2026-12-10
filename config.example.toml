@@ -1,13 +1,14 @@
 # patchsight example configuration. Copy to config.toml and adjust.
 # Secrets are NOT stored here: only paths of files that contain them.
 
-# RECOMMENDED: a unix socket, "unix:/run/patchsight/web.sock" (reachable only by the
-# proxy's user/group). PatchSight trusts the identity headers on this listener, so with
-# a TCP address any local process that can connect can act as any user (admin); a
-# warning is logged at startup. "127.0.0.1:8080" is the lab/dev default. Non-loopback
-# TCP is refused unless allow_nonloopback = true (only behind a firewall that admits
-# nothing but oauth2-proxy). The same applies to status_listen and mcp.listen.
-listen = "127.0.0.1:8080"
+# A unix socket (default): reachable only by the proxy's user/group. PatchSight trusts
+# the identity headers of oauth2-proxy on this listener, so a TCP address (loopback too)
+# would let any local process that can connect act as any user (admin). A TCP address is
+# therefore refused at startup unless allow_tcp_listen = true (lab/dev only; a warning is
+# logged at every start). Non-loopback TCP also needs allow_nonloopback = true (only
+# behind a firewall that admits nothing but oauth2-proxy). The same applies to mcp.listen.
+listen = "unix:/run/patchsight/web.sock"
+# allow_tcp_listen = false
 allow_nonloopback = false
 
 # External URL users see (through oauth2-proxy). Used for the Origin check on
@@ -470,6 +471,12 @@ refresh = "24h"                 # 1h..168h; a feed counts as stale after 3 x thi
 enabled = false
 # agent_max_age = "72h"         # 24h..720h; a host scan older than this makes the host not covered
 
+# Sandboxed software on the hosts: snaps, flatpak applications and AppImage files, delivered by the Zabbix item
+# patchsight.sandboxed. PatchSight connects to no host for this. With enabled = true a host without a current
+# list is not covered, and every application found counts as not covered (no product match), never "clean".
+# Off by default.
+[sandboxed]
+enabled = false
 # Kernel modules and NIC drivers from the hosts (docs/KMOD.md), delivered by the Zabbix item patchsight.kmod.
 # A module that is built outside the kernel tree (DKMS, vendor .ko) and that no package owns is shown on the
 # host as "not scanned". PatchSight connects to no host for this. Off by default.
@@ -576,6 +583,7 @@ default_expiry = "2160h"        # 90 days; between 24h and 8760h (365 days)
 enabled = false
 listen = "unix:/run/patchsight/mcp.sock"   # must differ from listen and status_listen
 allow_nonloopback = false
+# allow_tcp_listen = false      # TCP address needs true (lab only), same reason as the UI listener
 allowed_origins = []            # browser origins allowed to call it; MCP clients send no Origin
 
 # Plugins, themes and modules of web applications (WordPress, Drupal, Nextcloud, ...), reported by the lang job

@@ -66,6 +66,9 @@ type Result[T any] struct {
 	// Truncated: the agent cut the list at its cap (a "@truncated" line, the
 	// unmanaged-files and unmanaged-procs items).
 	Truncated bool
+	// Unreadable: paths the agent could not read (no permission, "@unreadable <path>"
+	// lines of the unmanaged-files item). They are not scanned and never count as clean.
+	Unreadable []string
 	// Absent: the host has no such package manager ("@absent" is the only line
 	// after the header). It is no error and no data: the other item of the pair
 	// (dpkg or rpm) is the one that counts.
@@ -223,6 +226,9 @@ type Origins struct {
 	Rejected int
 }
 
+// MaxUnreadable bounds the "@unreadable" lines kept per item and per host.
+const MaxUnreadable = 200
+
 // MaxPathRows bounds the unmanaged-files and unmanaged-procs items (the agent
 // scripts emit at most 200).
 const MaxPathRows = 1000
@@ -296,9 +302,21 @@ func ParseUnmanagedProcs(s string) (Result[string], error) { return parsePaths(s
 
 func parsePaths(s, kind string) (Result[string], error) {
 	cut := false
+	var unread []string
+	marks := 0 // marker lines: the parser counted each one as a rejected row
 	r, err := parseWire(s, kind, 1, func(f []string) (string, bool) {
 		if f[0] == "@truncated" {
 			cut = true
+			marks++
+			return "", false
+		}
+		if p, ok := strings.CutPrefix(f[0], "@unreadable "); ok && kind == "unmanaged-files" && match(rePath, p) {
+			marks++
+			if len(unread) < MaxUnreadable {
+				unread = append(unread, p)
+			} else {
+				cut = true
+			}
 			return "", false
 		}
 		return f[0], match(rePath, f[0])
@@ -306,8 +324,9 @@ func parsePaths(s, kind string) (Result[string], error) {
 	if err == nil && len(r.Items)+r.Rejected > MaxPathRows {
 		return Result[string]{}, ErrTooManyRows
 	}
+	r.Rejected -= marks // a marker line is no rejected row
+	r.Unreadable = unread
 	if cut {
-		r.Rejected-- // the marker line is no rejected row
 		r.Truncated = true
 	}
 	return r, err

@@ -74,8 +74,9 @@ Some words in the table:
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `listen` | string | `127.0.0.1:8080` | Address of the web UI. Write `host:port` or `unix:/path/web.sock`. A TCP address that is not loopback is refused unless `allow_nonloopback = true`. We recommend a unix socket that only oauth2-proxy can reach. |
-| `allow_nonloopback` | bool | `false` | Allow a TCP `listen` address that is not loopback. Set it only behind a firewall that admits nothing but the proxy. |
+| `listen` | string | `unix:/run/patchsight/web.sock` | Address of the web UI. Write `unix:/path/web.sock` (recommended) or `host:port`. The UI trusts the identity headers of oauth2-proxy. Any local user can connect to a TCP port (loopback too) and set these headers. For this reason PatchSight refuses a TCP address at startup unless `allow_tcp_listen = true`. A TCP address that is not loopback also needs `allow_nonloopback = true`. A unix socket only admits oauth2-proxy. |
+| `allow_tcp_listen` | bool | `false` | Allow a TCP `listen` address. Use it for a lab or for development only. PatchSight logs a warning at every start when the option is in use. |
+| `allow_nonloopback` | bool | `false` | Allow a TCP `listen` address that is not loopback (together with `allow_tcp_listen`). Set it only behind a firewall that admits nothing but the proxy. |
 | `status_listen` | string | empty (off) | A second listener. It serves only `GET /api/v1/status` for [Zabbix](GLOSSARY.md#zabbix). It must differ from `listen`. It has no login. The reverse proxy must require Basic Auth (a user name and password) and must be the only client. |
 | `status_allow_nonloopback` | bool | `false` | Same as `allow_nonloopback`, but for `status_listen`. |
 | `public_url` | string | empty | The `https://` URL that users type in the browser. PatchSight uses it for the Origin check on POST requests and for links in notifications. The Origin check makes sure a form comes from your own page. If `public_url` is empty, PatchSight compares the Host header of the request. Required with `[notify]`. |
@@ -323,6 +324,14 @@ An apt repository is a server that gives packages to Debian-type systems. A thir
 Note for `third_party_repos`: a finding with no fix, in a package from a third-party apt repository, moves to the plan tier.
 The plan tier is a lower tier for items that need planning, not quick action.
 These findings stay in the higher tiers: a CVE on [KEV](GLOSSARY.md#kev), an [EPSS](GLOSSARY.md#epss) score above `[vex] epss_floor`, and a finding that a human has assessed.
+
+## Agent switch: root helper
+
+The root helper is not a key of `config.toml`. It is a switch on each agent host: the file `/etc/patchsight/root-helper.enabled`.
+It is off by default (no file). With the file, the script `pw-unmanaged-files.sh` asks the read-only script
+`pw-root-read.sh` about folders that the user `zabbix` cannot read. The list of folders is
+`/etc/patchsight/root-read.paths`. Without the helper, PatchSight still shows these paths as "not scanned (no read
+permission)". See docs/INSTALL.md, "Root helper" for the security trade-off.
 
 ## `[exposure]`
 
@@ -665,8 +674,9 @@ See [MCP.md](MCP.md).
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `enabled` | bool | `false` | Start the listener. |
-| `listen` | string | none | `unix:/path/mcp.sock` or a loopback `host:port`. **Required** when enabled. It must differ from `listen` and `status_listen`. |
-| `allow_nonloopback` | bool | `false` | Allow a TCP address that is not loopback. |
+| `listen` | string | none | `unix:/path/mcp.sock` (recommended) or `host:port`. **Required** when enabled. It must differ from `listen` and `status_listen`. The MCP listener trusts the identity headers of the proxy, so a TCP address is refused unless `allow_tcp_listen = true`. |
+| `allow_tcp_listen` | bool | `false` | Allow a TCP `listen` address. Use it for a lab only. PatchSight logs a warning at every start. |
+| `allow_nonloopback` | bool | `false` | Allow a TCP address that is not loopback (together with `allow_tcp_listen`). |
 | `allowed_origins` | list of strings | `[]` | Browser origins (`https://host[:port]`) that may call it. MCP clients send none. |
 
 ## `[diagnostics]`
@@ -699,6 +709,8 @@ Durations are Go duration strings, such as `168h`.
 | `gone_grace` | duration | `168h` (7 days) | PatchSight closes the lives of a host that is missing this long (reason `host_gone`). |
 | `retain_daily_host_counts` | duration | `9480h` (395 days) | PatchSight keeps daily counts per host at daily detail this long. Then it keeps only the Mondays. |
 | `prune_batch` | int | `5000` | The most rows that the nightly prune deletes per transaction. |
+| `max_pkg_changes_per_host_day` | int | `10000` | Churn limit of the package change log. See "Churn limits" below. |
+| `max_state_events_per_host_day` | int | `50` | Churn limit of the reboot flag and OS events. See "Churn limits" below. |
 
 With `enabled = true`, you do nothing by hand. The first start fills the history with past events:
 
@@ -707,6 +719,25 @@ With `enabled = true`, you do nothing by hand. The first start fills the history
 - There is no flag for this, and there is nothing to run.
 
 See [HISTORY-DESIGN.md](HISTORY-DESIGN.md), H10.
+
+### Churn limits
+
+The monitored host supplies its package list. A broken or hostile host can send a different list at each refresh.
+PatchSight keeps the package change log forever, so the limits below stop one host from filling the shared database.
+The day is the UTC day.
+
+- `max_pkg_changes_per_host_day`: when a host has this many package change rows on one day, its next changed list opens an inventory gap.
+  PatchSight then writes one `churn_limit` event and no more change rows for that host on that day.
+  The first list of the next day closes the gap and writes the net changes, marked "after a gap".
+  The state at the start and at the end of the gap is exact. Only the steps between them are merged.
+- A diff that starts below the limit is always written in full.
+  A full upgrade of all packages (for example 3000 packages) is therefore never cut, even with a small limit.
+  One host writes at most the limit plus one list diff per day.
+- `max_state_events_per_host_day`: when a host has this many `reboot_on`, `reboot_off` and `os` events on one day, a new flip does not add a row.
+  It changes the last event of the same type of that day to the new time and value, so the last state of the day stays correct.
+  PatchSight writes one `churn_limit` event per host and day.
+- The host history page shows the `churn_limit` event. Look at the host when it shows: a normal patch day does not reach the defaults.
+- `0` or no value selects the default. Set a higher value only when real patch days of your hosts reach the limit.
 
 ## `[sla]`: SLA clock
 
@@ -786,6 +817,7 @@ The section is off by default.
 |---|---|---|---|
 | `enabled` | bool | `false` | Turns the cryptography inventory on. PatchSight then reads the item and rates the data with the policy. |
 | `agent_max_age` | duration | `"72h"` | How old the scan of a host may be. An older scan makes the host not covered. 24h to 720h. |
+| `match_cves` | bool | `false` | Matches the firmware components to CVEs by CPE (page `/firmware/matching`, column "CVE check" on the host page). Needs `enabled = true` and `[nvd] url`, or PatchSight does not start. See [FIRMWARE.md](FIRMWARE.md), "Matching to CVEs". |
 | `network_probe` | bool | not set | The optional network probe, where PatchSight connects to the hosts itself (handshake only). Not set: the probe runs as in older versions and PatchSight logs a warning at start (`patchsight doctor` shows it too). Set `false` after the Zabbix agent rollout. `true` keeps it on without the warning. This probe will be removed in a later version. |
 
 These keys apply only to the network probe (`network_probe` not `false`): `tls_ports`, `starttls_ports`, `ssh_ports`, `targets`,
@@ -823,6 +855,30 @@ without a current scan is not covered. This is never "up to date". The section i
 | `enabled` | bool | `false` | Turns the firmware inventory on. PatchSight then reads the item. |
 | `agent_max_age` | duration | `"72h"` | How old the scan of a host may be. An older scan makes the host not covered. 24h to 720h. |
 
+## `[sandboxed]`: snaps, flatpaks and AppImages
+
+Why: software in a snap, a flatpak or an AppImage file is not in the package list of the host. Without this section,
+a host with such applications can look clean. PatchSight cannot see them.
+
+The data comes from the Zabbix item `patchsight.sandboxed` (see [ZABBIX-KEYS.md](ZABBIX-KEYS.md), "Sandboxed
+software"). The host script runs as the `zabbix` user and only reads. PatchSight does not connect to your hosts for
+this. The section is off by default.
+
+With `enabled = true`:
+
+- A host that has no current list (no item, item unsupported, older than 24 hours, damaged value) is not covered.
+  This is never "clean".
+- Each snap, flatpak and AppImage that the host reports is shown in the software list of the host. It counts as not
+  covered, because there is no reliable product match. It is never "clean".
+- A list that can be incomplete (the host cut it at its limit, or a search timed out) is a coverage limit of the
+  host.
+- Directories that the `zabbix` user cannot read (most home folders, mode 0700) are shown as one entry "N directories
+  not readable: AppImage files there are not checked". It counts as "not covered". It does not make the host unknown.
+  To check the AppImage files there, give the `zabbix` user the right to enter the folders (see ZABBIX-KEYS.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Turns the inventory on. PatchSight then reads the item. |
 ## `[kmod]`: kernel modules and NIC drivers
 
 Why: a kernel module that is built outside the kernel tree (DKMS, vendor `.ko` file) and that no package owns is not
@@ -854,7 +910,7 @@ See [CRYPTO-LIBRARIES.md](CRYPTO-LIBRARIES.md).
 
 This is not a setting of PatchSight. It is a switch of the host job `pw-lang-scan` (Zabbix agent bundle). Why: Go and Rust programs that were copied to a host have no lockfile, so the normal scan does not see them.
 
-Off by default. To switch it on, write `PW_LANG_BINARIES=1` in `/etc/patchsight/lang-scan.env` on the host. The job then reads the build info of Go programs (including the Go version, matched as module `stdlib`) and the `.dep-v0` section of Rust programs built with cargo-auditable. A Go or Rust program without a readable list shows as "not scanned". Details: [ZABBIX-KEYS.md](ZABBIX-KEYS.md), section "Compiled Go and Rust programs".
+Off by default. To switch it on, write `PW_LANG_BINARIES=1` in `/etc/patchsight/lang-scan.env` on the host. Make the directory `/etc/patchsight` first if it does not exist. The job then reads the build info of Go programs (including the Go version, matched as module `stdlib`) and the `.dep-v0` section of Rust programs built with cargo-auditable. A Go or Rust program without a readable list shows as "not scanned". Details: [ZABBIX-KEYS.md](ZABBIX-KEYS.md), section "Compiled Go and Rust programs".
 
 ## External assets (`assets_file`)
 

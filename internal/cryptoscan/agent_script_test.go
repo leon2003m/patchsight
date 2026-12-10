@@ -104,6 +104,9 @@ func TestAgentScriptAgainstLocalServer(t *testing.T) {
 	out := filepath.Join(dir, "crypto.json")
 	cmd := exec.Command("bash", script, out)
 	cmd.Env = append(os.Environ(), "PW_CRYPTO_SSHD="+fakeSSHD, "PW_CRYPTO_OPENSSL_CNF="+cnf, "PW_CRYPTO_PORTS="+strconv.Itoa(port), "PW_CRYPTO_NO_CERTFILES=1")
+	if g, err := exec.Command("id", "-gn").Output(); err == nil {
+		cmd.Env = append(cmd.Env, "PW_AGENT_GROUP="+strings.TrimSpace(string(g)))
+	}
 	started := time.Now()
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("script: %v\n%s", err, b)
@@ -115,8 +118,8 @@ func TestAgentScriptAgainstLocalServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := os.Stat(out); st.Mode().Perm() != 0o644 {
-		t.Errorf("output mode %v", st.Mode().Perm())
+	if st, _ := os.Stat(out); st.Mode().Perm() != 0o640 {
+		t.Errorf("output mode %v (want 0640: root and the agent group only)", st.Mode().Perm())
 	}
 	scan, err := inventory.ParseCrypto(string(raw))
 	if err != nil {
@@ -252,5 +255,62 @@ func TestAgentScriptPlainPortAndMissingParts(t *testing.T) {
 	}
 	if len(p.Endpoints) != 1 || p.Endpoints[0].Protocol != agentProtoOpenSSL {
 		t.Errorf("endpoints %+v", p.Endpoints)
+	}
+}
+
+// Two listeners on one port with different addresses are two endpoints: both are tested, and an
+// endpoint that the limit skips is named in "errors" (the host is then not fully covered).
+func TestAgentScriptSamePortTwoAddresses(t *testing.T) {
+	for _, b := range []string{"bash", "openssl", "timeout"} {
+		if _, err := exec.LookPath(b); err != nil {
+			t.Skipf("%s not installed", b)
+		}
+	}
+	script, _ := filepath.Abs("../../lab/agent/pw-crypto-scan.sh")
+	l1, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l1.Close()
+	port := l1.Addr().(*net.TCPAddr).Port
+	l2, err := net.Listen("tcp", "127.0.0.2:"+strconv.Itoa(port))
+	if err != nil {
+		t.Skip("127.0.0.2 not usable: ", err)
+	}
+	defer l2.Close()
+	for _, l := range []net.Listener{l1, l2} {
+		go func(l net.Listener) {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				_, _ = c.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+				_ = c.Close()
+			}
+		}(l)
+	}
+	run := func(maxPorts string) inventory.CryptoScan {
+		out := filepath.Join(t.TempDir(), "crypto.json")
+		cmd := exec.Command("bash", script, out)
+		cmd.Env = append(os.Environ(), "PW_CRYPTO_SSHD=/nonexistent/sshd", "PATH=/usr/bin:/bin", "PW_CRYPTO_NO_CERTFILES=1", "PW_CRYPTO_TIMEOUT=3",
+			"PW_CRYPTO_PORTS="+strconv.Itoa(port)+":127.0.0.1 "+strconv.Itoa(port)+":127.0.0.2", "PW_CRYPTO_MAX_PORTS="+maxPorts)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("script: %v\n%s", err, b)
+		}
+		raw, _ := os.ReadFile(out)
+		scan, err := inventory.ParseCrypto(string(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return scan
+	}
+	s := run("40")
+	if s.TLS.PortsTotal != 2 || s.TLS.PortsTested != 2 || len(s.Errors) != 0 {
+		t.Errorf("both endpoints must be tested: total=%d tested=%d errors=%v", s.TLS.PortsTotal, s.TLS.PortsTested, s.Errors)
+	}
+	s = run("1")
+	if s.TLS.PortsTested != 1 || len(s.Errors) != 1 || !strings.Contains(s.Errors[0], "127.0.0.2:"+strconv.Itoa(port)) {
+		t.Errorf("the skipped endpoint must be named in errors: tested=%d errors=%v", s.TLS.PortsTested, s.Errors)
 	}
 }

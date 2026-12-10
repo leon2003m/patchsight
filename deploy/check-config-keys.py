@@ -48,7 +48,7 @@ def parse_structs(src):
                 stack[-1][1][key] = "map:" + t[len("map[string]"):]
             else:
                 bare = t[2:] if t.startswith("[]") else t     # a list of tables ([[tenant]]) has the keys of its element type
-                stack[-1][1][key] = bare if bare in ("Zabbix", "Semaphore", "Trivy", "Images", "LLM", "Notify", "Template", "Diagnostics", "Tenant", "Chatbot", "Crypto", "CryptoRule", "History", "Exploit", "Vendor", "Firmware", "Arch") else "leaf"
+                stack[-1][1][key] = bare if bare in ("Zabbix", "Semaphore", "Trivy", "Images", "LLM", "Notify", "Template", "Diagnostics", "Tenant", "Chatbot", "Crypto", "CryptoRule", "History", "Exploit", "Vendor", "Firmware", "Sandboxed", "Arch") else "leaf"
     return types
 
 

@@ -143,3 +143,17 @@ func TestParseLangRejectedRowDoesNotShadowValidRow(t *testing.T) {
 		t.Fatalf("%+v %v", l, err)
 	}
 }
+
+// "@unreadable <path>" lines (a path the scanner could not read) are no rows and no rejected lines.
+func TestParseLangUnreadable(t *testing.T) {
+	in := langHead + "@unreadable /root\n" +
+		"npm\tlodash\t4.17.20\t/opt/app/node_modules/lodash/package.json\t1\n" +
+		"@unreadable /home/u/private\n@unreadable not-absolute\n"
+	l, err := ParseLang(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Packages) != 1 || l.Rejected != 0 || len(l.Unreadable) != 2 || l.Unreadable[0] != "/root" || !l.Truncated {
+		t.Fatalf("%+v", l) // the invalid marker line marks the list as incomplete
+	}
+}

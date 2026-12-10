@@ -46,6 +46,21 @@ SMARTCTL=${PW_FW_SMARTCTL-smartctl}
 MAX_ITEMS=${PW_FW_MAX_ITEMS:-200}
 TMO=${PW_FW_TIMEOUT:-10}
 
+# Result file access: root and the group of the Zabbix agent user only (mode 0640). The agent user is
+# "zabbix" on Debian, RHEL and Alpine packages; PW_AGENT_GROUP or PW_AGENT_USER (for example in
+# /etc/patchsight/firmware-scan.env) name another one. When no group is found the file stays root-only (0600)
+# and the item becomes unsupported (unknown), never world-readable.
+restrict_file() {
+  local f=$1 g=${PW_AGENT_GROUP:-}
+  if [ -z "$g" ]; then g=$(id -gn "${PW_AGENT_USER:-zabbix}" 2>/dev/null) || g=""; fi
+  if [ -n "$g" ] && chgrp -- "$g" "$f" 2>/dev/null; then
+    chmod 0640 -- "$f"
+  else
+    echo "warning: no agent group found (set PW_AGENT_GROUP): $f stays root-only, the Zabbix item will be unsupported" >&2
+    chmod 0600 -- "$f"
+  fi
+}
+
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf -- "$tmp"' EXIT
 errors=()
@@ -103,7 +118,7 @@ write_out() {
     printf '{"format":1,"generated":"%s","virtual":%s,"system":%s,"items":[%s],"errors":[%s]}\n' "$gen" "$(jstr "$virt")" "$sysjson" "$list" "$e"
   } >"$tmp/out.json" || exit 1
   [ -s "$tmp/out.json" ] || exit 1
-  cat -- "$tmp/out.json" >"$OUT.new" && chmod 0644 "$OUT.new" && mv -f -- "$OUT.new" "$OUT"
+  (umask 077; cat -- "$tmp/out.json" >"$OUT.new") && restrict_file "$OUT.new" && mv -f -- "$OUT.new" "$OUT"
 }
 
 # ---------------------------------------------------------------- virtualization

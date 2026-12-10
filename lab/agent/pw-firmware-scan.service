@@ -5,6 +5,8 @@ Description=PatchSight: firmware inventory of this host (BIOS, BMC, NICs, disks,
 Type=oneshot
 ExecStart=/usr/local/lib/patchsight/pw-firmware-scan.sh /var/lib/patchsight/firmware.json
 StateDirectory=patchsight
+# The directory is shared by the three scan units and stays 0755 (same mode in each unit). The result
+# files are 0640 root:<agent group> (the scripts set that), so the directory mode does not expose them.
 StateDirectoryMode=0755
 RuntimeMaxSec=600
 Nice=19
@@ -15,7 +17,7 @@ CPUSchedulingPolicy=idle
 # /dev stays visible (PrivateDevices would hide /dev/ipmi0 and the disks). The scan sends no network
 # packet: IPAddressDeny blocks all of them (ethtool only uses local ioctl sockets, fwupd uses D-Bus).
 User=root
-CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_ADMIN CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_CHOWN
 NoNewPrivileges=yes
 IPAddressDeny=any
 ProtectSystem=strict
@@ -36,4 +38,4 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
-UMask=0022
+UMask=0077

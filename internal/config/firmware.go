@@ -19,6 +19,9 @@ type Firmware struct {
 	// AgentMaxAge is how old the scan of a host may be. Older: the host is not covered. Default 72h,
 	// 24h..720h. The host scans once a day.
 	AgentMaxAge Duration `toml:"agent_max_age"`
+	// MatchCVEs matches the firmware components to CVEs by hardware and firmware CPEs (docs/FIRMWARE.md,
+	// "Matching to CVEs"). Needs enabled and the NVD feed (nvd.url). Off by default.
+	MatchCVEs bool `toml:"match_cves"`
 }
 
 func (f *Firmware) applyDefaults() { defaultAge(&f.AgentMaxAge, FirmwareDefaultAgentMaxAge) }

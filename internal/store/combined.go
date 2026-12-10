@@ -186,7 +186,7 @@ func (s *Store) listCombinedSlow(ctx context.Context, sc Scope, f CombinedFilter
  i.pkg,i.installed,i.vuln_id,i.severity,i.fixed_version,i.status,i.title,i.url,i.attack_vector,i.priv_required,i.user_interaction,i.impact,i.remote_unauth,
  i.vex_status,i.vex_statement,i.vex_source,i.vex_url,i.kev,`+s.vexLoweredSQL("i.")+`
 FROM containers c JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1 JOIN image_findings i ON i.digest=c.image_digest
-`+where+` AND c.scan_ref<>''`,
+`+where+` AND c.ref_ok=1`,
 			func(r *sql.Rows, l *ListedFinding) error {
 				f := &l.Finding
 				var vs, vt, vsrc, vu string
@@ -323,10 +323,11 @@ func (s *Store) containerCoverage(ctx context.Context, sc Scope, host string, ho
 		hostsJSON = string(b)
 	}
 	err = s.db.QueryRowContext(ctx, `SELECT
- COALESCE(SUM(s.digest IS NULL OR c.scan_ref=''),0),
- COALESCE(SUM(s.digest IS NOT NULL AND c.scan_ref<>'' AND s.limits<>''),0),
- COALESCE(SUM(c.scan_ref<>'' AND EXISTS(SELECT 1 FROM image_scans m WHERE m.digest=c.image_digest AND m.ok=0 AND m.error LIKE '`+NotInRegistryPrefix+`%')),0)
-FROM containers c LEFT JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1 AND c.scan_ref<>''
+ COALESCE(SUM(s.digest IS NULL),0),
+ COALESCE(SUM(s.digest IS NOT NULL AND s.limits<>''),0),
+ COALESCE(SUM(CASE WHEN c.ref_ok=1 THEN EXISTS(SELECT 1 FROM image_scans m WHERE m.digest=c.image_digest AND m.ok=0 AND m.error LIKE '`+NotInRegistryPrefix+`%')
+   WHEN c.scan_ref<>'' THEN EXISTS(SELECT 1 FROM image_ref_scans m WHERE m.digest=c.image_digest AND m.ref=c.scan_ref AND m.ok=0 AND m.error LIKE '`+NotInRegistryPrefix+`%') END),0)
+FROM containers c LEFT JOIN image_scans s ON s.digest=c.image_digest AND s.ok=1 AND c.ref_ok=1
 WHERE (?1='' OR c.host=?1) AND (?2='' OR c.host IN (SELECT value FROM json_each(?2))) AND `+hostScopeSQL("c.host", "?3"), host, hostsJSON, sc.json()).
 		Scan(&notScanned, &limited, &missing)
 	return
