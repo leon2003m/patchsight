@@ -72,7 +72,8 @@ func TestWhatsNewRender(t *testing.T) {
 func TestWhatsNewRealChangelog(t *testing.T) {
 	t.Parallel()
 	vs := loadChangelog()
-	if len(vs) < 2 || vs[0].Name != "Unreleased" || len(vs[0].Entries) == 0 {
+	// Unreleased is empty right after a release; the released versions must parse.
+	if len(vs) < 2 || vs[0].Name != "Unreleased" || len(vs[1].Entries) == 0 {
 		t.Fatalf("embedded changelog not parsed: %d versions", len(vs))
 	}
 }

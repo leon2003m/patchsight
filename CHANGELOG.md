@@ -22,7 +22,7 @@ in a minor release.
 
 ### Security
 - Crypto item from a host (`#pw-v1 crypto`): the lists of untested TLS versions, endpoint notes and certificate names are capped (16 entries, 5 names), empty and duplicate entries are dropped, and text is cleaned of control and bidi characters and cut on character boundaries. A hostile host can no longer make ingest allocate gigabytes. Weak-crypto findings are never dropped by these caps.
-- The Docker socket proxy image of the agent playbook (wollomatic/socket-proxy 1.14.0) is built with Go 1.27.4. Its Go stdlib has 6 fixable CVEs (CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049, CVE-2026-97050, CVE-2026-97053). Now `deploy/socket-proxy/Dockerfile` builds the same upstream source (pinned commit and SHA256) with Go 1.27.5. CI pushes the image as `apps/socket-proxy:1.14.0-go1.27.5` to the Forgejo registry, and the manual GitHub workflow `socket-proxy.yml` pushes it as `ghcr.io/<owner>/patchsight-socket-proxy:1.14.0-go1.27.5`. The default of `pw_docker_proxy_image` stays the upstream image until the digest of the first CI build is pinned. Until then, set `pw_docker_proxy_image` to the rebuilt image (name:tag@sha256:...).
+- The Docker socket proxy image of the agent playbook (wollomatic/socket-proxy 1.14.0) is built with Go 1.27.4. Its Go stdlib has 6 fixable CVEs (CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049, CVE-2026-97050, CVE-2026-97053). Now `deploy/socket-proxy/Dockerfile` builds the same upstream source (pinned commit and SHA256) with Go 1.27.5. CI pushes the image as `apps/socket-proxy:1.14.0-go1.27.5` to the Forgejo registry, and the manual GitHub workflow `socket-proxy.yml` pushes it as `ghcr.io/<owner>/patchsight-socket-proxy:1.14.0-go1.27.5`. The default of `pw_docker_proxy_image` is now the rebuilt image `ghcr.io/leon2003m/patchsight-socket-proxy:1.14.0-go1.27.5`, pinned by digest. The command line and the systemd unit do not change.
 - Three low findings of the security review:
   - The key exchange list of the crypto endpoint table is now a JSON array. Before, the names were joined with "|", so a name that holds "|" split into two items.
   - After an upgrade, the start limit counts the tasks that started before PatchSight began to record start attempts (audit rows "task_started"). Before, a restart ignored them. They count in the shared bucket. A start that has an attempt row counts once.
@@ -145,7 +145,7 @@ in a minor release.
 - Optional: set `[mainsoftware] git_checkouts = true` to track Git checkouts (docs/ZABBIX-KEYS.md, "Git checkouts"). Set `[update_coverage] git_inventories` to read update coverage from Git without Semaphore. Set `[mcp.resource_metadata]` for MCP OAuth discovery. Set `pw_docker_mode=timer|cron` for the Docker snapshot job.
 - A host that is disabled in Zabbix is retired now. Enable it in Zabbix again to get it back.
 - Requests now stop after 25 seconds (`PW_REQUEST_TIMEOUT`) and large pages share 3 slots (`PW_HEAVY_SLOTS`). Change these values only when a page needs them.
-- The socket proxy image: until the digest of the rebuilt image is pinned, set `pw_docker_proxy_image` to `name:tag@sha256:...` of the rebuilt image.
+- The socket proxy image changes to the rebuilt image on ghcr.io. The hosts need access to ghcr.io, or set `pw_docker_proxy_image` to a mirror with the same digest. Rerun the agent playbook to replace the running proxy.
 
 ## [0.3.1] - 2026-12-10
 

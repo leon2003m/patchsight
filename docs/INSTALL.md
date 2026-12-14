@@ -190,7 +190,7 @@ These variables change the behavior:
 | `pw_active_only` | `false` | `true` deletes the `Server=` line. This turns passive checks off. Use it only when no other check on the host is passive. |
 | `pw_docker_proxy` | `true` | `false` does not install the Docker socket proxy. The Docker items then stay not covered. The older name `pw_docker_info` still works. |
 | `pw_docker_mode` | `proxy` | `timer` or `cron` installs the Docker snapshot job instead of the socket proxy. See "Docker snapshot" below. `proxy` removes the snapshot job. |
-| `pw_docker_proxy_image` | `wollomatic/socket-proxy:1.14.0@sha256:fead…b045` | The proxy image. It must have a digest (`name[:tag]@sha256:<64 hex>`). Use it for a registry mirror. |
+| `pw_docker_proxy_image` | `ghcr.io/leon2003m/patchsight-socket-proxy:1.14.0-go1.27.5@sha256:9577…b442` | The proxy image (wollomatic/socket-proxy 1.14.0, rebuilt with Go 1.27.5). It must have a digest (`name[:tag]@sha256:<64 hex>`). Use it for a registry mirror. |
 | `pw_docker_proxy_local_passive` | `false` | `true` accepts that every local user can read the Docker items through a local `Server=` entry (see above). The playbook then prints a warning. The older name `pw_docker_info_local_passive` still works. |
 | `pw_lang_scan` | `false` | `true` also installs and enables the language scan timer (step 4 below). |
 | `pw_crypto_scan` | `false` | `true` also installs and enables the daily cryptography scan timer (for the cryptography inventory; see [ZABBIX-KEYS.md](ZABBIX-KEYS.md), step 3b). |

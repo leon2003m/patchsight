@@ -51,15 +51,13 @@
 #                        by hand (`docker rm -f <proxy container>`) and delete /etc/patchsight/docker-host. A generic
 #                        Docker socket proxy (for example tecnativa or linuxserver socket-proxy) lets every local user
 #                        read container environment variables.
-#   pw_docker_proxy_image - optional. The proxy image, pinned by digest (name[:tag]@sha256:...). The default is the
-#                        tested version (wollomatic/socket-proxy 1.14.0). The upstream 1.14.0 image is built with
-#                        Go 1.27.4 and has fixable Go stdlib CVEs. deploy/socket-proxy/Dockerfile builds the same
-#                        upstream source with Go 1.27.5 (image tag 1.14.0-go1.27.5). CI pushes it to the Forgejo
-#                        registry (apps/socket-proxy) and, by hand, to ghcr.io (patchsight-socket-proxy). The
-#                        command line and the systemd unit are the same for both images. Set this variable to the
-#                        rebuilt image, or to a mirror of it (for example a Harbor proxy cache), when the hosts
-#                        cannot reach Docker Hub or must not run the upstream image. The playbook refuses an image
-#                        without a digest.
+#   pw_docker_proxy_image - optional. The proxy image, pinned by digest (name[:tag]@sha256:...). The default is
+#                        ghcr.io/leon2003m/patchsight-socket-proxy:1.14.0-go1.27.5: the upstream source of
+#                        wollomatic/socket-proxy 1.14.0, rebuilt with Go 1.27.5 by deploy/socket-proxy/Dockerfile.
+#                        The upstream 1.14.0 image is built with Go 1.27.4 and has fixable Go stdlib CVEs. The command
+#                        line and the systemd unit are the same for both images. Set this variable to a mirror of the
+#                        image (for example a Harbor proxy cache) when the hosts cannot reach ghcr.io. The playbook
+#                        refuses an image without a digest.
 #   pw_docker_mode     - optional, default proxy. timer or cron installs the Docker snapshot job instead of the socket
 #                        proxy (docs/INSTALL.md, "Docker snapshot"; same result as install.sh --docker-mode): the system
 #                        user pw-docker (no login, member of the group of docker.sock; zabbix never is), the directory
@@ -122,7 +120,7 @@
     pw_dp_local_passive: "{{ pw_docker_proxy_local_passive | default(pw_docker_info_local_passive | default(false)) }}"
     pw_dmode: "{{ pw_docker_mode | default('proxy') }}"
     pw_dp_image: >-
-      {{ pw_docker_proxy_image | default('wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045') }}
+      {{ pw_docker_proxy_image | default('ghcr.io/leon2003m/patchsight-socket-proxy:1.14.0-go1.27.5@sha256:95778fda11692d40ef3c35654b36750c44580b518e50866ff484aed12a71b442') }}
   tasks:
     - name: The switches and the host selector must be valid
       ansible.builtin.assert:
