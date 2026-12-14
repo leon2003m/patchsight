@@ -5,3 +5,11 @@
 [mcp]
 enabled = true
 listen = "unix:/run/pw/mcp.sock"
+
+# OAuth discovery (RFC 9728, docs/MCP.md "OAuth discovery"). The lab runs on plain http, but the config accepts
+# https URLs only, so these values are lab placeholders: the e2e checks the document and the skip-auth route of
+# oauth2-proxy-mcp, no client follows the URLs here. In production: the real https MCP endpoint and the issuer.
+[mcp.resource_metadata]
+resource = "https://patchsight-mcp.localhost/mcp"
+authorization_servers = ["https://keycloak.localhost/realms/patchsight"]
+scopes_supported = ["openid", "email", "groups"]

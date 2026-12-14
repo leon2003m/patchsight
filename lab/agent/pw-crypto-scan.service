@@ -8,7 +8,7 @@ StateDirectory=patchsight
 # The directory is shared by the three scan units and stays 0755 (same mode in each unit). The result
 # files are 0640 root:<agent group> (the scripts set that), so the directory mode does not expose them.
 StateDirectoryMode=0755
-RuntimeMaxSec=900
+TimeoutStartSec=900
 Nice=19
 IOSchedulingClass=idle
 CPUSchedulingPolicy=idle

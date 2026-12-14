@@ -62,7 +62,7 @@ func TestOverdueSectionImages(t *testing.T) {
 	for _, want := range []string{"Host findings:", "No fixable finding is past its SLA limit",
 		"Container image findings", "3 image findings with a fix are past their SLA limit: 3 act-now (7 days)",
 		"in r/web, package liba (act-now, 10 days over) https://ps.example/cves/CVE-2026-0101",
-		"... and 1 more image findings: https://ps.example/overdue?source=images"} {
+		"... and 1 more image findings: https://ps.example/fix/overdue?source=images"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %q:\n%s", want, body)
 		}

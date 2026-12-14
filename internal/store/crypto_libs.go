@@ -166,16 +166,64 @@ func (s *Store) CryptoLibrariesScoped(ctx context.Context, sc Scope, set *crypto
 		names[r.Kind+"\x00"+strings.ToLower(r.Name)] = true
 	}
 	pg.Total, pg.Families, pg.Names = len(rows), len(fams), len(names)
-	sortCryptoRows(rows, f.Sort, f.Desc)
+	// The sort and the cut are done by SQLite over the rows that match (one row for each library version, not
+	// for each host), with the dpkg order (collation debver) for the versions.
 	limit := f.Limit
 	if limit < 1 || limit > MaxCryptoPageSize {
 		limit = MaxCryptoPage
 	}
+	if useCryptoLibsSQL {
+		page, err := s.cryptoRowsPage(ctx, rows, f.Sort, f.Desc, limit, max(f.Offset, 0))
+		if err != nil {
+			return pg, err
+		}
+		pg.Rows = page
+		return pg, nil
+	}
+	sortCryptoRows(rows, f.Sort, f.Desc)
 	off := max(f.Offset, 0)
 	if off < len(rows) {
 		pg.Rows = rows[off:min(len(rows), off+limit)]
 	}
 	return pg, nil
+}
+
+// useCryptoLibsSQL turns the paging of the library list in SQL on; false is the old sort in Go (the test oracle).
+var useCryptoLibsSQL = true
+
+// cryptoRowsPage returns one sorted page of rows. The order is the one of sortCryptoRows.
+func (s *Store) cryptoRowsPage(ctx context.Context, rows []CryptoLibRow, key string, desc bool, limit, off int) ([]CryptoLibRow, error) {
+	if len(rows) == 0 || off >= len(rows) {
+		return nil, nil
+	}
+	if !slices.Contains(CryptoSortKeys, key) {
+		key, desc = CryptoSortFamily, false
+	}
+	type jr struct {
+		F string `json:"f"`
+		K string `json:"k"`
+		N string `json:"n"`
+		V string `json:"v"`
+		H int    `json:"h"`
+		I int    `json:"i"`
+	}
+	js := make([]jr, len(rows))
+	for i, r := range rows {
+		js[i] = jr{r.Family, r.Kind, r.Name, r.Version, r.Hosts, r.Images}
+	}
+	b, _ := json.Marshal(js) // never fails
+	dir := ""
+	if desc {
+		dir = " DESC"
+	}
+	prim := map[string]string{CryptoSortFamily: "lower(f)", CryptoSortName: "lower(n)", CryptoSortKind: "k", CryptoSortVersion: "v COLLATE debver",
+		CryptoSortHosts: "h", CryptoSortImages: "i"}[key] + dir
+	return queryAll(ctx, s.db, `SELECT f, k, n, v, h, i FROM (SELECT json_extract(value,'$.f') f, json_extract(value,'$.k') k, json_extract(value,'$.n') n,
+ json_extract(value,'$.v') v, json_extract(value,'$.h') h, json_extract(value,'$.i') i FROM json_each(?1))
+ ORDER BY `+prim+`, lower(f), lower(n), k, v COLLATE debver DESC, v LIMIT ?2 OFFSET ?3`,
+		func(r *sql.Rows, x *CryptoLibRow) error {
+			return r.Scan(&x.Family, &x.Kind, &x.Name, &x.Version, &x.Hosts, &x.Images)
+		}, string(b), limit, off)
 }
 
 func scanCryptoHit(r *sql.Rows, h *cryptoHit) error {
@@ -350,80 +398,71 @@ func (s *Store) CryptoLibraryUsersScoped(ctx context.Context, sc Scope, set *cry
 	if pg.Family == "" {
 		return pg, nil
 	}
-	var all []CryptoUser
-	var hostNames []string
+	// One UNION of the host rows and the image rows. The order, the count and the cut are done by SQLite, so
+	// a library on 100,000 hosts is never loaded as a whole. ?1 name, ?2 version, ?3 scope, ?4 ecosystem, ?5 hosts.
+	var parts []string
+	var hostSQL string
 	switch lib.Kind {
 	case cryptolibs.EcoOS:
-		hostNames, err = queryAll(ctx, s.db, `SELECT DISTINCT host FROM packages WHERE name=?1 AND version=?2 AND host IN (SELECT value FROM json_each(?3)) ORDER BY host`,
-			func(r *sql.Rows, h *string) error { return r.Scan(h) }, lib.Name, lib.Version, jsonNames(dpkgHosts))
+		hostSQL = `SELECT DISTINCT host FROM packages WHERE name=?1 AND version=?2 AND host IN (SELECT value FROM json_each(?5))`
 	case cryptolibs.EcoPyPI, cryptolibs.EcoNPM, cryptolibs.EcoComposer, cryptolibs.EcoCargo, cryptolibs.EcoGo, cryptolibs.EcoJava:
-		eco := lib.Kind
-		if eco == cryptolibs.EcoJava {
-			eco = EcoMaven // the host inventory calls the Java ecosystem "maven"
-		}
-		hostNames, err = queryAll(ctx, s.db, `SELECT DISTINCT host FROM lang_packages WHERE ecosystem=?1 AND name=?2 AND version=?3 AND NOT `+unparsedRow+` AND host IN (SELECT value FROM json_each(?4)) ORDER BY host`,
-			func(r *sql.Rows, h *string) error { return r.Scan(h) }, eco, lib.Name, lib.Version, jsonNames(langHosts))
+		hostSQL = `SELECT DISTINCT host FROM lang_packages WHERE ecosystem=?4 AND name=?1 AND version=?2 AND NOT ` + unparsedRow + ` AND host IN (SELECT value FROM json_each(?5))`
 	}
-	if err != nil {
-		return pg, err
+	eco, hostsJSON := lib.Kind, ""
+	switch lib.Kind {
+	case cryptolibs.EcoOS:
+		hostsJSON = jsonNames(dpkgHosts)
+	case cryptolibs.EcoJava:
+		eco, hostsJSON = EcoMaven, jsonNames(langHosts) // the host inventory calls the Java ecosystem "maven"
+	default:
+		hostsJSON = jsonNames(langHosts)
 	}
-	for _, h := range hostNames {
-		all = append(all, CryptoUser{Type: CryptoUserHost, Name: h, Hosts: 1})
+	if hostSQL != "" {
+		parts = append(parts, `SELECT 'host' AS type, host AS name, '' AS digest, 1 AS hosts FROM (`+hostSQL+`)`)
 	}
-	pg.HostN = len(hostNames)
-	if fam, eco := set.MatchImage(lib.Name); fam != "" && eco == lib.Kind {
-		imgs, err := queryAll(ctx, s.db, `WITH `+cryptoImageDigests+` SELECT c.image_digest, MIN(c.image_ref), COUNT(DISTINCT c.host) FROM containers c
+	imageSQL := ""
+	if fam, ieco := set.MatchImage(lib.Name); fam != "" && ieco == lib.Kind {
+		imageSQL = `SELECT 'image' AS type, MIN(c.image_ref) AS name, c.image_digest AS digest, COUNT(DISTINCT c.host) AS hosts FROM containers c
  WHERE c.ref_ok=1 AND c.image_digest IN (SELECT dg FROM d) AND c.image_digest IN (SELECT digest FROM image_findings WHERE pkg=?1 AND installed=?2)
- AND `+hostScopeSQL("c.host", "?3")+` GROUP BY c.image_digest`,
-			func(r *sql.Rows, u *CryptoUser) error {
-				u.Type = CryptoUserImage
-				return r.Scan(&u.Digest, &u.Name, &u.Hosts)
-			}, lib.Name, lib.Version, sc.json())
-		// ?1 and ?2 are not used by the CTE; ?3 is the scope
-		if err != nil {
+ AND ` + hostScopeSQL("c.host", "?3") + ` GROUP BY c.image_digest`
+		parts = append(parts, imageSQL)
+	}
+	if len(parts) == 0 {
+		return pg, nil
+	}
+	// The CTE of the image digests uses ?3 only; the unused ?4 and ?5 are bound in every statement.
+	with := `WITH ` + cryptoImageDigests + ` `
+	args := []any{lib.Name, lib.Version, sc.json(), eco, hostsJSON}
+	if hostSQL != "" {
+		if err := s.db.QueryRowContext(ctx, with+`SELECT COUNT(*) FROM (`+hostSQL+`)`, args...).Scan(&pg.HostN); err != nil {
 			return pg, err
 		}
-		all = append(all, imgs...)
-		pg.ImageN = len(imgs)
 	}
-	pg.Total = len(all)
-	sortCryptoUsers(all, f.Sort, f.Desc)
+	if imageSQL != "" {
+		if err := s.db.QueryRowContext(ctx, with+`SELECT COUNT(*) FROM (`+imageSQL+`)`, args...).Scan(&pg.ImageN); err != nil {
+			return pg, err
+		}
+	}
+	pg.Total = pg.HostN + pg.ImageN
+	key, desc := f.Sort, f.Desc
+	if key != CryptoUserSortType && key != CryptoUserSortName && key != CryptoUserSortHosts {
+		key, desc = CryptoUserSortType, false
+	}
+	dir := ""
+	if desc {
+		dir = " DESC"
+	}
+	order := map[string]string{CryptoUserSortType: "type" + dir, CryptoUserSortName: "lower(name)" + dir, CryptoUserSortHosts: "hosts" + dir}[key]
 	limit := f.Limit
 	if limit < 1 || limit > MaxCryptoPageSize {
 		limit = MaxCryptoPage
 	}
-	if off := max(f.Offset, 0); off < len(all) {
-		pg.Rows = all[off:min(len(all), off+limit)]
+	rows, err := queryAll(ctx, s.db, with+`SELECT type, name, digest, hosts FROM (`+strings.Join(parts, " UNION ALL ")+`) ORDER BY `+order+`, type, lower(name), digest LIMIT ?6 OFFSET ?7`,
+		func(r *sql.Rows, u *CryptoUser) error { return r.Scan(&u.Type, &u.Name, &u.Digest, &u.Hosts) },
+		append(args, limit, max(f.Offset, 0))...)
+	if err != nil {
+		return pg, err
 	}
+	pg.Rows = rows
 	return pg, nil
-}
-
-func sortCryptoUsers(rows []CryptoUser, key string, desc bool) {
-	if key != CryptoUserSortType && key != CryptoUserSortName && key != CryptoUserSortHosts {
-		key, desc = CryptoUserSortType, false
-	}
-	slices.SortStableFunc(rows, func(a, b CryptoUser) int {
-		c := 0
-		switch key {
-		case CryptoUserSortType:
-			c = strings.Compare(a.Type, b.Type)
-		case CryptoUserSortName:
-			c = strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
-		case CryptoUserSortHosts:
-			c = a.Hosts - b.Hosts
-		}
-		if desc {
-			c = -c
-		}
-		if c != 0 {
-			return c
-		}
-		if c = strings.Compare(a.Type, b.Type); c != 0 {
-			return c
-		}
-		if c = strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Digest, b.Digest)
-	})
 }

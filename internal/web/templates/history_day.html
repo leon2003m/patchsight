@@ -10,7 +10,7 @@
 {{if .HostUnknown}}<p class="warn"><strong>The state of this host on that day is unknown</strong> ({{.HostUnknown}}). The list can be incomplete. An empty list does not mean that the host was clean.</p>{{end}}
 {{template "daylives" .}}
 {{else}}
-<p>Open findings per host as they stood on a day, from the daily snapshot. The date means the end of that day in UTC. A host that was not covered on that day (not inventoried, scan failing, not scanned yet) is shown as <strong>unknown</strong>, never as clean. For one CVE use the <a href="/history/cve">CVE timeline</a>.</p>
+<p>Open findings per host as they stood on a day, from the daily snapshot. The date means the end of that day in UTC. A host that was not covered on that day (not inventoried, scan failing, not scanned yet) is shown as <strong>unknown</strong>, never as clean. For one CVE open its page and use the Timeline link.</p>
 {{if .DateNote}}<p class="warn">{{.DateNote}}</p>{{end}}
 {{if .BackfilledFixes}}<p><small>{{.BackfilledFixes}} finding(s) were fixed on that day according to <span class="tag" title="Rebuilt later from past PatchSight fixes: the times are approximate. They are not part of the snapshot counts below.">backfilled</span> history (from earlier approved fixes, times approximate). They are not part of the snapshot counts below.</small></p>{{end}}
 {{if .NoHistory}}<div class="note warn"><strong>No history recorded for this date.</strong> Recording began later; nothing can be said about earlier dates, not even "clean".</div>
@@ -18,19 +18,22 @@
 {{else}}
 {{if .Older}}<p class="warn">There is no snapshot of that exact day (a missed day, or an older week that keeps one day); the numbers are those of the latest earlier snapshot, {{.SnapshotLabel}}. Hosts that appeared after it are marked unknown.</p>{{else}}<p><small>Snapshot of {{.SnapshotLabel}}.</small></p>{{end}}
 <p>{{.NHosts}} host(s), {{.NFinding}} open finding(s) on hosts, {{.NUnknown}} host(s) unknown.</p>
+{{if .ShowOpts}}<div class="seg subnav l2 hchips" role="group" aria-label="Lists of this day">{{range .ShowOpts}}<a href="{{.URL}}"{{if .On}} class="on" aria-current="page"{{end}}>{{.Label}} <span class="tb">{{.Count}}</span></a>{{end}}</div>{{end}}
+<div class="hsec{{if eq .Show "hosts"}} cur{{end}}">
 {{if .Rows}}{{template "pagesize" .List}}
 <div class="card tw"><table data-serversort><tr>{{template "sorthead" .List}}</tr>
 {{range .Rows}}<tr><td><a href="{{.DayURL}}" title="Findings of this host on that day">{{.Host}}</a></td><td>{{.State}}{{if .Note}} <small>({{.Note}})</small>{{end}}</td>{{range .Tier}}<td class="num">{{.}}</td>{{end}}{{range .Sev}}<td class="num">{{.}}</td>{{end}}<td class="num">{{.Total}}</td><td class="num">{{.Ctr}}</td></tr>
 {{end}}</table></div>{{template "pager" .List}}
 {{else}}<p>No host was known on that day.</p>{{end}}
+</div>
 {{end}}
-{{if .CVEsV}}<h2 id="cves">CVEs open on {{.DateStr}} ({{.CVETotal}})</h2>
+{{if .CVEsV}}<div class="hsec{{if eq .Show "cves"}} cur{{end}}"><h2 id="cves">CVEs open on {{.DateStr}} ({{.CVETotal}})</h2>
 <p><small>From the finding lives: open at the end of that day on the hosts you can see. Click a CVE to see on which hosts it was open and for how long.</small></p>
 {{if .CVEs}}{{template "pagesize" .CVEsV}}
 <div class="card tw"><table data-serversort><tr>{{template "sorthead" .CVEsV}}</tr>
 {{range .CVEs}}<tr><td><a href="{{.CVEURL}}">{{.CVE}}</a></td><td>{{.Sev}}</td><td class="num">{{.Hosts}}</td><td class="num">{{.Packages}}</td><td>{{.First}}</td></tr>
 {{end}}</table></div>{{template "pager" .CVEsV}}
-{{else}}<p>No CVE was open on that day.</p>{{end}}{{end}}
+{{else}}<p>No CVE was open on that day.</p>{{end}}</div>{{end}}
 {{end}}
 {{end}}{{end}}
 {{define "daylives"}}{{if .Lives}}{{template "pagesize" .LivesV}}

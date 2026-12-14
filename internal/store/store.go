@@ -38,9 +38,13 @@ type Store struct {
 	analysisOnly bool
 	// path is the database file (for OpenReadPool).
 	path string
+	// migrationsApplied is how many migrations the opening of this store applied.
+	migrationsApplied int
 	// reader is the read pool opened by OpenReadPool; the startup setters copy
 	// their value to it.
 	reader *Store
+	// memo keeps the answers of the large history reads for a short time (pagememo.go); nil = off.
+	memo *pageMemo
 	// advisories is the GitHub advisory mapping (see SetAdvisoryPolicy).
 	advisories  AdvisoryPolicy
 	histCheck   *histCheckState // shared by copies; result of the last VerifyHistory (RecordHistoryCheck)
@@ -54,6 +58,11 @@ type Store struct {
 	vexEPSS float64
 	// parkDays: a finding with no fix for more than this many days is parked (0 = off, see park.go).
 	parkDays int
+	// rankChanged is the hook of SetRankChangedHook (shared by copies).
+	rankChanged *atomic.Pointer[func()]
+	// combos holds the sets of tenants that wait for the writer (package_combo.go); owner is the writer a read pool belongs to.
+	combos *comboState
+	owner  *Store
 	// fakeClock: SetClock was called (tests); the park cutoff of the views is then exact (parkCutoffKept).
 	fakeClock bool
 	// thirdOn: no-fix findings of third-party repository packages are lowered (see thirdparty.go).
@@ -70,6 +79,10 @@ type Store struct {
 	lazy       bool // OpenLazy: the catch-up work waits for FinishStartup
 	// cryptoPolicy rates the crypto observations (nil = the default policy, see crypto.go).
 	cryptoPolicy *cryptopolicy.Policy
+	// hdr, hdrOn and hdrW: the stored header of /vulns and /fix (header_store.go). hdrW is the writer of a read pool.
+	hdr   *hdrState
+	hdrOn bool
+	hdrW  *Store
 }
 
 // funnelStale reports that funnel_units must not be read yet.
@@ -166,7 +179,7 @@ func openMigrate(path string, lazy bool) (*Store, error) {
 	}
 	// One connection: serializes writers, which keeps the audit chain simple.
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, now: time.Now, path: path, auditFailed: new(atomic.Bool), histCheck: new(histCheckState), funnelWait: new(atomic.Bool), lazy: lazy}
+	s := &Store{db: db, now: time.Now, path: path, auditFailed: new(atomic.Bool), histCheck: new(histCheckState), funnelWait: new(atomic.Bool), rankChanged: new(atomic.Pointer[func()]), combos: &comboState{pending: map[string]bool{}}, lazy: lazy, hdr: newHdrState()}
 	s.SetHistory(HistoryOptions{}) // the defaults, so a store used without SetHistory has a sane retention window
 	step := startupStep()
 	if err := s.migrate(context.Background()); err != nil {
@@ -184,6 +197,16 @@ func openMigrate(path string, lazy bool) (*Store, error) {
 		return nil, err
 	}
 	step("ensurePackageStats")
+	if err := s.ensurePackageVuln(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	step("ensurePackageVuln")
+	if err := s.ensurePackageScopeStats(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	step("ensurePackageScopeStats")
 	if err := s.ensureSystemContainerProposals(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -337,6 +360,7 @@ func (s *Store) ThrowAway() {
 
 // Close closes the database.
 func (s *Store) Close() error {
+	s.WaitHeaderBuilds()
 	closeRowCols(s.path)
 	return s.db.Close()
 }
@@ -344,6 +368,9 @@ func (s *Store) Close() error {
 // MigrationLog, if set (the program sets it), gets one INFO line per migration
 // that a start applies and one summary line. Nil = silent (tests).
 var MigrationLog *slog.Logger
+
+// MigrationsApplied is how many migrations the start that opened this store applied.
+func (s *Store) MigrationsApplied() int { return s.migrationsApplied }
 
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx,
@@ -397,6 +424,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			MigrationLog.Info("database migration applied", "name", name, "took", time.Since(began).Round(time.Millisecond))
 		}
 	}
+	s.migrationsApplied = applied
 	if MigrationLog != nil && applied > 0 {
 		MigrationLog.Info("database migrated", "applied", applied, "latest", last)
 	}
@@ -489,6 +517,8 @@ type HostSnapshot struct {
 	Lang *inventory.LangScan
 	// Unreadable lists the paths the agent helpers could not read (no permission). Not scanned, never clean.
 	Unreadable []UnreadablePath
+	// Cuts: why each item in Truncated is incomplete.
+	Cuts []ItemCut
 	// SandboxedOn: the sandboxed inventory is switched on ([sandboxed] enabled). Sandboxed is the list of snaps,
 	// flatpaks and AppImages (inventory.ParseSandboxed); nil with SandboxedOn = unknown (not "none found").
 	// With SandboxedOn false the source is not part of coverage.
@@ -617,6 +647,9 @@ func (s *Store) ReplaceSnapshot(ctx context.Context, hosts []HostSnapshot) error
 		if err := insertUnreadable(ctx, tx, h.Name, h.Unreadable); err != nil {
 			return err
 		}
+		if err := insertCuts(ctx, tx, h.Name, h.Cuts); err != nil {
+			return err
+		}
 		for _, p := range h.Packages {
 			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO packages(host,name,version,arch,source_name,source_version) VALUES (?,?,?,?,?,?)`,
@@ -632,12 +665,9 @@ func (s *Store) ReplaceSnapshot(ctx context.Context, hosts []HostSnapshot) error
 			}
 		}
 		for _, c := range h.Containers {
-			if err := s.saveLocalImagePkgs(ctx, tx, c); err != nil {
-				return err
-			}
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO containers(host,name,image_ref,image_digest,compose_project,state,scan_ref,skip_reason,compose_working_dir,compose_config_files,stale_since,registry_digest,registry_ref) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-				h.Name, c.Name, c.ImageRef, c.ImageDigest, c.ComposeProject, c.State, c.ScanRef, c.SkipReason, c.ComposeWorkingDir, c.ComposeConfigFiles, c.StaleSince, c.RegistryDigest, c.RegistryRef); err != nil {
+				`INSERT INTO containers(host,name,image_ref,image_digest,compose_project,state,scan_ref,skip_reason,compose_working_dir,compose_config_files,stale_since,registry_digest,registry_ref,image_source,image_repo) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				h.Name, c.Name, c.ImageRef, c.ImageDigest, c.ComposeProject, c.State, c.ScanRef, c.SkipReason, c.ComposeWorkingDir, c.ComposeConfigFiles, c.StaleSince, c.RegistryDigest, c.RegistryRef, c.ImageSource, ImageRepo(c.ImageRef)); err != nil {
 				return err
 			}
 		}
@@ -652,6 +682,9 @@ func (s *Store) ReplaceSnapshot(ctx context.Context, hosts []HostSnapshot) error
 		return err
 	}
 	if err := s.refreshSnapshotSummary(ctx, tx, before); err != nil {
+		return err
+	}
+	if err := s.refreshFunnelPickOrders(ctx, tx); err != nil { // a host with another OS picks its versions by another order
 		return err
 	}
 	if err := s.refreshRollupsAfterSnapshot(ctx, tx, hosts, oldHash); err != nil {
@@ -669,7 +702,17 @@ func (s *Store) ReplaceSnapshot(ctx context.Context, hosts []HostSnapshot) error
 	if err := s.refreshPackageStats(ctx, tx); err != nil {
 		return err
 	}
-	if err := noteSnapshotRankTx(ctx, tx, hosts); err != nil { // stored proposal ranks (proposal_rank.go)
+	if err := s.refreshPackageScopeStats(ctx, tx, packageDigests(hosts)); err != nil {
+		return err
+	}
+	if err := s.notePkgVulnHostChanges(ctx, tx, before); err != nil {
+		return err
+	}
+	if err := s.refreshPackageVuln(ctx, tx); err != nil {
+		return err
+	}
+	rankBumped, err := noteSnapshotRankTx(ctx, tx, hosts) // stored proposal ranks (proposal_rank.go)
+	if err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -680,6 +723,9 @@ ON CONFLICT(id) DO UPDATE SET unassigned_count=excluded.unassigned_count, ambigu
 	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if rankBumped {
+		s.rankChangedNow()
 	}
 	s.Optimize(ctx) // cheap when the statistics are current
 	return nil
@@ -769,14 +815,18 @@ const keyPackages = "patchsight.dpkg"
 
 // ageStale adds every checked item whose data is out of range at now to stale:
 // older than MaxItemAge or dated beyond FutureTolerance. The package list uses
-// packages_at (else the time the snapshot was stored); the other items use
-// their stored clocks, a comma separated list of key=time.
-func ageStale(stale []string, packagesAt, updatedAt, clocks string, now time.Time) []string {
+// packages_at, the Zabbix clock of the package list; the other items use their
+// stored clocks, a comma separated list of key=time.
+//
+// The host updated_at (third argument) is deliberately NOT a fallback for a missing or
+// unparsable packages_at. updated_at is the time PatchSight last rewrote the host row;
+// every sync sets it, so it moves on each run even when Zabbix keeps serving an old package
+// list of a host that is down. Using it would show that old list as fresh. A package list
+// without a usable Zabbix clock is stale (unknown), never current (same rule as reportedAt).
+// The argument is kept so the callers need no change.
+func ageStale(stale []string, packagesAt, _, clocks string, now time.Time) []string {
 	out := func(at time.Time) bool { d := now.Sub(at); return d > MaxItemAge || d < -FutureTolerance }
 	at, err := time.Parse(time.RFC3339Nano, packagesAt)
-	if err != nil {
-		at, err = time.Parse(time.RFC3339Nano, updatedAt)
-	}
 	if err != nil || out(at) { // no usable timestamp: unknown
 		stale = appendKey(stale, keyPackages)
 	}
@@ -1095,7 +1145,9 @@ type HostDetail struct {
 	UnmanagedFileList, UnmanagedProcList []string
 	// Unreadable: paths the agent helpers could not read (no permission): not scanned.
 	Unreadable []UnreadablePath
-	Lang       LangInfo
+	// Cuts: why each incomplete item is incomplete (empty for rows stored before the reasons existed).
+	Cuts []ItemCut
+	Lang LangInfo
 	// AppViews are the detected applications with their advisory coverage.
 	AppViews []AppView
 	// ScanFailed: the last vulnerability scan attempt failed (ScanError is the
@@ -1184,6 +1236,9 @@ func (s *Store) HostHeaderScoped(ctx context.Context, sc Scope, name string) (d 
 	if d.Unreadable, err = s.UnreadableOf(ctx, name); err != nil {
 		return d, false, err
 	}
+	if d.Cuts, err = s.CutsOf(ctx, name); err != nil {
+		return d, false, err
+	}
 	if st, known, err := s.GetScanState(ctx, name); err != nil {
 		return d, false, err
 	} else if known {
@@ -1193,6 +1248,16 @@ func (s *Store) HostHeaderScoped(ctx context.Context, sc Scope, name string) (d 
 		}
 	}
 	return d, true, nil
+}
+
+// queryStrings runs a query that selects one text column and returns the values.
+func queryStrings(ctx context.Context, db querier, q string, args ...any) ([]string, error) {
+	return queryAll(ctx, db, q, func(r *sql.Rows, v *string) error { return r.Scan(v) }, args...)
+}
+
+// queryAllPtrs is queryAll for a row type whose columns scan into the fields named by ptrs.
+func queryAllPtrs[T any](ctx context.Context, db querier, q string, ptrs func(*T) []any, args ...any) ([]T, error) {
+	return queryAll(ctx, db, q, func(r *sql.Rows, v *T) error { return r.Scan(ptrs(v)...) }, args...)
 }
 
 // queryAll runs a query and scans every row. A row or iteration error fails
@@ -1382,7 +1447,8 @@ func StartAttemptTenantParams(tenant string) string { return "tenant=" + tenant 
 // StartAttemptsSince is StartAttemptTimes with the tenant of every attempt, so
 // the per-tenant hourly cap survives a restart. Rows written before the tenant
 // was recorded have no tenant= param and count in the shared bucket (the safe
-// direction: they can only make the cap trip earlier).
+// direction: they can only make the cap trip earlier). Rows of task_started
+// from before the first attempt row count too, in the shared bucket.
 func (s *Store) StartAttemptsSince(ctx context.Context, since time.Time) ([]StartAttempt, error) {
 	rows, err := s.q().QueryContext(ctx, `SELECT ts, params FROM audit_log WHERE action=? ORDER BY id DESC LIMIT 1000`, ActionTaskStartAttempt)
 	if err != nil {
@@ -1402,6 +1468,40 @@ func (s *Store) StartAttemptsSince(ctx context.Context, since time.Time) ([]Star
 		out = append(out, StartAttempt{Time: t, Tenant: strings.TrimPrefix(params, "tenant=")})
 		if !strings.HasPrefix(params, "tenant=") {
 			out[len(out)-1].Tenant = ""
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	old, err := s.preUpgradeStarts(ctx, since)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, old...), nil
+}
+
+// preUpgradeStarts returns the task_started audit rows since t that were
+// written before the first task_start_attempt row. Those starts come from
+// before attempts were recorded, so the attempt rows do not cover them. They
+// count in the shared bucket (tenant ""), the safe direction for a cap.
+func (s *Store) preUpgradeStarts(ctx context.Context, since time.Time) ([]StartAttempt, error) {
+	var first sql.NullInt64
+	if err := s.q().QueryRowContext(ctx, `SELECT MIN(id) FROM audit_log WHERE action=?`, ActionTaskStartAttempt).Scan(&first); err != nil {
+		return nil, err
+	}
+	rows, err := s.q().QueryContext(ctx, `SELECT ts FROM audit_log WHERE action='task_started' AND id<COALESCE(?, 9223372036854775807) ORDER BY id DESC LIMIT 1000`, first)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StartAttempt
+	for rows.Next() {
+		var ts string
+		if err := rows.Scan(&ts); err != nil {
+			return nil, err
+		}
+		if t, err := time.Parse(time.RFC3339Nano, ts); err == nil && t.After(since) {
+			out = append(out, StartAttempt{Time: t})
 		}
 	}
 	return out, rows.Err()

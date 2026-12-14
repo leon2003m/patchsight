@@ -139,8 +139,8 @@ For example, open `http://127.0.0.1:18100/vulns`.
 
 Notes about `/vulns`:
 
-- The page starts with three levels. Each number links to the findings that it counts.
-  - Level 1, "Do now": the number of updates that have a fix and fix an urgent issue.
+- The page starts with two levels (Matters and Background). The "Do now" box, the number of updates to install, is on Overview and on To fix. Each number links to the findings that it counts.
+  - "Do now": the number of updates that have a fix and fix an urgent issue.
     Level 1 counts the action, not the finding. There are two kinds of update.
     A package update is one source package on one host. All kernel builds of a host are one update.
     An image update is one container image (one digest). A finding in an image has no package update:
@@ -148,12 +148,12 @@ Notes about `/vulns`:
     PatchSight does not know whether a newer image exists: check the registry before you pull.
     An issue is urgent when it is in the Immediate [tier](GLOSSARY.md#tier), on [CISA KEV](GLOSSARY.md#kev),
     or has an [EPSS](GLOSSARY.md#epss) score at or above the vendor-VEX floor. The default floor is 0.10.
-    Two lists of these updates are below the levels: package updates and image updates.
-  - Level 2, "Matters": the open findings of critical, high or unknown severity.
+    The lists of these updates (packages and images, one list at a time) are on To fix.
+  - "Matters": the open findings of critical, high or unknown severity.
     The count is split into "fix exists" and "no fix yet".
-  - Level 3, "Background": the same count for medium and low severity.
+  - "Background": the same count for medium and low severity.
   - The levels obey the host, subnet, type and location filters. The other filters change only the lists below.
-- The "Act on now" list of CVEs is in a fold-out below the levels.
+- The "Act on now" list of CVEs is in a fold-out below Matters and Background.
 - Below the levels, each CVE has one row. The columns are hosts, packages, worst priority, fix, KEV and EPSS.
   The order is KEV, tier, EPSS.
 - To see one row per host, package and CVE, add `?view=findings` to the address. The CVE ID is the first column.

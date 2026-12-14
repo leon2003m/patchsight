@@ -76,8 +76,7 @@ type Finding struct {
 	KernelRebootPending bool
 	// Orphaned: a deb group whose binaries are all known only to dpkg's status
 	// file on this host (out_of_distro origin "dpkg-status": no configured
-	// archive carries the installed version, left over from an older release or
-	// installed by hand). Derived at read time; the priority is not changed.
+	// archive carries the installed version). Derived at read time; the priority is not changed.
 	Orphaned bool
 	// ThirdParty: a deb group whose binaries are all packages of a third-party apt
 	// repository (out_of_distro, origin other than dpkg-status); ThirdPartyOrigin
@@ -199,6 +198,10 @@ func (s *Store) saveScan(ctx context.Context, host, inputHash, dbVersion string,
 	if err != nil {
 		return err
 	}
+	pvBefore, err := hostPkgVulnSet(ctx, tx, host) // package_vuln.go: only the packages that change are counted again
+	if err != nil {
+		return err
+	}
 	// Advisory findings (github-repo) belong to the advisory matcher: a Trivy
 	// scan neither deletes nor writes them.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE host=? AND ecosystem<>?3 AND (?2 OR ecosystem='deb')`,
@@ -229,6 +232,13 @@ func (s *Store) saveScan(ctx context.Context, host, inputHash, dbVersion string,
 			return err
 		}
 	}
+	pvAfter, err := hostPkgVulnSet(ctx, tx, host)
+	if err != nil {
+		return err
+	}
+	if err := markPkgVulnChanges(ctx, tx, pvBefore, pvAfter); err != nil {
+		return err
+	}
 	if s.hist.Enabled { // patch history hook (history_life.go)
 		hid, err := histHostID(ctx, tx, host)
 		if err != nil {
@@ -248,6 +258,9 @@ func (s *Store) saveScan(ctx context.Context, host, inputHash, dbVersion string,
 		return err
 	}
 	if err := s.refreshRollups(ctx, tx, []string{host}, partFind|partSplit|partPkg); err != nil {
+		return err
+	}
+	if err := s.refreshPackageVuln(ctx, tx); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -544,6 +557,16 @@ func (s *Store) ListFindingsScoped(ctx context.Context, sc Scope, host, severity
 	}
 	l, err := s.ListFindingsFilteredScoped(ctx, sc, FindingFilter{Host: host, Severity: severity}, limit)
 	return l.Findings, l.Total, err
+}
+
+// ListFindingsPageScoped is ListFindingsScoped for the lists that read the stored groups (the MCP tool
+// list_vulns): with a host too it walks the index finding_groups_list and stops after the limit. The rows come
+// from finding_groups, so they have no FixInferred (ListFindingsScoped with a host fills it).
+func (s *Store) ListFindingsPageScoped(ctx context.Context, sc Scope, host, severity string, limit int) ([]Finding, int, error) {
+	if useFindingsListSQL {
+		return s.listFindingsPageHost(ctx, sc, host, severity, nil, limit)
+	}
+	return s.ListFindingsScoped(ctx, sc, host, severity, limit)
 }
 
 // compareFinding orders findings by severity, remote-unauthenticated first,

@@ -204,7 +204,7 @@ func TestPageAndOfAskTheSourceOnceForTheOpenProposals(t *testing.T) {
 	}}
 	src := &fakeSource{sig: sigOn()}
 	src.sig.KEV["CVE-2026-2"] = true
-	items, _, err := Page(ctx, l, src, store.AllScope, false, 10, 0)
+	items, _, err := Page(ctx, l, src, nil, store.AllScope, false, 10, 0)
 	if err != nil || src.calls != 1 {
 		t.Fatalf("%v, calls %d", err, src.calls)
 	}
@@ -217,7 +217,7 @@ func TestPageAndOfAskTheSourceOnceForTheOpenProposals(t *testing.T) {
 	if items[0].ID != 2 || !items[0].Keys.KEV {
 		t.Errorf("KEV proposal must come first: %v", ids(items))
 	}
-	it, err := Of(ctx, l, src, store.AllScope, l.open[1])
+	it, err := Of(ctx, l, src, nil, store.AllScope, l.open[1])
 	if err != nil || it.Rank != 1 || src.calls != 2 {
 		t.Errorf("Of: %+v %v calls %d", it, err, src.calls)
 	}

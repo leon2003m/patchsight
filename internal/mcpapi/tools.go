@@ -138,7 +138,7 @@ func counts(ts []store.ProposalTarget) (cves, pkgs int) {
 // orderText is how the list is ordered; it is the truth about proprank.
 const orderText = "open proposals ranked by priority (the order of the /proposals page): first a bucket (exposed host with KEV, exposed host with worst tier now, internal host with KEV, everything else; exposed = internet, dmz or unknown; rank_keys.priority_bucket), then CVEs in the CISA KEV catalog first (then more KEV targets), worst tier, host exposure (internet, then dmz and unknown, then lan, then mgmt), " +
 	"targets in that tier, of those the remote-unauthenticated ones, highest EPSS score (rounded to 2 decimals), worst severity, fix certainty, disruption (reboot last), CVE count, then older first; " +
-	"KEV, EPSS and exposure count only where their feed or file is set up (rank_keys.kev_feed, epss_feed, exposure_source); with state=all the ranked open ones come first, then the other proposals newest first (rank 0)"
+	"KEV, EPSS and exposure count only where their feed or file is set up (rank_keys.kev_feed, epss_feed, exposure_source); open proposals whose rank the background ranking has not computed yet (rank 0, rank_reason starts with ranking pending) come after the ranked ones, newest first; with state=all the ranked open ones come first, then the other proposals newest first (rank 0)"
 
 func (s *server) playbookCheck(template string) PlaybookCheck {
 	if s.o.Playbook == nil {
@@ -218,7 +218,7 @@ func (s *server) listProposals(c Caller) func(context.Context, *mcp.CallToolRequ
 			return nil, ListProposalsOut{}, errors.New("state must be open or all")
 		}
 		limit, offset := pageArgs(in.Limit, in.Offset)
-		items, total, err := proprank.Page(ctx, s.o.Store, s.o.Rank, c.Scope, state == "", limit, offset)
+		items, total, err := proprank.Page(ctx, s.o.Store, s.o.Rank, s.o.RankBackground, c.Scope, state == "", limit, offset)
 		if err != nil {
 			return nil, ListProposalsOut{}, s.internal("list_proposals", c, err)
 		}
@@ -270,7 +270,7 @@ type Upgrade struct {
 	CVEs          int    `json:"cves"`
 	WorstSeverity string `json:"worst_severity"`
 	Note          string `json:"note,omitempty"`
-	Action        string `json:"action" jsonschema:"upgrade (apt-get install --only-upgrade) | kernel (kernel ABI package: install the current kernel, reboot, autoremove the old one) | remove (left over from an older release: remove it, nothing to upgrade to) | container_kernel (kernel package of a container host: no effect, the host runs the hypervisor's kernel; not in the command or the reboot hint)"`
+	Action        string `json:"action" jsonschema:"upgrade (apt-get install --only-upgrade) | kernel (kernel ABI package: install the current kernel, reboot, autoremove the old one) | remove (other release line than the fix: remove it, --only-upgrade does not reach the fix) | container_kernel (kernel package of a container host: no effect, the container runs the kernel of its host; not in the command or the reboot hint)"`
 	FixClear      bool   `json:"fix_clear" jsonschema:"true only for a plain upgrade that apt on the host is known to offer; false for kernel and remove actions, a fixed version apt does not offer, and a host whose apt data is missing or stale"`
 }
 
@@ -349,7 +349,7 @@ func (s *server) getProposal(c Caller) func(context.Context, *mcp.CallToolReques
 			return nil, zero, errors.New("proposal not found")
 		}
 		// The rank of a proposal is its position among the open proposals the caller sees.
-		it, err := proprank.Of(ctx, s.o.Store, s.o.Rank, c.Scope, p)
+		it, err := proprank.Of(ctx, s.o.Store, s.o.Rank, s.o.RankBackground, c.Scope, p)
 		if err != nil {
 			return nil, zero, s.internal(op, c, err)
 		}
@@ -507,15 +507,11 @@ type ListHostsOut struct {
 func (s *server) listHosts(c Caller) func(context.Context, *mcp.CallToolRequest, listHostsIn) (*mcp.CallToolResult, ListHostsOut, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, in listHostsIn) (*mcp.CallToolResult, ListHostsOut, error) {
 		limit, offset := pageArgs(in.Limit, in.Offset)
-		hs, err := s.o.Store.ListHostsScoped(ctx, c.Scope)
+		hs, total, err := s.o.Store.ListHostsPageScoped(ctx, c.Scope, offset, limit)
 		if err != nil {
 			return nil, ListHostsOut{}, s.internal("list_hosts", c, err)
 		}
-		total := len(hs)
-		if offset > total {
-			offset = total
-		}
-		hs = hs[offset:min(total, offset+limit)]
+		offset = min(offset, total)
 		out := ListHostsOut{Hosts: []HostItem{}, Page: page(total, offset, limit, len(hs))}
 		for _, h := range hs {
 			ips := h.IPs
@@ -601,7 +597,7 @@ func (s *server) listVulns(c Caller) func(context.Context, *mcp.CallToolRequest,
 				nextCursor = encodeFindingCursor(store.CursorOf(fs[limit-1]))
 			}
 		} else {
-			if fs, total, err = s.o.Store.ListFindingsScoped(ctx, c.Scope, in.Host, in.Severity, offset+limit); err == nil {
+			if fs, total, err = s.o.Store.ListFindingsPageScoped(ctx, c.Scope, in.Host, in.Severity, offset+limit); err == nil {
 				if offset > len(fs) {
 					offset = len(fs)
 				}
@@ -772,7 +768,7 @@ func (s *server) newServer(c Caller) *mcp.Server {
 		}), true, s.listVulns(c))
 	tool(srv, s, c, "list_fix_actions",
 		"List what can be fixed now on the hosts of the caller's tenants: one row is one thing to do on one host. A host_package row is an upgradable package (action upgrade, kernel or remove, with fix_clear and reboot_needed). "+
-			"A host_language_package row is a pypi, npm, composer or other language package found on the host (action manual_update, ecosystem, never fix_clear): no apt action exists, a person updates it. stale_data on a row means the host's last scan failed or the container list is old: the row is still real. "+
+			"A host_language_package row is a pypi, npm, composer or other language package found on the host (action manual_update, ecosystem, never fix_clear): no apt action exists, a person updates it; path is one example location (for golang the program binary to update or rebuild) and path_count above 1 means more locations. stale_data on a row means the host's last scan failed or the container list is old: the row is still real. "+
 			"A container row is a container whose image has findings with a fixed version: a pull only helps if the image was rebuilt upstream. "+
 			"The rows are the open findings of /vulns that have a fix (assessed, parked and VEX-lowered findings are not in it). bucket is the box of /vulns: do_now (\"Package updates to install now\"), matters (critical, high or unknown severity) or background. "+
 			"Default: bucket do_now and matters, every tier. Order: host, location, name. Page with next_cursor until it is absent; there is no offset and no cap on the whole list. "+

@@ -13,7 +13,7 @@ func TestActNowFleetCountsEachCVEOnce(t *testing.T) {
 	t.Parallel()
 	e := newPropEnv(t) // hosts a, b
 	ctx := context.Background()
-	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{{Name: "a", ZabbixID: "1", ContainersKnown: true,
+	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{{Name: "a", ZabbixID: "1", PackagesAt: e.s.now(), ContainersKnown: true,
 		Containers: []inventory.Container{ctr("web", digA, "r/web", "")}, Lang: &inventory.LangScan{}, Origin: &inventory.Origins{Known: true},
 		Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{}}}); err != nil {
 		t.Fatal(err)
@@ -69,10 +69,10 @@ func TestHostStatusUpgradableUnknownIsNil(t *testing.T) {
 	ctx := context.Background()
 	up := []inventory.Upgradable{{Name: "curl", Current: "1", Candidate: "2"}, {Name: "bash", Current: "1", Candidate: "2"}}
 	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{
-		{Name: "a", ZabbixID: "1", Upgradable: up},
-		{Name: "stale", ZabbixID: "2", Stale: []string{keyUpgradable}, Upgradable: up},
-		{Name: "trunc", ZabbixID: "3", Truncated: []string{keyUpgradable}},
-		{Name: "empty", ZabbixID: "5"},
+		{Name: "a", ZabbixID: "1", PackagesAt: e.s.now(), Upgradable: up},
+		{Name: "stale", ZabbixID: "2", PackagesAt: e.s.now(), Stale: []string{keyUpgradable}, Upgradable: up},
+		{Name: "trunc", ZabbixID: "3", PackagesAt: e.s.now(), Truncated: []string{keyUpgradable}},
+		{Name: "empty", ZabbixID: "5", PackagesAt: e.s.now()},
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -12,7 +12,7 @@ func TestOverviewScoped(t *testing.T) {
 	e := newPropEnv(t)
 	ctx := context.Background()
 	full := func(name, id, tenant string, pkgs ...string) HostSnapshot {
-		h := HostSnapshot{Name: name, ZabbixID: id, TenantID: tenant,
+		h := HostSnapshot{Name: name, ZabbixID: id, PackagesAt: e.s.now(), TenantID: tenant,
 			Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{},
 			ContainersKnown: true, Lang: &inventory.LangScan{}}
 		for _, p := range pkgs {
@@ -23,8 +23,8 @@ func TestOverviewScoped(t *testing.T) {
 	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{
 		full("crit", "1", "a", "bash", "curl", "vim"),
 		full("clean", "2", "a", "nano"),
-		{Name: "never", ZabbixID: "3", TenantID: "a"}, // never scanned, no inventory
-		full("failed", "4", "a", "zsh"),               // newest scan failed, no findings kept
+		{Name: "never", ZabbixID: "3", PackagesAt: e.s.now(), TenantID: "a"}, // never scanned, no inventory
+		full("failed", "4", "a", "zsh"),                                      // newest scan failed, no findings kept
 		full("other", "5", "b", "bash", "ssl"),
 		full("low", "6", "a", "less"),
 	}); err != nil {

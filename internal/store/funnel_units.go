@@ -45,8 +45,7 @@ func (s *Store) refreshFunnelUnits(ctx context.Context, tx *sql.Tx, where string
 	if _, err := tx.ExecContext(ctx, `DELETE FROM funnel_units WHERE `+where, args...); err != nil { // #nosec G202 -- constant fragment
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO funnel_units(`+funnelUnitCols+`) `+funnelUnitRowsSQL(where, s.thirdEPSSFloor()), args...) // #nosec G202 -- constant SQL fragments, floor is a float, values bound
-	return err
+	return s.insertFunnelUnits(ctx, tx, where, s.thirdEPSSFloor(), args...)
 }
 
 // funnelRebuilds counts the full rebuilds of funnel_units in this process (tests check that
@@ -63,7 +62,7 @@ func (s *Store) rebuildFunnelUnitsAt(ctx context.Context, tx *sql.Tx, floor floa
 	if _, err := tx.ExecContext(ctx, `DELETE FROM funnel_units`); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO funnel_units(`+funnelUnitCols+`) `+funnelUnitRowsSQL("1=1", floor)); err != nil { // #nosec G202 -- constant SQL fragments, floor is a float, values bound
+	if err := s.insertFunnelUnits(ctx, tx, "1=1", floor); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM funnel_act`); err != nil {
@@ -266,7 +265,7 @@ func funnelUnitKey(host, eco, pkg, ver string) string {
 // readFunnelUnits is the SQL side of funnelUpdates: the units of the filter's hosts and
 // scope, with the units that hold an exception group computed from their members and the
 // exception rows by their real state. limit > 0 cuts the list (the counts stay exact).
-func (s *Store) readFunnelUnits(ctx context.Context, f CombinedFilter, exc []excRow, act map[string]bool, limit int, out *Funnel) (list []FunnelUpdate, err error) {
+func (s *Store) readFunnelUnits(ctx context.Context, f CombinedFilter, exc []excRow, act map[string]bool, limit int, pg FunnelPage, out *Funnel) (list []FunnelUpdate, err error) {
 	ords, err := s.hostOrders(ctx) // one version order per host, resolved once
 	if err != nil {
 		return nil, err
@@ -344,12 +343,12 @@ func (s *Store) readFunnelUnits(ctx context.Context, f CombinedFilter, exc []exc
 	// the units without an exception group, as stored
 	// the three reads below depend on the stored tables and their arguments only: kept until the next commit
 	type hostN struct {
-		h string
-		n int
+		h    string
+		n, c int
 	}
-	cntQ := `SELECT f.host,COUNT(*) FROM funnel_units f WHERE 1=1` + hostCond + notEx
+	cntQ := `SELECT f.host,COUNT(*),SUM(f.ncve) FROM funnel_units f WHERE 1=1` + hostCond + notEx
 	cntRows, err := queryAllMemoHost(ctx, s, cntQ+` GROUP BY f.host`, "funnel_units", func(x *hostN) string { return x.h },
-		func(r *sql.Rows, c *hostN) error { return r.Scan(&c.h, &c.n) },
+		func(r *sql.Rows, c *hostN) error { return r.Scan(&c.h, &c.n, &c.c) },
 		func(hosts []string) (string, []any) {
 			hj, _ := json.Marshal(hosts)
 			return cntQ + ` AND f.host IN (SELECT value FROM json_each(?40)) GROUP BY f.host`, rowArgs([]any{f.Host, hostsJSON, scope, ej}, changedHostsParam, string(hj))
@@ -357,18 +356,11 @@ func (s *Store) readFunnelUnits(ctx context.Context, f CombinedFilter, exc []exc
 	if err != nil {
 		return nil, err
 	}
-	n, hosts := 0, 0
+	n, hosts, cves := 0, 0, 0
 	for _, c := range cntRows {
 		n += c.n
+		cves += c.c
 		hosts++
-	}
-	q := funnelUnitSelect + ` WHERE 1=1` + hostCond + notEx + ` ORDER BY f.worst,f.ncve DESC,f.host,f.pkg,f.ecosystem,f.ver`
-	if limit > 0 {
-		q += ` LIMIT ` + itoa(limit)
-	}
-	base, err := queryAllMemo(ctx, s, q, scanFunnelUnit, f.Host, hostsJSON, scope, ej)
-	if err != nil {
-		return nil, err
 	}
 	haveBase := map[string]bool{} // exception hosts that also have a stored unit without exception
 	if len(excUnit) > 0 {
@@ -443,6 +435,25 @@ func (s *Store) readFunnelUnits(ctx context.Context, f CombinedFilter, exc []exc
 		}
 	}
 	out.RebootCVEs, out.RebootHosts = len(rebootCVE), len(rebootHost)
+	// The units that are not exception units, as stored. A page of a sort on a stored column is cut in SQL: the exception
+	// units (E of them, computed above) move the rows after them by at most E places, so the rows [offset-E, offset+limit)
+	// of the stored order hold the page, and the position of the k-th row of the merged list is skip+k.
+	order := ` ORDER BY f.worst,f.ncve DESC,f.host,f.pkg,f.ecosystem,f.ver`
+	skip := 0
+	sqlPage := pg.Limit > 0 && unitSQLSort(pg.Sort)
+	if sqlPage {
+		skip = max(pg.Offset-len(units), 0)
+		order = unitOrderSQL(pg)
+		limit = pg.Offset + pg.Limit - skip
+	}
+	q := funnelUnitSelect + ` WHERE 1=1` + hostCond + notEx + order
+	if limit > 0 {
+		q += ` LIMIT ` + itoa(limit) + ` OFFSET ` + itoa(skip)
+	}
+	base, err := queryAllMemo(ctx, s, q, scanFunnelUnit, f.Host, hostsJSON, scope, ej)
+	if err != nil {
+		return nil, err
+	}
 	type sortable struct {
 		FunnelUpdate
 		ver string
@@ -455,6 +466,11 @@ func (s *Store) readFunnelUnits(ctx context.Context, f CombinedFilter, exc []exc
 		all = append(all, sortable{u.update(k, ords.of(k.host)), k.ver})
 	}
 	slices.SortFunc(all, func(a, b sortable) int {
+		if pg.Limit > 0 {
+			if c := cmpUpdateKey(pg, &a.FunnelUpdate, &b.FunnelUpdate); c != 0 {
+				return c
+			}
+		}
 		if c := rankOf(severityRank, a.Worst) - rankOf(severityRank, b.Worst); c != 0 {
 			return c
 		}
@@ -464,6 +480,10 @@ func (s *Store) readFunnelUnits(ctx context.Context, f CombinedFilter, exc []exc
 		return strings.Compare(a.Host+"\x1f"+a.Package+"\x1f"+a.Ecosystem+"\x1f"+a.ver, b.Host+"\x1f"+b.Package+"\x1f"+b.Ecosystem+"\x1f"+b.ver)
 	})
 	out.UpdateCount = n + len(units)
+	out.UpdateCVEs = cves
+	for _, u := range units {
+		out.UpdateCVEs += len(u.cves)
+	}
 	out.UpdateHosts = hosts
 	counted := map[string]bool{}
 	for k := range units {
@@ -476,5 +496,59 @@ func (s *Store) readFunnelUnits(ctx context.Context, f CombinedFilter, exc []exc
 	for _, x := range all {
 		list = append(list, x.FunnelUpdate)
 	}
+	if pg.Limit > 0 {
+		if sqlPage {
+			from := min(max(pg.Offset-skip, 0), len(list))
+			list = list[from:min(from+pg.Limit, len(list))]
+		} else {
+			list = cutPage(list, pg)
+		}
+	}
 	return list, nil
+}
+
+// unitSQLSort: the sorts of the update list that are a stored column of funnel_units.
+func unitSQLSort(string) bool { return true } // every key is a stored column; the urgency order (any other key) is the stored order
+
+func unitOrderSQL(pg FunnelPage) string {
+	col := map[string]string{"host": "f.host", "package": "f.pkg", "cves": "f.ncve", "worst": "f.worst", "installed": "f.inst", "fixed": "f.fixd"}[pg.Sort]
+	if col == "" {
+		return ` ORDER BY f.worst,f.ncve DESC,f.host,f.pkg,f.ecosystem,f.ver`
+	}
+	return ` ORDER BY ` + col + dirSQL(pg.Desc) + `,f.worst,f.ncve DESC,f.host,f.pkg,f.ecosystem,f.ver`
+}
+
+// cmpUpdateKey compares two updates by the sort of the page (0 = a tie; the caller then uses the urgency order).
+func cmpUpdateKey(pg FunnelPage, a, b *FunnelUpdate) int {
+	var c int
+	switch pg.Sort {
+	case "host":
+		c = strings.Compare(a.Host, b.Host)
+	case "package":
+		c = strings.Compare(a.Package, b.Package)
+	case "installed":
+		c = strings.Compare(a.Installed, b.Installed)
+	case "fixed":
+		c = strings.Compare(a.FixedIn, b.FixedIn)
+	case "cves":
+		c = a.CVEs - b.CVEs
+	case "worst":
+		c = a.WorstRank() - b.WorstRank()
+	}
+	if pg.Desc {
+		c = -c
+	}
+	return c
+}
+
+func cutPage[T any](list []T, pg FunnelPage) []T {
+	lo := min(max(pg.Offset, 0), len(list))
+	return list[lo:min(lo+pg.Limit, len(list))]
+}
+
+// pageUpdates sorts the whole urgency-ordered list by the page's key (stable: ties keep the urgency order) and cuts it.
+func pageUpdates(list []FunnelUpdate, pg FunnelPage) []FunnelUpdate {
+	list = slices.Clone(list)
+	slices.SortStableFunc(list, func(a, b FunnelUpdate) int { return cmpUpdateKey(pg, &a, &b) })
+	return cutPage(list, pg)
 }

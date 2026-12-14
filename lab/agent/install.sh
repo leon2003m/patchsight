@@ -2,7 +2,7 @@
 # Install the PatchSight agent side on THIS host (the no-Ansible way; same result as
 # playbooks/agent-install.yml). Run it as root from a copy of the lab/agent folder.
 #
-#   sh install.sh --server proxy.example.com [--hostname NAME] [--active-only] [--lang-scan] [--crypto-scan] [--firmware-scan] [--root-helper] [--allow-local-passive] [--no-restart]
+#   sh install.sh --server proxy.example.com [--hostname NAME] [--active-only] [--lang-scan] [--crypto-scan] [--firmware-scan] [--root-helper] [--allow-local-passive] [--docker-mode proxy|timer|cron] [--no-restart]
 #
 # --hostname NAME replaces an existing Hostname= line. Without it, an existing active Hostname= line is kept
 # and a host with none gets the output of hostname.
@@ -15,6 +15,13 @@
 # (127.0.0.0/8, ::1, localhost, an address or name of this host, or any range): every local user could then
 # read the patchsight.docker.* items through the passive agent port. Use --active-only, remove the local
 # entries from Server=, or accept the exposure with --allow-local-passive.
+#
+# --docker-mode timer|cron (Docker hosts only) installs the Docker snapshot job (docs/INSTALL.md, "Docker snapshot"):
+# the system user pw-docker (no login, no home, member of the group of docker.sock), the directory
+# /var/lib/patchsight/docker (pw-docker:zabbix, 2750), the switch file /etc/patchsight/docker-snapshot and either
+# pw-docker-snapshot.service + .timer or /etc/cron.d/pw-docker-snapshot. It stops a pw-docker-proxy.service.
+# --docker-mode proxy removes the snapshot job again (the socket proxy itself comes from the playbook).
+# Without --docker-mode nothing Docker-related changes.
 #
 # Safe to run again: a second run changes nothing and does not restart the agent.
 # Environment: PW_CONF (default /etc/zabbix/zabbix_agent2.conf), PW_CONF_DIR (default /etc/zabbix/zabbix_agent2.d).
@@ -34,9 +41,10 @@ active=0
 localpassive=0
 restart=1
 changed=0
+dockermode=
 
 die() { echo "install.sh: $*" >&2; exit 1; }
-usage() { echo "usage: sh install.sh --server HOST [--hostname NAME] [--active-only] [--lang-scan] [--crypto-scan] [--firmware-scan] [--root-helper] [--allow-local-passive] [--no-restart]" >&2; exit 2; }
+usage() { echo "usage: sh install.sh --server HOST [--hostname NAME] [--active-only] [--lang-scan] [--crypto-scan] [--firmware-scan] [--root-helper] [--allow-local-passive] [--docker-mode proxy|timer|cron] [--no-restart]" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -48,6 +56,7 @@ while [ $# -gt 0 ]; do
     --firmware-scan) firmware=1; shift ;;
     --root-helper) roothelper=1; shift ;;
     --allow-local-passive) localpassive=1; shift ;;
+    --docker-mode) [ $# -ge 2 ] || usage; dockermode=$2; shift 2 ;;
     --no-restart) restart=0; shift ;;
     *) usage ;;
   esac
@@ -60,6 +69,12 @@ namegiven=1
 case $server in *[!A-Za-z0-9._:,\;\[\]-]*) die "--server has a character that is not allowed" ;; esac
 case $name in
   [!A-Za-z0-9]* | *[!A-Za-z0-9\ ._-]*) die "--hostname is not a valid Zabbix host name" ;;
+esac
+case $dockermode in '' | proxy | cron) ;; timer) command -v systemctl >/dev/null 2>&1 || die "--docker-mode timer needs systemd" ;; *) usage ;; esac
+case $dockermode in timer | cron)
+  [ -S /var/run/docker.sock ] || die "--docker-mode $dockermode: /var/run/docker.sock not found"
+  getent group zabbix >/dev/null || die "--docker-mode $dockermode: the group zabbix does not exist"
+  command -v useradd >/dev/null 2>&1 || die "--docker-mode $dockermode needs useradd" ;;
 esac
 [ -f "$conf" ] || die "$conf not found. Install zabbix-agent2 first."
 [ -f "$src/patchsight.conf" ] || die "patchsight.conf not found next to install.sh"
@@ -171,6 +186,49 @@ fi
 if [ "$lang" -eq 1 ]; then timer_units pw-lang-scan; fi
 if [ "$crypto" -eq 1 ]; then timer_units pw-crypto-scan; fi
 if [ "$firmware" -eq 1 ]; then timer_units pw-firmware-scan; fi
+
+# Docker snapshot job (--docker-mode). snap_off <keep>: remove the parts of the other modes.
+snap_off() {
+  if [ "$1" != timer ] && [ -f /etc/systemd/system/pw-docker-snapshot.timer ]; then
+    systemctl disable --now pw-docker-snapshot.timer
+    rm -f /etc/systemd/system/pw-docker-snapshot.timer /etc/systemd/system/pw-docker-snapshot.service
+    systemctl daemon-reload; echo "removed pw-docker-snapshot.timer"
+  fi
+  if [ "$1" != cron ] && [ -f /etc/cron.d/pw-docker-snapshot ]; then rm -f /etc/cron.d/pw-docker-snapshot; echo "removed /etc/cron.d/pw-docker-snapshot"; fi
+  if [ "$1" = proxy ] && [ -f /etc/patchsight/docker-snapshot ]; then rm -f /etc/patchsight/docker-snapshot; echo "removed /etc/patchsight/docker-snapshot"; fi
+}
+case $dockermode in
+  proxy) snap_off proxy ;;
+  timer | cron)
+    sockgroup=$(stat -c %G /var/run/docker.sock)
+    [ "$sockgroup" != root ] || die "the group of /var/run/docker.sock is root: pw-docker would need root"
+    if ! getent passwd pw-docker >/dev/null; then
+      useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin pw-docker
+      echo "created the user pw-docker"
+    fi
+    if ! id -nG pw-docker | tr ' ' '\n' | grep -qx "$sockgroup"; then
+      usermod -a -G "$sockgroup" pw-docker; echo "added pw-docker to the group $sockgroup"
+    fi
+    install -d -m 0755 -o root -g root /var/lib/patchsight /etc/patchsight
+    install -d -m 2750 -o pw-docker -g zabbix /var/lib/patchsight/docker
+    if [ ! -f /etc/patchsight/docker-snapshot ]; then
+      printf '%s\n' /var/lib/patchsight/docker/containers.txt >/etc/patchsight/docker-snapshot
+      chmod 0644 /etc/patchsight/docker-snapshot; echo "wrote /etc/patchsight/docker-snapshot"
+    fi
+    snap_off "$dockermode"
+    if [ "$dockermode" = timer ]; then
+      timer_units pw-docker-snapshot
+      systemctl start pw-docker-snapshot.service || echo "WARNING: first Docker snapshot failed" >&2
+    else
+      install -d -m 0755 /etc/cron.d
+      put "$src/pw-docker-snapshot.cron" /etc/cron.d/pw-docker-snapshot 644
+      [ -f /var/lib/patchsight/docker/containers.txt ] || runuser -u pw-docker -- "$libdir/pw-docker-snapshot.sh" ||
+        echo "WARNING: first Docker snapshot failed (curl and jq installed?)" >&2
+    fi
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-enabled --quiet pw-docker-proxy.service 2>/dev/null; then
+      systemctl disable --now pw-docker-proxy.service; echo "stopped pw-docker-proxy.service (the snapshot job replaces it)"
+    fi ;;
+esac
 
 if [ "$roothelper" -eq 1 ]; then
   [ -f "$src/patchsight-root-read.sudoers" ] || die "patchsight-root-read.sudoers not found next to install.sh"

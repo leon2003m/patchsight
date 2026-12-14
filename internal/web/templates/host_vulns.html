@@ -15,7 +15,7 @@
 {{if $hp.HideStatus}}<p class="cb"><small>Status: open, so the Status column is not shown. Choose another status to see it.</small></p>{{end}}
 {{if $hp.FilterPackage}}<p class="cb"><small>Only package <code>{{$hp.FilterPackage}}</code>. <a href="{{$b}}/vulns">Show all findings</a></small></p>{{end}}
 {{if .List.Total}}<div class="pagebar">{{template "pagesize" .List}}{{template "pager" .List}}</div>
-<div class="tw"><table data-serversort class="dense"><tr>{{template "sorthead" .List}}</tr>
+<div class="tw"><table data-serversort class="dense" data-card="CVE,Severity,Priority,Package,Fixed in,Action"><tr>{{template "sorthead" .List}}</tr>
 {{range $hp.Findings}}<tr><td class="mono lead nw" data-label="CVE"><a href="/cves/{{.VulnID}}">{{.VulnID}}</a></td>
 <td data-label="Severity"><span class="sev-{{.Severity}}">{{.Severity}}</span></td>
 <td data-label="Priority"><span class="prio prio-{{.Tier}}">{{tierlabel .Tier}}</span>{{if .KernelInactive}}<br><small>old kernel, not booted</small>{{end}}{{if $hp.HideStatus}}{{if .Vex}}<br>{{template "vexsays" .}}{{end}}{{if .AIHint}}<br><a class="tag" href="/hosts/{{$.Host.Name}}/assess?cve={{.VulnID}}" title="AI-generated suggestion, not an assessment">AI hint</a>{{end}}{{end}}</td>

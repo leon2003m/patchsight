@@ -37,6 +37,7 @@ services:
     networks: [backend]
     environment:
       SSL_CERT_DIR: /etc/ssl/certs:/run/ca   # system roots plus the operator CA
+      GOMEMLIMIT: 360MiB                     # about 70% of mem_limit
     tmpfs:
       - /tmp:size=16m,mode=1777
     volumes:
@@ -47,6 +48,7 @@ services:
     secrets:
       - matrix_token
     mem_limit: 512m                     # temp_store=MEMORY: SQLite sorts in RAM
+    memswap_limit: 512m
     cpus: 0.5
     pids_limit: 64
 

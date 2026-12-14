@@ -66,7 +66,7 @@ func TestPackagesHostListFolds(t *testing.T) {
 	e := setup(t, false)
 	var snaps []store.HostSnapshot
 	for i := 0; i < 10; i++ {
-		snaps = append(snaps, store.HostSnapshot{Name: fmt.Sprintf("fh%02d", i), ZabbixID: fmt.Sprint(100 + i),
+		snaps = append(snaps, store.HostSnapshot{Name: fmt.Sprintf("fh%02d", i), ZabbixID: fmt.Sprint(100 + i), PackagesAt: time.Now(),
 			Packages: []inventory.Package{pk("libfold", "1.0", "libfold")}})
 	}
 	if err := e.st.ReplaceSnapshot(context.Background(), snaps); err != nil {
@@ -78,5 +78,32 @@ func TestPackagesHostListFolds(t *testing.T) {
 	}
 	if !strings.Contains(body, `href="/hosts/fh09"`) {
 		t.Error("a folded host must stay reachable")
+	}
+}
+
+// A fix that is only inferred from the apt candidates carries a label with a tooltip; a scanner fix does not.
+func TestVulnsFindingsInferredFixLabel(t *testing.T) {
+	t.Parallel()
+	e := setup(t, false)
+	ctx := context.Background()
+	up := []inventory.Upgradable{{Name: "libx", Current: "1", Candidate: "2", OriginSuite: "noble-security"}}
+	if err := e.st.ReplaceSnapshot(ctx, []store.HostSnapshot{{Name: "c1", ZabbixID: "1", PackagesAt: time.Now(), Upgradable: up}}); err != nil {
+		t.Fatal(err)
+	}
+	fs := []store.Finding{
+		{Pkg: "libx", Installed: "1", VulnID: "CVE-2026-7101", Severity: "HIGH", Status: "affected"},
+		{Pkg: "liby", Installed: "1", FixedVersion: "3", VulnID: "CVE-2026-7102", Severity: "HIGH", Status: "affected"},
+	}
+	if err := e.st.SaveScan(ctx, "c1", "h", "d", fs); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.vulnDB = func() vuln.DBStatus { return vuln.DBStatus{Present: true, UpdatedAt: time.Now()} }
+	e.h = e.srv.Handler()
+	body := do(e, "GET", "/vulns?view=findings", viewer, nil).Body.String()
+	if n := strings.Count(body, `class="chip chip-info" title="This fix is inferred from the package version`); n != 1 {
+		t.Errorf("want exactly one inferred label (the libx row), got %d", n)
+	}
+	if !strings.Contains(body, "not yet confirmed by a scan") {
+		t.Error("tooltip text missing")
 	}
 }

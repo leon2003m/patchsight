@@ -34,13 +34,13 @@ func startCrypto(ctx context.Context, cfg *config.Config, st, readPool *store.St
 	if err != nil || pol == nil {
 		return err
 	}
-	go func() {
+	goJob(ctx, "crypto-reevaluate", func(ctx context.Context) {
 		if changed, err := st.ReevaluateCrypto(ctx); err != nil {
 			log.Error("crypto policy re-evaluation", "err", err)
 		} else if changed {
 			log.Info("crypto policy changed: stored observations re-rated", "rules", len(pol.Rules()))
 		}
-	}()
+	})
 	if cfg.Crypto.ProbeImplicit() {
 		log.Warn(config.ProbeImplicitWarning)
 	}
@@ -62,7 +62,7 @@ func startCrypto(ctx context.Context, cfg *config.Config, st, readPool *store.St
 			return out, nil
 		},
 	})
-	go sc.Run(ctx)
+	goJob(ctx, "crypto-scanner", sc.Run)
 	return nil
 }
 

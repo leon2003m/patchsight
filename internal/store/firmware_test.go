@@ -190,3 +190,20 @@ func TestFirmwareListFilterSortPage(t *testing.T) {
 		t.Errorf("paging total=%d rows=%v", p.Total, p.Rows)
 	}
 }
+
+// The list shows only hosts of the inventory, the same hosts the header count (FirmwareCoverage) counts.
+func TestFirmwareListMatchesCoverageHosts(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	fwHosts(t, s, "in1")
+	for _, h := range []string{"in1", "gone1"} {
+		if _, err := s.RecordFirmwareScan(ctx, h, fwScan(fwT0, nil, fwItem("bios", "bios", "1")), fwT0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, _ := s.FirmwareCoverage(ctx, AllScope)
+	pg, err := s.ListFirmware(ctx, AllScope, FirmwareFilter{}, FirmwareSort{}, CryptoPage{Limit: 50})
+	if err != nil || c.Reporting != 1 || pg.Total != 1 || pg.Rows[0].Host != "in1" {
+		t.Errorf("coverage %+v list %+v %v", c, pg, err)
+	}
+}

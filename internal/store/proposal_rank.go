@@ -198,9 +198,10 @@ func (q RankQuery) sortOrder() string {
 		// most urgent first when ascending; proposals without a stored tier last
 		return `COALESCE(r.tier_rank, 99) ` + dir + `, p.id DESC`
 	}
-	// The ranking order: open proposals best first, then the rest newest first;
-	// descending is the exact reverse.
-	return `(p.state<>'open') ` + dir + `, ord.pos ` + dir + `, p.id ` + flip
+	// The ranking order: open proposals best first, then open proposals whose
+	// rank is not computed yet (ranking pending) newest first, then the rest
+	// newest first; descending is the exact reverse.
+	return `(p.state<>'open') ` + dir + `, (ord.pos IS NULL) ` + dir + `, ord.pos ` + dir + `, p.id ` + flip
 }
 
 // RankedProposalsPageScoped returns a window of the proposals of the hosts in sc
@@ -341,7 +342,39 @@ func snapshotRankFP(hosts []HostSnapshot) string {
 
 // noteSnapshotRankTx bumps the ranking epoch when the snapshot data the ranking
 // reads changed.
-func noteSnapshotRankTx(ctx context.Context, tx *sql.Tx, hosts []HostSnapshot) error {
-	_, err := tx.ExecContext(ctx, `UPDATE proposal_rank_state SET epoch=epoch+1, snapshot_fp=?1 WHERE id=1 AND snapshot_fp<>?1`, snapshotRankFP(hosts))
+// bumped is true when the epoch changed.
+func noteSnapshotRankTx(ctx context.Context, tx *sql.Tx, hosts []HostSnapshot) (bumped bool, err error) {
+	res, err := tx.ExecContext(ctx, `UPDATE proposal_rank_state SET epoch=epoch+1, snapshot_fp=?1 WHERE id=1 AND snapshot_fp<>?1`, snapshotRankFP(hosts))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// SetRankChangedHook sets f, which the store calls after a committed inventory
+// refresh that made the stored proposal ranks outdated (the epoch changed). The
+// background ranking (proprank.Refresher.Kick) uses it. f must not block.
+func (s *Store) SetRankChangedHook(f func()) {
+	if s.rankChanged != nil {
+		s.rankChanged.Store(&f)
+	}
+}
+
+// rankChangedNow calls the hook of SetRankChangedHook, if there is one.
+func (s *Store) rankChangedNow() {
+	if s.rankChanged == nil {
+		return
+	}
+	if f := s.rankChanged.Load(); f != nil && *f != nil {
+		(*f)()
+	}
+}
+
+// BumpRankEpochForTest bumps the ranking epoch like an inventory refresh whose
+// apt or container data changed: the stored ranks become outdated. It exists for
+// the tests and the scale benchmark.
+func (s *Store) BumpRankEpochForTest(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE proposal_rank_state SET epoch=epoch+1 WHERE id=1`)
 	return err
 }

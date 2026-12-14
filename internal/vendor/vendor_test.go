@@ -624,3 +624,89 @@ func TestDebianParseAndWritePerformance(t *testing.T) {
 		t.Logf("second write %v", d)
 	}
 }
+
+// A service that is down must not be asked again every round: the rounds back off (5 min, 10 min, ... up to
+// an hour), whatever CVE is next. Before, every round asked the next CVE and waited for its timeout.
+func TestPerCVEDownServiceBacksOffRounds(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.ReplaceSnapshot(ctx, []store.HostSnapshot{hostSnap("u1", "ubuntu", "24.04")}); err != nil {
+		t.Fatal(err)
+	}
+	var fs []store.Finding
+	for i := 1; i <= 30; i++ {
+		fs = append(fs, store.Finding{Pkg: "p", Installed: "1", VulnID: fmt.Sprintf("CVE-2026-%04d", i), Severity: "HIGH", Status: "affected"})
+	}
+	_ = st.SaveScan(ctx, "u1", "h", "db", fs)
+	var hits atomic.Int32
+	var code atomic.Int32
+	code.Store(503)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if code.Load() != 200 {
+			http.Error(w, "down", int(code.Load()))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	st.SetClock(func() time.Time { return now })
+	r := &Refresher{Store: st, UbuntuURL: srv.URL, Refresh: 24 * time.Hour, AllowHTTP: true, Log: discard(), Now: func() time.Time { return now }, Sleep: func(context.Context, time.Duration) {}}
+	// Two hours of one round per minute: requests at 0, 5, 15, 35 and 75 minutes (waits 5, 10, 20, 40 min), not 120.
+	for i := 0; i < 120; i++ {
+		r.Once(ctx)
+		now = now.Add(time.Minute)
+	}
+	if h := hits.Load(); h != 5 {
+		t.Errorf("a down service got %d requests in two hours, want 5 (backoff 5, 10, 20, 40 min)", h)
+	}
+	// The service comes back: the next round after the wait works and the backoff is gone.
+	code.Store(200)
+	now = now.Add(2 * time.Hour)
+	hits.Store(0)
+	r.Once(ctx)
+	if hits.Load() == 0 {
+		t.Fatal("no request after the wait")
+	}
+	if _, waiting := r.waiting(store.VendorUbuntu); waiting {
+		t.Error("backoff stays after a good round")
+	}
+}
+
+// The idle timeout counts the time without data, not the whole download: a slow body that keeps
+// coming finishes, a stalled one fails.
+func TestGetIdleTimeoutNotTotal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fl := w.(http.Flusher)
+		for i := 0; i < 6; i++ {
+			fmt.Fprint(w, "x")
+			fl.Flush()
+			if r.URL.Query().Get("stall") != "" && i == 1 {
+				<-r.Context().Done()
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}))
+	defer srv.Close()
+	r := &Refresher{AllowHTTP: true, Log: discard()}
+	resp, err := r.get(context.Background(), srv.URL, 300*time.Millisecond, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(resp.Body) // 600 ms in total, more than the idle time
+	resp.Body.Close()
+	if err != nil || len(b) != 6 {
+		t.Fatalf("slow body: %d bytes, err %v", len(b), err)
+	}
+	resp, err = r.get(context.Background(), srv.URL+"?stall=1", 300*time.Millisecond, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err == nil || !strings.Contains(err.Error(), "no data for") {
+		t.Errorf("stalled body: err = %v", err)
+	}
+}

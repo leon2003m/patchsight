@@ -16,14 +16,14 @@
 {{template "pagesize" .List}}
 {{if .PkgQuery}}
 {{if gt .Pkgs.Total 1}}{{template "sortbar" .List}}{{end}}
-{{range .Pkgs.Groups}}
-<h2><a href="/package?name={{.Name | urlquery}}&amp;kind={{.Kind | urlquery}}">{{.Name}}</a> <small>{{.Kind}}</small>{{if gt (len .Versions) 1}} <small>{{len .Versions}}{{if .MoreVersions}}+{{end}} versions</small>{{end}}</h2>
-{{$n := index $.PkgOpenVulns .Name}}<p class="pkgnote">{{if $n}}<a href="/vulns?q={{.Name | urlquery}}"><strong>{{$n}} open vulnerabilit{{if eq $n 1}}y{{else}}ies{{end}}</strong></a> in this package: see the list{{else}}<small><a href="/vulns?q={{.Name | urlquery}}">vulnerabilities for this name</a></small>{{end}}</p>
-<div class="card tw"><table class="compact pkgtable">
+{{range $gi, $g := .Pkgs.Groups}}
+<details class="card fold pkggroup"{{if eq $gi 0}} open{{end}}><summary><a href="/package?name={{.Name | urlquery}}&amp;kind={{.Kind | urlquery}}"><strong>{{.Name}}</strong></a> <small>{{.Kind}}</small>{{if gt (len .Versions) 1}} <small>{{len .Versions}}{{if .MoreVersions}}+{{end}} versions</small>{{end}}{{$n := index $.PkgOpenVulns .Name}} <small>{{if $n}}<a href="/vulns?q={{.Name | urlquery}}"><strong>{{$n}} open vulnerabilit{{if eq $n 1}}y{{else}}ies{{end}}</strong></a>{{else}}<a href="/vulns?q={{.Name | urlquery}}">vulnerabilities for this name</a>{{end}}</small></summary>
+<div class="tw"><table class="compact pkgtable">
 <tr><th>Version</th><th class="num">Hosts</th><th>Host names</th></tr>
 {{range .Versions}}<tr><td class="txt ver">{{.Version}}</td><td class="num">{{.Hosts}}</td><td class="hostlist">{{$fold := gt .Hosts 8}}{{range $i, $h := .HostNames}}{{if or (not $fold) (lt $i 6)}}{{if $i}}, {{end}}<a href="/hosts/{{$h}}">{{$h}}</a>{{end}}{{end}}{{if $fold}}<details class="more"><summary>+{{sub .Hosts 6}} more</summary>{{range $i, $h := .HostNames}}{{if ge $i 6}}{{if gt $i 6}}, {{end}}<a href="/hosts/{{$h}}">{{$h}}</a>{{end}}{{end}}{{if gt .Hosts (len .HostNames)}}, and {{sub .Hosts (len .HostNames)}} more not listed{{end}}</details>{{else if gt .Hosts (len .HostNames)}} and {{sub .Hosts (len .HostNames)}} more{{end}}</td></tr>
 {{end}}</table></div>
 {{if .MoreVersions}}<p><small>and {{.MoreVersions}} more version(s) not listed</small></p>{{end}}
+</details>
 {{end}}
 {{else}}
 {{if .PkgHideVersions}}<p><small>Every package on this page has one version, so the Versions column is not shown.</small></p>{{end}}

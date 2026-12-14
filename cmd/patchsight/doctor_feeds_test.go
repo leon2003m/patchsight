@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"patchsight/internal/config"
+	"patchsight/internal/digest"
 	"patchsight/internal/store"
 )
 
@@ -88,6 +89,21 @@ func TestDoctorFeeds(t *testing.T) {
 	archOn := func(c *config.Config) {
 		c.Arch.URL = "https://security.archlinux.org/issues/all.json"
 		c.Arch.Refresh.Duration = 24 * time.Hour
+	}
+	vexOn := func(c *config.Config) {
+		c.Trivy.Enabled = true
+		c.VEX.Enabled, c.VEX.Sources = true, []string{"repo"}
+		c.VEX.RepoURLs = []string{"https://vex.example.org/hub"}
+		c.VEX.Refresh.Duration = 24 * time.Hour
+	}
+	covGitOn := func(c *config.Config) {
+		c.UpdateCoverage.Enabled = true
+		c.UpdateCoverage.GitInventories = []string{"inventories/prod.ini"}
+		c.UpdateCoverage.Refresh.Duration = 24 * time.Hour
+		c.PlaybookRepo.APIURL = "https://git.example.org"
+	}
+	digestOn := func(c *config.Config) {
+		c.Notify.Enabled, c.Notify.Digest.Enabled = true, true
 	}
 	withFacts := func(mut func(*store.DoctorFacts)) *store.DoctorFacts { return cryptoFacts(mut) }
 	cases := []struct {
@@ -193,6 +209,31 @@ func TestDoctorFeeds(t *testing.T) {
 		{"arch never fetched", "feed-arch", archOn, withFacts(func(f *store.DoctorFacts) {}), docWarn, []string{"Arch: never fetched", "egress to security.archlinux.org"}},
 		{"arch ok", "feed-arch", archOn, withFacts(func(f *store.DoctorFacts) { f.ArchFeed = store.FeedState{LastOK: good, Rows: 4321} }), docOK, []string{"Arch: ok", "3h", "4321 groups"}},
 		{"arch stale", "feed-arch", archOn, withFacts(func(f *store.DoctorFacts) { f.ArchFeed = store.FeedState{LastOK: old} }), docWarn, []string{"Arch: stale", "egress to security.archlinux.org"}},
+		{"coverage git off", "feed-coverage-git", nil, nil, docOK, []string{"not configured"}},
+		{"coverage git never read", "feed-coverage-git", covGitOn, withFacts(func(f *store.DoctorFacts) {}), docWarn, []string{"Update coverage (Git): never fetched"}},
+		{"coverage git ok", "feed-coverage-git", covGitOn, withFacts(func(f *store.DoctorFacts) { f.CoverageGit = store.FeedState{LastOK: good} }), docOK, []string{"Update coverage (Git): ok"}},
+		{"coverage git last read failed", "feed-coverage-git", covGitOn, withFacts(func(f *store.DoctorFacts) {
+			f.CoverageGit = store.FeedState{LastOK: good, Error: "reading inventory file inventories/prod.ini from the repository: not found (HTTP 404)"}
+		}), docWarn, []string{"last try failed", "HTTP 404"}},
+		{"vex off", "feed-vex", nil, nil, docOK, []string{"not configured"}},
+		{"vex never fetched", "feed-vex", vexOn, withFacts(func(f *store.DoctorFacts) {}), docWarn, []string{"VEX: never fetched", "egress to vex.example.org"}},
+		{"vex ok", "feed-vex", vexOn, withFacts(func(f *store.DoctorFacts) { f.VEXFeed = store.FeedState{LastOK: good} }), docOK, []string{"VEX: ok", "3h"}},
+		{"vex stale", "feed-vex", vexOn, withFacts(func(f *store.DoctorFacts) { f.VEXFeed = store.FeedState{LastOK: old} }), docWarn, []string{"VEX: stale"}},
+		{"vex last try failed", "feed-vex", vexOn, withFacts(func(f *store.DoctorFacts) { f.VEXFeed = store.FeedState{LastOK: good, Error: "boom"} }), docWarn, []string{"last try failed: boom"}},
+		{"digest off", "digest", nil, nil, docOK, []string{"not configured"}},
+		{"digest clean", "digest", digestOn, withFacts(func(f *store.DoctorFacts) {}), docOK, []string{"no failed send"}},
+		{"digest retrying", "digest", digestOn, withFacts(func(f *store.DoctorFacts) {
+			f.DigestTries = map[string]store.DigestTry{"email": {Week: digest.Week(docNow), Tries: 3, Last: docNow.Add(-time.Hour)}}
+		}), docWarn, []string{"email: 3 failed sends", "still retrying"}},
+		{"digest old failures are not shown", "digest", digestOn, withFacts(func(f *store.DoctorFacts) {
+			f.DigestTries = map[string]store.DigestTry{"email": {Week: digest.Week(docNow) - 1, Tries: 3, Last: docNow.Add(-9 * 24 * time.Hour)}}
+		}), docOK, []string{"no failed send"}},
+		{"digest lost week", "digest", digestOn, withFacts(func(f *store.DoctorFacts) {
+			f.DigestLost = map[string]int64{"matrix": digest.Week(docNow) - 1}
+		}), docWarn, []string{"matrix: the digest of the week of", "never sent"}},
+		{"digest long ago lost week", "digest", digestOn, withFacts(func(f *store.DoctorFacts) {
+			f.DigestLost = map[string]int64{"matrix": digest.Week(docNow) - 10}
+		}), docOK, []string{"no failed send"}},
 		{"firmware ok", "feed-firmware", fwOn, withFacts(func(f *store.DoctorFacts) { f.FirmwareNewest = docNow.Add(-2 * time.Hour) }), docOK, []string{"2h old"}},
 		{"firmware stale", "feed-firmware", fwOn, withFacts(func(f *store.DoctorFacts) { f.FirmwareNewest = docNow.Add(-10 * 24 * time.Hour) }), docWarn, []string{"10d"}},
 		{"firmware no data", "feed-firmware", fwOn, withFacts(func(f *store.DoctorFacts) {}), docWarn, []string{"no host has sent"}},

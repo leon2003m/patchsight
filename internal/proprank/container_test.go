@@ -82,7 +82,7 @@ func TestPageAsksTheListerForContainerHosts(t *testing.T) {
 	kernelOnly := prop(1, "2026-11-01T00:00:00Z", kernelT("CVE-K"))
 	normal := prop(2, "2026-11-10T00:00:00Z", planT("CVE-P", "curl", "LOW"))
 	l := containerLister{fakeLister: fakeLister{open: []store.Proposal{kernelOnly, normal}}, virt: map[string]string{"h": "lxc"}}
-	items, _, err := Page(context.Background(), l, nil, store.AllScope, false, 10, 0)
+	items, _, err := Page(context.Background(), l, nil, nil, store.AllScope, false, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestPageAsksTheListerForContainerHosts(t *testing.T) {
 		t.Errorf("order %v keys %+v", got, items[1].Keys)
 	}
 	// a lister that does not know containers: unchanged
-	items, _, _ = Page(context.Background(), fakeLister{open: []store.Proposal{kernelOnly, normal}}, nil, store.AllScope, false, 10, 0)
+	items, _, _ = Page(context.Background(), fakeLister{open: []store.Proposal{kernelOnly, normal}}, nil, nil, store.AllScope, false, 10, 0)
 	if got := ids(items); got[0] != 1 {
 		t.Errorf("order %v", got)
 	}
@@ -116,7 +116,7 @@ func TestHostNamesDifferingByCaseDoNotShareData(t *testing.T) {
 	}
 	lxc, metal := mk(1, "web01"), mk(2, "Web01")
 	l := containerLister{fakeLister: fakeLister{open: []store.Proposal{lxc, metal}}, virt: map[string]string{"web01": "lxc"}}
-	items, _, err := Page(context.Background(), l, nil, store.AllScope, false, 10, 0)
+	items, _, err := Page(context.Background(), l, nil, nil, store.AllScope, false, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

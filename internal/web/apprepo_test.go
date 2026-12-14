@@ -130,12 +130,12 @@ func TestRepoConfirmFlowAndEscaping(t *testing.T) {
 		t.Errorf("page after confirm:\n%s", b)
 	}
 	// update notice: shown separately, with the link
-	if err := e.st.SaveRelease(ctx, "glpi-project/glpi", "10.0.20", "release"); err != nil {
+	if err := e.st.SaveRelease(ctx, "glpi-project/glpi", "10.1.0", "release"); err != nil {
 		t.Fatal(err)
 	}
 	b = do(e.env, "GET", "/hosts/alpha-web/software?origin=php", rGViewer, nil).Body.String()
-	if !strings.Contains(b, "Update available: <a href=\"https://github.com/glpi-project/glpi/releases/tag/10.0.20\"") || !strings.Contains(b, "(installed 10.0.11)") ||
-		!strings.Contains(b, "update notice, not a security finding") {
+	if !strings.Contains(b, "Update available: <a href=\"https://github.com/glpi-project/glpi/releases/tag/10.1.0\"") || !strings.Contains(b, "(installed 10.0.11)") ||
+		!strings.Contains(b, "update notice, not a security finding") || !strings.Contains(b, `<span class="chip chip-info">Feature</span>`) {
 		t.Errorf("update notice:\n%s", b)
 	}
 	// reject on another host's application; the repository is not suggested again
@@ -283,4 +283,52 @@ func (e *repoEnv) postRaw(t *testing.T, h http.Header, host string, form url.Val
 		form.Set("csrf_token", e.srv.csrfToken(c.Value, h.Get("X-Forwarded-Email")))
 	}
 	return do(e.env, "POST", "/hosts/"+host+"/apps/repo", hh, form, c).Code
+}
+
+// The categories on the host page and on the fleet page: a feature or security
+// release is a notice with a chip; a bug-fix release is only a quiet, collapsed line.
+func TestAppUpdateCategories(t *testing.T) {
+	t.Parallel()
+	e := newRepoEnv(t)
+	ctx := context.Background()
+	for _, m := range [][3]string{{"alpha-web", "glpi/glpi", "glpi-project/glpi"}, {"bravo-web", "bravo/secretapp", "bravo-org/secretrepo"}, {"orphan-x", "orphan/app", "orphan-org/app"}} {
+		if code := e.post(t, rGAdmin, m[0], url.Values{"action": {"confirm"}, "app": {m[1]}, "repo": {m[2]}}, true); code != http.StatusSeeOther {
+			t.Fatalf("confirm %s: %d", m[1], code)
+		}
+	}
+	for repo, latest := range map[string]string{"glpi-project/glpi": "10.0.20", "bravo-org/secretrepo": "1.1.0", "orphan-org/app": "2.0.1"} {
+		if err := e.st.SaveRelease(ctx, repo, latest, "release"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// bug-fix only: no prominent notice, no chip of a notice, a collapsed line
+	b := do(e.env, "GET", "/hosts/alpha-web/software?origin=php", rGAdmin, nil).Body.String()
+	if strings.Contains(b, "<strong>Update available:") || !strings.Contains(b, "release(s) behind") || !strings.Contains(b, `<details class="more"><summary><span class="chip chip-unk">Bug fix</span>`) {
+		t.Errorf("bug-fix on the host page:\n%s", b)
+	}
+	// the fleet page: the feature release is listed, the bug-fix ones are collapsed
+	b = do(e.env, "GET", "/app-updates", rGAdmin, nil).Body.String()
+	i := strings.Index(b, "behind by bug-fix releases only")
+	if i < 0 || !strings.Contains(b[:i], "bravo/secretapp") || !strings.Contains(b[:i], `chip-info">Feature`) || strings.Contains(b[:i], "glpi/glpi") ||
+		!strings.Contains(b[i:], "glpi/glpi") || !strings.Contains(b[i:], "orphan/app") || !strings.Contains(b, "not security findings") {
+		t.Errorf("fleet page:\n%s", b)
+	}
+	// a security advisory that the new release fixes: labelled as such
+	if err := e.st.SaveAdvisoryMatches(ctx, []store.Finding{{Host: "alpha-web", Ecosystem: store.EcoGitHubRepo, Pkg: "glpi/glpi", Installed: "10.0.11",
+		Path: "/var/www/x/vendor/composer/installed.php", VulnID: "CVE-2026-1", Severity: "HIGH", FixedVersion: "10.0.12", Status: "affected", Title: "t"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	b = do(e.env, "GET", "/hosts/alpha-web/software?origin=php", rGAdmin, nil).Body.String()
+	if !strings.Contains(b, `<span class="chip chip-high">Security</span>`) || !strings.Contains(b, "fixes a security problem") {
+		t.Errorf("security on the host page:\n%s", b)
+	}
+	b = do(e.env, "GET", "/app-updates", rGAdmin, nil).Body.String()
+	if i := strings.Index(b, "behind by bug-fix releases only"); i < 0 || !strings.Contains(b[:i], "glpi/glpi") || !strings.Contains(b[:i], `chip-high">Security`) {
+		t.Errorf("security on the fleet page:\n%s", b)
+	}
+	// a tenant sees only its own hosts
+	b = do(e.env, "GET", "/app-updates", rAViewer, nil).Body.String()
+	if strings.Contains(b, "bravo/secretapp") || strings.Contains(b, "orphan/app") || !strings.Contains(b, "glpi/glpi") {
+		t.Errorf("tenant a fleet page:\n%s", b)
+	}
 }

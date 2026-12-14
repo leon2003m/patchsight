@@ -356,12 +356,12 @@ func (u *imgUnit) ctrsOf(edges map[string][]ctrRef) []ctrRef {
 }
 
 // FunnelImageTotals are the exact counts of all image units of a filter.
-type FunnelImageTotals struct{ Units, Containers, Hosts int }
+type FunnelImageTotals struct{ Units, Containers, Hosts, CVEs int }
 
 // funnelImages reads the image units of the filter (host, hosts, scope; a filter with the
 // location "host" has none): the counts of all units, and the details (containers,
 // reference) of the first limit units. act is the act-now CVE set.
-func (s *Store) funnelImages(ctx context.Context, f CombinedFilter, exc []excRow, act map[string]bool, limit int) (list []FunnelImage, total FunnelImageTotals, err error) {
+func (s *Store) funnelImages(ctx context.Context, f CombinedFilter, exc []excRow, act map[string]bool, limit int, pg FunnelPage) (list []FunnelImage, total FunnelImageTotals, err error) {
 	units, edges, err := s.imageUnits(ctx, f, exc, act)
 	if err != nil || len(units) == 0 {
 		return nil, total, err
@@ -369,12 +369,13 @@ func (s *Store) funnelImages(ctx context.Context, f CombinedFilter, exc []excRow
 	hosts := map[string]bool{}
 	for _, u := range units {
 		total.Containers += u.nctr
+		total.CVEs += u.ncve
 		for _, c := range u.ctrsOf(edges) {
 			hosts[c.host] = true
 		}
 	}
 	total.Units, total.Hosts = len(units), len(hosts)
-	if limit > 0 && len(units) > limit {
+	if limit > 0 && len(units) > limit && pg.Limit == 0 { // a page of another sort needs the reference of every unit
 		units = units[:limit]
 	}
 	digests := make([]string, len(units))
@@ -425,7 +426,35 @@ func (s *Store) funnelImages(ctx context.Context, f CombinedFilter, exc []excRow
 		}
 		return strings.Compare(a.Digest, b.Digest)
 	})
+	if pg.Limit > 0 {
+		list = pageImages(list, pg)
+	}
 	return list, total, nil
+}
+
+// pageImages sorts the whole urgency-ordered image list by the key of the page (stable: ties keep the urgency
+// order) and cuts the page. It changes list.
+func pageImages(list []FunnelImage, pg FunnelPage) []FunnelImage {
+	slices.SortStableFunc(list, func(a, b FunnelImage) int {
+		var c int
+		switch pg.Sort {
+		case "image":
+			c = strings.Compare(a.Ref, b.Ref)
+		case "containers":
+			c = len(a.Containers) - len(b.Containers)
+		case "cves":
+			c = a.CVEs - b.CVEs
+		case "findings":
+			c = a.Findings - b.Findings
+		case "worst":
+			c = a.WorstRank() - b.WorstRank()
+		}
+		if pg.Desc {
+			c = -c
+		}
+		return c
+	})
+	return cutPage(list, pg)
 }
 
 // funnelImageCtrs is the set of (host, container) of the image units of f: the containers

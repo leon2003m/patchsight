@@ -138,7 +138,7 @@ func Build(ctx context.Context, st *store.Store, c Config) (Fleet, error) {
 			Upgradable: []inventory.Upgradable{{Name: pkgName(1), Current: "1.1-1+deb12u0", Candidate: "1.1-1+deb12u9", OriginSuite: "stable-security"}},
 			Origin:     &inventory.Origins{Known: true, Packages: []inventory.OutOfDistro{{Name: "vendor-agent", Version: "3", Origin: "vendor"}}},
 		}
-		if i%5 == 0 { // left over from an older release: only dpkg's status file knows these versions
+		if i%5 == 0 { // orphaned: only dpkg's status file knows these versions
 			for _, p := range hp.pkgs[8:min(len(hp.pkgs), 40)] {
 				sn.Origin.Packages = append(sn.Origin.Packages, inventory.OutOfDistro{Name: pkgName(p), Version: fmt.Sprintf("1.%d-1+deb12u%d", p%7, hp.vers[p]), Origin: "dpkg-status"})
 			}

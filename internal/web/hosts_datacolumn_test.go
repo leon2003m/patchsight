@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"patchsight/internal/inventory"
 	"patchsight/internal/store"
@@ -16,8 +17,8 @@ func TestHostListDataColumn(t *testing.T) {
 	e := setup(t, false)
 	no := false
 	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{
-		{Name: "host-a", ZabbixID: "1", RebootRequired: &no, OS: inventory.OS{ID: "debian", Version: "12"}, Stale: []string{"item.one", "item.two"}},
-		{Name: "host-b", ZabbixID: "2", RebootRequired: &no, OS: inventory.OS{ID: "debian", Version: "12"}},
+		{Name: "host-a", ZabbixID: "1", PackagesAt: time.Now(), RebootRequired: &no, OS: inventory.OS{ID: "debian", Version: "12"}, Stale: []string{"item.one", "item.two"}},
+		{Name: "host-b", ZabbixID: "2", PackagesAt: time.Now(), RebootRequired: &no, OS: inventory.OS{ID: "debian", Version: "12"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +26,7 @@ func TestHostListDataColumn(t *testing.T) {
 	if strings.Contains(b, ">Upgradable<") || strings.Contains(b, ">Not covered<") {
 		t.Error("the old columns are still there")
 	}
-	if !strings.Contains(b, ">Data</th>") {
+	if !strings.Contains(b, "Data</a></th>") {
 		t.Fatal("no Data column")
 	}
 	if !strings.Contains(b, `<span class="warn">incomplete</span></a><small class="reason">older than 24 hours, missing or unsupported: item.one, item.two</small>`) {

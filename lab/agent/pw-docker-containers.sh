@@ -1,13 +1,22 @@
 #!/bin/bash
 # patchsight.docker.containers  -- ZABBIX-KEYS "docker" v1
-#   <container_name>\t<image_ref>\t<image_digest>\t<compose_project>\t<state>\t<compose_working_dir>\t<compose_config_files>\t<image_id>
+#   <container_name>\t<image_ref>\t<image_digest>\t<compose_project>\t<state>\t<compose_working_dir>\t<compose_config_files>\t<image_id>\t<image_source>
 # compose_working_dir and compose_config_files are the Docker labels
 # com.docker.compose.project.working_dir and com.docker.compose.project.config_files
-# (empty for a container without them). image_id is the local image ID (sha256:...).
-# PatchSight also accepts the older five-, six- and seven-field lines.
+# (empty for a container without them). image_id is the local image ID (sha256:...). image_source is the
+# OCI label org.opencontainers.image.source of the IMAGE (from GET /images/json; empty without the label or
+# when it is not a plain https URL of at most 200 bytes). It is only a hint for a repository suggestion.
+# PatchSight also accepts the older five-, six-, seven- and eight-field lines.
 #
 # Where the data comes from (first match wins). Only two read-only list calls reach Docker:
-# GET /containers/json?all=1 and GET /images/json. The script needs curl and jq for both paths.
+# GET /containers/json?all=1 and GET /images/json. The script needs curl and jq for paths 1 and 2.
+#   0. the snapshot file: when /etc/patchsight/docker-snapshot exists (its first line is the path of
+#      the file, empty = /var/lib/patchsight/docker/containers.txt) or PW_DOCKER_SNAPSHOT is set.
+#      pw-docker-snapshot.sh writes the file (timer or cron job, as the system user pw-docker, the only
+#      user that opens docker.sock). It runs THIS script with PW_DOCKER_SNAPSHOT=off and
+#      PW_DOCKER_SOCK=/var/run/docker.sock, so the file holds the same output. This script then only
+#      prints the file. A missing or unreadable file, a file without the header, or a file older than
+#      20 minutes (4 missed runs of the 5-minute job) makes the script fail: "not covered".
 #   1. the Docker socket proxy: the unix socket /run/patchsight-docker/docker.sock. The playbook
 #      runs the maintained container wollomatic/socket-proxy there (unit pw-docker-proxy.service).
 #      The proxy lets only GET of the two list endpoints through; every other call gets 403 or 405
@@ -19,9 +28,11 @@
 #      variables of all containers (secrets), so the script prints a warning on stderr.
 # The list answers hold more than the script needs (Command, Labels, Mounts, network settings). jq
 # keeps only these fields and drops the rest at once: container name, image reference, image ID,
-# state, the three compose labels below and the RepoDigests of the image. Nothing else is printed.
+# state, the three compose labels below, the RepoDigests of the image and its one label
+# org.opencontainers.image.source. Nothing else is printed.
 # No source: a host with a container runtime (also the docker CLI or docker.sock alone) fails,
-# so it is "not covered" (see below). The script never reads docker.sock directly.
+# so it is "not covered" (see below). The script never reads docker.sock directly, except as
+# the user pw-docker inside pw-docker-snapshot.sh.
 # Do NOT give the zabbix user docker-group membership (= root).
 #
 # Hosts without any container runtime get just the header (empty inventory). A
@@ -110,10 +121,13 @@ other_runtime() {
 proxy_sock=${PW_DOCKER_SOCK:-/run/patchsight-docker/docker.sock}
 clean() { printf '%s' "$1" | tr -d '\000-\037\177'; }   # strip control chars (incl. tab/newline)
 
-# emit <name> <ref> <imgid> <project> <state> <workdir> <cfgfiles> <repodigests>: one output row.
-# repodigests: the RepoDigests of the image, separated by spaces.
+# emit <name> <ref> <imgid> <project> <state> <workdir> <cfgfiles> <repodigests> <source>: one output row.
+# repodigests: the RepoDigests of the image, separated by spaces. source: the image label
+# org.opencontainers.image.source (only a plain https URL is kept).
 emit() {
-  local name=$1 ref=$2 imgid=$3 project=$4 state=$5 workdir=$6 cfgfiles=$7 imgid2 repo digest rd rds=()
+  local name=$1 ref=$2 imgid=$3 project=$4 state=$5 workdir=$6 cfgfiles=$7 imgid2 repo digest rd rds=() src
+  src=$(clean "${9:-}")
+  case "$src" in https://*[\ \"\'?#@]* | https://) src="" ;; https://*) [ "${#src}" -le 200 ] || src="" ;; *) src="" ;; esac
   read -r -a rds <<<"$8"   # no glob expansion, unlike an unquoted $8
   name=$(clean "${name#/}"); ref=$(clean "$ref"); project=$(clean "$project"); state=$(clean "$state")
   workdir=$(clean "$workdir"); cfgfiles=$(clean "$cfgfiles"); imgid2=$(clean "$imgid")
@@ -133,13 +147,13 @@ emit() {
     case "$rd" in "$repo"@*) digest=${rd#*@}; break ;; esac
   done
   case "$digest" in sha256:[0-9a-f]*) ;; *) digest="" ;; esac
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ref" "$digest" "$project" "$state" "$workdir" "$cfgfiles" "$imgid2"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ref" "$digest" "$project" "$state" "$workdir" "$cfgfiles" "$imgid2" "$src"
 }
 
 # The jq filter keeps only the needed fields of the two list answers (input 1: images, input 2:
 # containers) and drops everything else (Command, Labels except compose, Mounts, ...). Output: one
 # line per container, fields separated by US (0x1f): name image image_id state project working_dir
-# config_files repodigests (space separated). Tab is IFS whitespace, so `read` would collapse an
+# config_files repodigests (space separated) image_source. Tab is IFS whitespace, so `read` would collapse an
 # empty compose project. An answer that is not a list stops jq with an error.
 # shellcheck disable=SC2016 # $imgs, $cs and $rd are jq variables
 filter='[inputs] as [$imgs, $cs]
@@ -147,14 +161,29 @@ filter='[inputs] as [$imgs, $cs]
 | ($imgs | map({key: (.Id // "" | tostring),
                 value: ((.RepoDigests // []) | map(select(type == "string" and test("^[^\\s@]{1,255}@sha256:[0-9a-f]{64}$"))) | join(" "))})
          | from_entries) as $rd
+| ($imgs | map({key: (.Id // "" | tostring), value: ((.Labels // {})["org.opencontainers.image.source"] // "")}) | from_entries) as $src
 | $cs[]
 | (.Labels // {}) as $l
 | [((.Names // [])[0] // "" | tostring | ltrimstr("/")), .Image, .ImageID, .State,
    $l["com.docker.compose.project"], $l["com.docker.compose.project.working_dir"],
-   $l["com.docker.compose.project.config_files"], $rd[.ImageID // "" | tostring]]
+   $l["com.docker.compose.project.config_files"], $rd[.ImageID // "" | tostring], $src[.ImageID // "" | tostring]]
 | map(. // "" | tostring | explode | map(select(. >= 32 and . != 127)) | implode) | join("\u001f")'
 
 # Pick the source. Decide before anything is printed: a failure must not carry the header.
+snap=${PW_DOCKER_SNAPSHOT:-}
+if [ -z "$snap" ] && [ -e /etc/patchsight/docker-snapshot ]; then
+  snap=$(head -n1 /etc/patchsight/docker-snapshot) || { echo "cannot read /etc/patchsight/docker-snapshot" >&2; exit 1; }
+  snap=${snap:-/var/lib/patchsight/docker/containers.txt}
+fi
+if [ -n "$snap" ] && [ "$snap" != off ]; then
+  if [ ! -f "$snap" ] || [ ! -r "$snap" ]; then echo "snapshot $snap is missing or not readable" >&2; exit 1; fi
+  age=$(( $(date +%s) - $(stat -c %Y -- "$snap") ))
+  [ "$age" -le 1200 ] || { echo "snapshot $snap is $age s old (more than 1200 s): is pw-docker-snapshot running?" >&2; exit 1; }
+  data=$(cat -- "$snap")
+  [ "${data%%$'\n'*}" = '#pw-v1 docker' ] || { echo "snapshot $snap has no #pw-v1 docker header" >&2; exit 1; }
+  printf '%s\n' "$data"
+  exit 0
+fi
 base="" sock=""
 if [ -S "$proxy_sock" ]; then
   sock=$proxy_sock base=http://docker
@@ -207,9 +236,9 @@ rows=$(printf '%s\n%s\n' "$images" "$containers" | jq -n -r "$filter")
 unset containers images
 
 body=""
-while IFS=$'\x1f' read -r name ref imgid state project workdir cfgfiles rds; do
+while IFS=$'\x1f' read -r name ref imgid state project workdir cfgfiles rds imgsrc; do
   [ -n "$name" ] || continue
-  body+=$(emit "$name" "$ref" "$imgid" "$project" "$state" "$workdir" "$cfgfiles" "$rds")$'\n'
+  body+=$(emit "$name" "$ref" "$imgid" "$project" "$state" "$workdir" "$cfgfiles" "$rds" "$imgsrc")$'\n'
 done <<<"$rows"
 printf '#pw-v1 docker\n'
 [ -z "$body" ] || printf '%s' "$body"

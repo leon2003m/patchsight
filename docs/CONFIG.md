@@ -148,6 +148,7 @@ See [INSTALL.md](INSTALL.md).
 | `binary` | string | `trivy` | Path of the Trivy program, or a name found in `PATH`. The image ships one. |
 | `cache_dir` | string | `/data/trivy-cache` | The Trivy cache. It must contain `db/trivy.db`. PatchSight must be able to write to it. |
 | `scan_interval` | duration | `6h` | PatchSight scans every host again at least this often. It also scans when the packages or the database changed. At least `1m` when enabled. |
+| `scan_start_delay` | duration | `3m` | The first scan pass waits this long after a start. This keeps it away from the startup work. `0s` starts at once. Maximum `1h`. |
 | `timeout` | duration | `2m` | Time limit per Trivy run. At least `1s` and at most `scan_interval`. |
 | `park_no_fix_days` | int | `30` | See the note after this table. `0` turns parking off. Maximum `3650`. |
 
@@ -291,6 +292,14 @@ affected by this section.
 
 The shipped template `deploy/patchsight.toml.template` has the feed on.
 
+## `[known_repos]`: known third-party repositories
+
+PatchSight has a built-in list of well-known third-party repositories (Docker, Grafana, PostgreSQL PGDG, Zabbix). The list is always on. It only adds the label "known source: NAME, tracked". It never makes a package covered. The optional file adds, replaces or removes entries without a new release. See [REFERENCE.md](REFERENCE.md#known-third-party-repositories-known_repos).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `file` | string | empty | Path of a TOML file with `[[source]]` blocks. An entry with the same `id` replaces the built-in entry. `disabled = true` removes it. |
+
 ## `[vendor]`: vendor verdicts
 
 Why: the maker of your operating system often knows more about a hole than the public lists.
@@ -389,20 +398,47 @@ Keys of an `[[advisories.app]]` entry:
 Why: a fix only helps when your update job reaches the host. This section checks that.
 
 This section is off by default.
-It reads an update template and its host list from [Semaphore](GLOSSARY.md#semaphore) with the read-only status token.
-Semaphore is a program that runs update jobs. A template in Semaphore is one saved job. The status token is a secret that can only read.
-The section needs `[semaphore] url`, `project_id` and `status_token_file`. It needs them even when `semaphore.enabled = false`,
-because PatchSight reads from Semaphore in both cases. `enabled = false` only stops PatchSight from starting tasks.
+It has exactly one source for the update job. Set one of these two:
+
+- **Semaphore source** (`template_id`): PatchSight reads an update template and its host list from [Semaphore](GLOSSARY.md#semaphore) with the read-only status token.
+  Semaphore is a program that runs update jobs. A template in Semaphore is one saved job. The status token is a secret that can only read.
+  This source needs `[semaphore] url`, `project_id` and `status_token_file`. It needs them even when `semaphore.enabled = false`,
+  because PatchSight reads from Semaphore in both cases. `enabled = false` only stops PatchSight from starting tasks.
+- **Git source** (`git_inventories`): PatchSight reads the host list files from the Git repository that the update job uses.
+  It does not connect to Semaphore at all. Use this source when Semaphore runs in a management network that PatchSight cannot reach.
+  PatchSight needs only a read token for the repository. This source reads the repository of `[playbook_repo]`
+  (`api_url`, `repo`, `branch`, `token_file`), so `playbook_repo.enabled` must be `true`. No new secret is needed.
+  You tell PatchSight which files to read and which host pattern the update playbook uses.
+
+If you set `template_id` and `git_inventories` together, PatchSight refuses to start. If you set neither, it also refuses to start.
+In both sources the answer is the same: covered, NOT COVERED, unknown or ignored. A file that is missing or cannot be parsed gives "unknown", never "covered".
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `enabled` | bool | `false` | Run the check. |
-| `template_id` | int | none | The Id of the Semaphore template that runs the OS update. Must be above 0. |
-| `file_url` | string | empty | A URL template for host lists that are kept in a repository. It must contain `{path}`. https only. |
-| `file_token_file` | string | empty | Optional read token for `file_url`. Needs `file_url`. |
+| `template_id` | int | none | Semaphore source: the Id of the Semaphore template that runs the OS update. Must be above 0. Not together with `git_inventories`. |
+| `git_inventories` | list of strings | `[]` | Git source: paths of the host list files in the `[playbook_repo]` repository, from the repository root (for example `inventories/prod.ini`). A name that ends in `.yml` or `.yaml` is read as YAML, other names as INI. Up to 20 files. PatchSight reads them as one list. |
+| `git_limit` | string | empty | Git source: the host pattern that the update playbook runs with (what `--limit` gives to `ansible-playbook`). Empty means every host of the files. Needs `git_inventories`. |
+| `file_url` | string | empty | Semaphore source only: a URL template for host lists that are kept in a repository. It must contain `{path}`. https only. |
+| `file_token_file` | string | empty | Semaphore source only: optional read token for `file_url`. Needs `file_url`. |
 | `allow_http` | bool | `false` | Lab only. |
 | `refresh` | duration | `1h` | `5m` to `24h`. |
 | `ignore` | list of strings | `[]` | Host names that the check leaves out. |
+
+Example of the Git source:
+
+```toml
+[playbook_repo]
+enabled = true
+api_url = "https://git.example.org"
+repo    = "ops/ansible"
+token_file = "secrets/repo_read_token"   # a read token is enough
+
+[update_coverage]
+enabled = true
+git_inventories = ["inventories/prod.ini"]
+git_limit = "linux:!legacy"
+```
 
 ## `[playbook_repo]`: suggested playbooks
 
@@ -412,6 +448,8 @@ A playbook is a file that lists the steps of an update job. A repository is a pl
 Forgejo and Gitea are two programs that host such repositories.
 
 This section is off by default. It reads the repository read-only. See [PLAYBOOK-CHECK.md](PLAYBOOK-CHECK.md).
+Other features can use the same read access: `[update_coverage] git_inventories` reads inventory files from this repository,
+and the playbook check can use the playbook files of this repository when Semaphore is not configured.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -513,7 +551,10 @@ The last sent week is saved in the database. A restart does not send the same we
 After a long downtime PatchSight sends one digest, not one for every missed week.
 When you switch the digest on after its time in the week, the first digest goes out at once.
 Each channel has its own saved week. If one channel fails, the other channel is still sent. A channel that was sent is not sent again.
-If a channel fails, PatchSight tries that channel again every 10 minutes, at most 4 times in a week. The error is in the log (WARN or ERROR level, without secrets).
+If a channel fails, PatchSight tries that channel again with a growing wait until the week ends. The wait is 10, 20, 40, 80 and 160 minutes, then 320 minutes, then 6 hours between tries. A mail or Matrix outage of many hours does not cost the digest of the week. The failed tries are saved in the database. A restart does not start the tries again from zero and does not cause an immediate burst of tries.
+If the week ends and the digest was never sent to a channel, PatchSight stops, writes an ERROR line (`digest: gave up, the digest of the week was never sent`) and saves the lost week. The `digest` line of `patchsight doctor` is a WARN while tries fail and for 2 weeks after a lost week. The next week starts with no failed tries.
+If the send works but the database cannot save the sent week, PatchSight does not send again. It repeats the save at each tick until it works. A restart before the save worked can send the same week once more. PatchSight accepts this rare duplicate, because a lost digest is worse than a second copy.
+The errors are in the log (WARN or ERROR level, without secrets).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -533,7 +574,7 @@ The subject is `[PatchSight] Weekly digest <first day> to <last day>`. The mail 
 - hosts with no scan, a failed scan or no good scan for 3 days;
 - proposals that wait for approval.
 
-When `[sla]` is on, the mail has one more part, "OVERDUE". It has two sub-parts: host findings and container image findings. Each gives the number of overdue findings, the number in each SLA tier and the most overdue findings, each with a link to `/cves/{id}`. A "more findings" line links to `/overdue`. See [`[sla]`](#sla-sla-clock). When `[sla]` is off, the mail has no such part.
+When `[sla]` is on, the mail has one more part, "OVERDUE". It has two sub-parts: host findings and container image findings. Each gives the number of overdue findings, the number in each SLA tier and the most overdue findings, each with a link to `/cves/{id}`. A "more findings" line links to `/fix/overdue`. See [`[sla]`](#sla-sla-clock). When `[sla]` is off, the mail has no such part.
 
 ### `[[notify.target]]` (EXPERIMENTAL, tenants only)
 
@@ -747,7 +788,7 @@ Why: you can see how long findings that have a fix stay open, and which ones are
 
 The SLA clock only measures. It never blocks, changes or approves anything.
 The code default is off. It needs `[history] enabled = true`, because it reads the finding lives of the patch history. PatchSight refuses to start with `[sla] enabled = true` and `[history]` off.
-The overdue findings are in the web UI (see [Where it shows](#where-it-shows)) and in the weekly digest ([`[notify.digest]`](#notifydigest)). The digest has two parts: host findings and container image findings. It counts them apart, with the same tiers as the `/overdue` page.
+The overdue findings are in the web UI (see [Where it shows](#where-it-shows)) and in the weekly digest ([`[notify.digest]`](#notifydigest)). The digest has two parts: host findings and container image findings. It counts them apart, with the same tiers as the `/fix/overdue` page.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -777,11 +818,11 @@ The count of a host finding is one per host and per CVE source package. This is 
 
 ### Where it shows
 
-The overdue parts exist only when `[sla]` is on. When it is off, the pages have no overdue number, and `/overdue` does not exist (404).
+The overdue parts exist only when `[sla]` is on. When it is off, the pages have no overdue number, and `/fix/overdue` does not exist (404); the old `/overdue` URL redirects there when it is on.
 
 - **Start page.** The card "Overdue" gives the host findings and the image findings past their limit, with the count of each tier. Each number links to the list.
-- **Overdue list** (`/overdue`). One table of overdue findings. The tabs "Hosts" and "Images" switch the source. The tier links (all, act now, high, rest) filter the list. Each column header sorts the whole list, not only the visible page, and "Items per page" sets the page size. The column "Overdue by (days)" is the time past the limit of the tier. Parameters: `source` (`hosts` or `images`), `tier` (0 act now, 1 high, 2 rest), `host`, `digest` (images only), `sort`, `dir`, `per`, `page`.
-- **Host page.** The facts line shows the overdue host findings of the host and the overdue image findings of the images that run on it. Each links to `/overdue` with the filter `host`.
+- **Overdue list** (`/fix/overdue`, the Overdue tab of To fix). One table of overdue findings. The tabs "Hosts" and "Images" switch the source. The tier links (all, act now, high, rest) filter the list. Each column header sorts the whole list, not only the visible page, and "Items per page" sets the page size. The column "Overdue by (days)" is the time past the limit of the tier. Parameters: `source` (`hosts` or `images`), `tier` (0 act now, 1 high, 2 rest), `host`, `digest` (images only), `sort`, `dir`, `per`, `page`.
+- **Host page.** The facts line shows the overdue host findings of the host and the overdue image findings of the images that run on it. Each links to `/fix/overdue` with the filter `host`.
 - **Image page** (`/images/{digest}`). The card "Overdue" lists the most overdue findings of the image. The column headers link to the full list of the image.
 - **Containers** (`/containers`). A note over the table gives the number of overdue image findings with a link to the list.
 

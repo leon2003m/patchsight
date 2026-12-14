@@ -54,6 +54,17 @@ type CVESpec struct {
 	Sort          string
 	Desc          bool
 	Offset, Limit int
+	// KEVOnly lists the CVEs on the CISA KEV list only (the KEV tab of /fix, docs/SCALE.md, section 39). CVEs and Findings count them only.
+	KEVOnly bool
+	// Lean skips the headline, the funnel and the act-now host count: a page that shows only the CVE rows and the count.
+	Lean bool
+	// Funnel asks for sorted pages of the two level 1 lists of the funnel (the "Fix now" page, docs/SCALE.md, section 34).
+	Funnel FunnelPages
+	// HeaderOnly: the caller reads only the headline, the counts and the funnel (the To fix page): the CVE rows
+	// and the page counts are not made when the stored header answers.
+	HeaderOnly bool
+	// noHdr: the stored header is not read (the build of a row uses the computation).
+	noHdr bool
 }
 
 // ListCVEGroupsScoped is ListCVEPage for the first limit rows of the ranking.

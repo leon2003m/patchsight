@@ -36,13 +36,25 @@ type pkgDetailPage struct {
 	Rows       []pkgHostRow
 	List       *ListView
 	VulnsURL   string
-	HistURL    string
+	// HostsURL and HistURL are the package page and its CVE history page (a plain link, no tabs); Tab is "hosts" or "history".
+	HostsURL, HistURL, Tab, Base string
 }
 
 // handlePackageDetail lists every host in the user's scope that has one package,
 // with the installed version and when the package last changed on the host
 // (from the package change log of the patch history). Sorted and paged in SQL.
 func (s *Server) handlePackageDetail(w http.ResponseWriter, r *http.Request, sess Session) {
+	s.pkgTab(w, r, sess, "hosts")
+}
+
+// handlePackageHistory is the CVE history of a package: its own page, linked from the package page.
+func (s *Server) handlePackageHistory(w http.ResponseWriter, r *http.Request, sess Session) {
+	s.pkgTab(w, r, sess, "history")
+}
+
+// pkgTab is the page of a package (the hosts that have it) or its CVE history page. There is no
+// tab row: the package page links to the history. Each page loads only its own table.
+func (s *Server) pkgTab(w http.ResponseWriter, r *http.Request, sess Session, tab string) {
 	q := r.URL.Query()
 	name, kind := strings.TrimSpace(q.Get("name")), q.Get("kind")
 	if kind == "" {
@@ -52,6 +64,22 @@ func (s *Server) handlePackageDetail(w http.ResponseWriter, r *http.Request, ses
 		s.fail(w, sess, http.StatusBadRequest, "That is not a valid package.")
 		return
 	}
+	p := &pkgDetailPage{Kind: kind, Name: name, Tab: tab,
+		VulnsURL: "/vulns?q=" + url.QueryEscape(name), Base: "/package"}
+	p.HostsURL = "/package?" + url.Values{"name": {name}, "kind": {kind}}.Encode()
+	p.HistURL = "/package/history?" + url.Values{"name": {name}, "kind": {kind}}.Encode()
+	d := s.base(sess, name)
+	d.PkgDetail, d.Tab = p, tab
+	d.Crumbs = []crumb{{"Packages", "/packages"}, {name, ""}}
+	if tab == "history" {
+		d.Crumbs = []crumb{{"Packages", "/packages"}, {name, p.HostsURL}, {"CVE history", ""}}
+		d.TabTitle = "CVE history"
+		if !s.pkgHistory(w, r, sess, name, kind, &d) {
+			return
+		}
+		s.render(w, http.StatusOK, "package", d)
+		return
+	}
 	lp := parseList(q, pkgHostsSpec)
 	pg, err := s.store.PackageHostsScoped(r.Context(), s.scopeOf(sess.Identity).Store(), kind, name, lp.Sort, lp.Desc, lp.Per, lp.Offset())
 	if err != nil {
@@ -59,8 +87,7 @@ func (s *Server) handlePackageDetail(w http.ResponseWriter, r *http.Request, ses
 		s.fail(w, sess, http.StatusInternalServerError, "Internal error.")
 		return
 	}
-	p := &pkgDetailPage{Kind: kind, Name: name, Page: pg,
-		VulnsURL: "/vulns?q=" + url.QueryEscape(name), HistURL: "/history/package?name=" + url.QueryEscape(name)}
+	p.Page = pg
 	for _, row := range pg.Rows {
 		hr := pkgHostRow{Host: row.Host, Version: row.Version, HostURL: hostPath(row.Host)}
 		if row.UpdatedAt > 0 {
@@ -69,7 +96,5 @@ func (s *Server) handlePackageDetail(w http.ResponseWriter, r *http.Request, ses
 		p.Rows = append(p.Rows, hr)
 	}
 	p.List = lp.view(url.Values{"kind": {kind}, "name": {name}}, pg.Total)
-	d := s.base(sess, name)
-	d.PkgDetail = p
 	s.render(w, http.StatusOK, "package", d)
 }

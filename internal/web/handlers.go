@@ -34,6 +34,20 @@ type pageData struct {
 	// TabTitle is put before Title in the browser title (host sub-pages); Crumb
 	// is the host name of the breadcrumb line above the heading ("" = none).
 	TabTitle, Crumb string
+	// the To fix page: the update tables (fix.go) and the KEV tab
+	FixUpdV, FixImgV, KEVV *ListView
+	FixUpdates             []store.FunnelUpdate
+	FixImages              []store.FunnelImage
+	KEVRows                []kevRow
+	KEVTotal               int
+	KEVRankData            bool
+	KEVOn                  bool           // KEV data is loaded: the KEV tab is offered
+	FixShow                string         // the list of the Fix now tab: packages or images
+	Unmanaged              *unmanagedView // the Unknown software page (unmanaged.go)
+	// Tab names the active tab of a page with tabs (the proposals, To fix and object pages).
+	Tab string
+	// Crumbs are the steps of the breadcrumb line (nil = derived from the page, see crumbs.go).
+	Crumbs []crumb
 	// Theme: "light" (White), "grey", "dark" (Blue) or "auto", set by render.
 	Theme string
 	// Palette: "classic" or "default", set by render.
@@ -58,6 +72,10 @@ type pageData struct {
 	global     bool
 	CSRF       string
 	KillSwitch bool
+	// the What's new page; UpdateN > 0 shows the update bar, UpdateNext is the page it returns to
+	Versions   []wnVersion
+	UpdateN    int
+	UpdateNext string
 	// AuditUnkeyed: the audit chain has no key (audit_key_file), so a database
 	// writer can rewrite it undetected.
 	AuditUnkeyed bool
@@ -87,7 +105,9 @@ type pageData struct {
 	HistoryOn       bool
 	CryptoOn        bool
 	FirmwareOn      bool
+	UpdatesOn       bool
 	FirmwareMatchOn bool
+	SLAOn           bool
 	Assets          []assetfeed.AssetView
 	// AssetIDs, AssetTenants and TenantsRequired feed the checks of the add-asset panel
 	// (space-separated in data attributes): ids already used by assets the user sees, the
@@ -283,6 +303,8 @@ type pageData struct {
 	AssessStates   []string
 	Justifications []string
 	DefaultDays    int
+	KnownFacts     []store.FactGroup // the key select of the fact form
+	KnownValues    []store.FactValue // the value select of the fact form
 	MaxDays        int
 	FactRows       []int
 	// Bulk assessment page (assess.go).
@@ -313,12 +335,13 @@ type pageData struct {
 	Ctrs         store.ContainerInventory
 	// Sources and Source: the package-source list and detail pages (sources.go); SourceTab is hosts or packages.
 	// CtrView is "images" or "containers" (/containers); CtrList the flat container list; Image the image detail.
-	CtrView   string
-	CtrList   store.ContainerList
-	Image     store.ImageDetail
-	Sources   store.SourceList
-	Source    store.SourceDetail
-	SourceTab string
+	CtrView    string
+	CtrList    store.ContainerList
+	Image      store.ImageDetail
+	Sources    store.SourceList
+	AppUpdates AppUpdatesPage
+	Source     store.SourceDetail
+	SourceTab  string
 	// KnownSources (list, by source name) and KnownSource (detail): known third-party repository labels.
 	KnownSources map[string]*knownTag
 	KnownSource  *knownTag
@@ -453,14 +476,16 @@ func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request, sess Sessio
 	d.Networks = seenNetworks(hosts)
 	names := s.readFilters(r, &d, hosts)
 	if d.FilterError != "" {
-		d.Hosts = hosts
+		d.Hosts = s.pageHosts(r.Context(), r, &d, s.scopeOf(sess.Identity).Store(), hosts, false)
 		s.render(w, http.StatusBadRequest, "hosts", d)
 		return
 	}
+	filtered := names != nil
 	if names != nil {
 		hosts = slices.DeleteFunc(slices.Clone(hosts), func(h store.HostSummary) bool { return !slices.Contains(names, h.Name) })
 	}
 	if f := r.URL.Query().Get("state"); slices.Contains(store.StateFilters, f) {
+		filtered = true
 		d.FilterState = f
 		hosts = slices.DeleteFunc(slices.Clone(hosts), func(h store.HostSummary) bool { return !h.MatchesState(f) })
 	}
@@ -476,6 +501,7 @@ func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request, sess Sessio
 		}
 		switch f := r.URL.Query().Get("update"); f {
 		case "missing", "unknown":
+			filtered = true
 			d.FilterUpdate = f
 			want := updatecover.NotCovered
 			if f == "unknown" {
@@ -484,14 +510,10 @@ func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request, sess Sessio
 			hosts = slices.DeleteFunc(slices.Clone(hosts), func(h store.HostSummary) bool { return d.UpdateV[h.Name].State != want })
 		}
 	}
-	// Worst first: most open critical, then most open high findings (parked
-	// ones do not count), then most upgradable packages, then by name. A host
-	// that was never scanned has no findings to rank. Clone: the page data may
-	// be shared.
-	hosts = slices.Clone(hosts)
-	slices.SortStableFunc(hosts, func(a, b store.HostSummary) int {
-		return cmp.Or(openCritical(b)-openCritical(a), b.OpenHigh()-a.OpenHigh(), b.Upgradable-a.Upgradable, strings.Compare(a.Name, b.Name))
-	})
+	// The order and the page are chosen in SQL (hostslist.go). The default is worst first: most open critical, then
+	// most open high findings (parked ones do not count), then most upgradable packages, then by name. A host that was
+	// never scanned has no findings to rank.
+	hosts = s.pageHosts(r.Context(), r, &d, s.scopeOf(sess.Identity).Store(), hosts, filtered)
 	d.Hosts = hosts
 	if ha, ok := s.store.(interface {
 		HostApts(context.Context, []string) (map[string]*store.HostApt, error)
@@ -645,6 +667,9 @@ func (s *Server) handleVulns(w http.ResponseWriter, r *http.Request, sess Sessio
 			cf.Sort, cf.Desc = lp.sortKey(), lp.Desc
 			gl, l, err = s.store.ListFindingsPage(r.Context(), ss, cf, lp.Offset(), lp.Per)
 			d.Listed = l.Findings
+			if err == nil {
+				err = s.store.MarkInferredFixes(r.Context(), ss, d.Listed)
+			}
 		}
 		d.CVEGroups, d.CVETotal, d.ActNow = gl.Groups, gl.CVEs, gl.ActNow
 		d.Funnel, d.FunnelBase = gl.Funnel, funnelBase(d)
@@ -739,6 +764,7 @@ func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request, sess Se
 		return
 	}
 	d := s.base(sess, "Approvals")
+	d.Tab = "approvals"
 	d.Approvals = as
 	s.render(w, http.StatusOK, "approvals", d)
 }
@@ -844,8 +870,41 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request, sess Session, h
 		return
 	}
 	// The approval row is committed: finish it even if the client went away, or
-	// a started task would never be recorded.
+	// a started task would never be recorded. The start talks to Semaphore (up to
+	// its 15 second timeout, one start at a time), so it runs in its own goroutine
+	// that records the outcome itself; the request waits for it only a short time
+	// (startWait). A slow Semaphore then shows as "approved" on the proposal page
+	// until the goroutine has recorded "started" or "failed", and the page loads.
 	ctx = context.WithoutCancel(ctx)
+	res := make(chan startOutcome, 1)
+	go func() { res <- s.startTask(ctx, sess.Name, id, tenant, tmpl, vars) }()
+	select {
+	case o := <-res:
+		if o.err != nil {
+			s.fail(w, sess, o.code, "Approval recorded, but the task was not started: "+o.err.Error())
+			return
+		}
+	case <-time.After(s.startWait):
+		s.log.Warn("task start is slow: the page does not wait for it", "approval", id, "after", s.startWait.String())
+	}
+	if proposalID > 0 {
+		http.Redirect(w, r, store.ProposalPath(proposalID), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/approvals", http.StatusSeeOther)
+}
+
+// startOutcome is the result of startTask: err is nil when the task started, else
+// code is the HTTP status the failure maps to.
+type startOutcome struct {
+	err  error
+	code int
+}
+
+// startTask starts the task of an approved approval and records the outcome
+// (started, refused or failed) on the approval and its proposal. It never
+// uses the request context.
+func (s *Server) startTask(ctx context.Context, actor string, approvalID int64, tenant, tmpl string, vars map[string]string) startOutcome {
 	taskID, err := s.runner.StartForTenant(ctx, tenant, tmpl, vars)
 	if err != nil {
 		status, code := "failed", http.StatusBadGateway
@@ -855,21 +914,16 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request, sess Session, h
 		case errors.Is(err, rollout.ErrRateLimit):
 			status, code = "refused", http.StatusTooManyRequests
 		}
-		s.log.Warn("task not started", "approval", id, "err", err)
-		if ferr := s.store.FinishApproval(ctx, sess.Name, id, status, 0, err.Error()); ferr != nil {
+		s.log.Warn("task not started", "approval", approvalID, "err", err)
+		if ferr := s.store.FinishApproval(ctx, actor, approvalID, status, 0, err.Error()); ferr != nil {
 			s.log.Error("finish approval", "err", ferr)
 		}
-		s.fail(w, sess, code, "Approval recorded, but the task was not started: "+err.Error())
-		return
+		return startOutcome{err: err, code: code}
 	}
-	if err := s.store.FinishApproval(ctx, sess.Name, id, "started", taskID, ""); err != nil {
+	if err := s.store.FinishApproval(ctx, actor, approvalID, "started", taskID, ""); err != nil {
 		s.log.Error("finish approval", "err", err)
 	}
-	if proposalID > 0 {
-		http.Redirect(w, r, store.ProposalPath(proposalID), http.StatusSeeOther)
-		return
-	}
-	http.Redirect(w, r, "/approvals", http.StatusSeeOther)
+	return startOutcome{}
 }
 
 // maxFeedbackRows bounds the feedback list of a proposal page.
@@ -887,6 +941,8 @@ type proposalRow struct {
 	// Reason the keys that placed it (internal/proprank).
 	Rank   int
 	Reason string
+	// Pending: open, but the background ranking has not computed its rank yet.
+	Pending bool
 }
 
 // proposalsSpec is the sort whitelist of /proposals. Default: the ranking order
@@ -909,10 +965,11 @@ func proposalsSpec(approvals bool) listSpec {
 
 func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request, sess Session) {
 	// Same order as MCP list_proposals state=all: ranked open ones, then the rest newest first.
-	// The ranks are stored (proprank.Ensure): only the rows of the page are read.
+	// The ranks are stored and kept current in the background (proprank.Refresher):
+	// only the rows of the page are read, the request never ranks.
 	lp := parseList(r.URL.Query(), proposalsSpec(s.approvals))
 	ss := s.scopeOf(sess.Identity).Store()
-	rows, total, err := proprank.List(r.Context(), s.store, s.rank, ss,
+	rows, total, err := proprank.List(r.Context(), s.store, s.rank, s.rankBG, ss,
 		store.RankQuery{IncludeAll: true, Sort: lp.Sort, Desc: lp.Desc, Limit: lp.Per, Offset: lp.Offset()})
 	if err != nil {
 		s.log.Error("list proposals", "err", err)
@@ -920,8 +977,9 @@ func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request, sess Se
 		return
 	}
 	d := s.base(sess, "Proposals")
-	// only the proposals without a stored rank (closed ones) need their targets,
-	// for the summary and the tier
+	d.Tab = "proposals"
+	// only the proposals without a stored rank (closed ones, open ones with the
+	// ranking pending) need their targets, for the summary
 	var closed []int64
 	for _, rw := range rows {
 		if rw.Keys == nil {
@@ -939,6 +997,7 @@ func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request, sess Se
 		ps = append(ps, p)
 	}
 	fd := proprank.FixDataOf(r.Context(), s.store, ps) // two queries for the closed rows of the page
+	pending := false
 	for _, rw := range rows {
 		it := rw.Item()
 		// the stored count is CVE and package pairs: a kernel CVE on six binary packages
@@ -956,10 +1015,13 @@ func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request, sess Se
 			// a closed proposal has no priority any more: "Now" on a fixed one misleads
 			row.Fix = fd.Summary(p)
 		}
+		if rw.Pending() {
+			row.Pending, pending = true, true
+		}
 		d.Proposals = append(d.Proposals, row)
 	}
 	d.List = lp.view(nil, total)
-	d.RankNote = s.rankNote(r.Context())
+	d.RankNote = s.rankNote(r.Context(), pending)
 	s.render(w, http.StatusOK, "proposals", d)
 }
 
@@ -1002,7 +1064,7 @@ func (s *Server) handleProposal(w http.ResponseWriter, r *http.Request, sess Ses
 	d.Admin = sc.RoleFor(tenant) == RoleAdmin
 	d.Proposal, d.Events = &p, events
 	d.TargetCVEs = distinctTargetCVEs(p.Targets)
-	if it, err := proprank.Of(r.Context(), s.store, s.rank, ss, p); err == nil {
+	if it, err := proprank.Of(r.Context(), s.store, s.rank, s.rankBG, ss, p); err == nil {
 		d.RankReason = it.Reason()
 		d.RankChips = it.Chips()
 	} else {
@@ -1157,9 +1219,57 @@ func langAge(at string, now time.Time) string {
 	return strconv.Itoa(int(d/(24*time.Hour))) + " days ago"
 }
 
-// rankNote is the one-line state of the ranking data under the proposals list.
-// It holds only fixed words and validated dates; "" = no ranking data is set up.
-func (s *Server) rankNote(ctx context.Context) string {
+// rankNote is the one-line state of the ranking under the proposals list: is
+// the shown order current, and the state of the ranking data. It holds only
+// fixed words and validated dates; "" = nothing to tell. pending: the page shows
+// open proposals whose rank is not computed yet.
+func (s *Server) rankNote(ctx context.Context, pending bool) string {
+	order := s.rankOrderNote(ctx, pending)
+	data := s.rankDataNote(ctx)
+	switch {
+	case order == "":
+		return data
+	case data == "":
+		return order
+	}
+	return order + " " + data
+}
+
+// rankOrderNote tells when the shown order is older than the data ("" = the
+// order is current, or the page ranks itself: no background ranking).
+func (s *Server) rankOrderNote(ctx context.Context, pending bool) string {
+	if s.rankBG == nil {
+		return ""
+	}
+	st, err := proprank.StatusOf(ctx, s.store)
+	if err != nil {
+		s.log.Error("ranking status", "err", err)
+		return ""
+	}
+	if !st.Running && !st.Outdated && !pending {
+		return ""
+	}
+	if st.Outdated || pending {
+		s.rankBG.Kick()
+	}
+	what := "Ranking update pending"
+	if st.Running {
+		what = "Ranking update running"
+	}
+	if st.RankedAt.IsZero() {
+		return what + "; proposals without a rank are listed after the ranked ones."
+	}
+	at := st.RankedAt.UTC()
+	layout := "15:04"
+	if at.Format("2006-01-02") != time.Now().UTC().Format("2006-01-02") {
+		layout = "2006-01-02 15:04"
+	}
+	return what + "; order from " + at.Format(layout) + " UTC."
+}
+
+// rankDataNote is the state of the ranking data (KEV, EPSS, exposure file); ""
+// = no ranking data is set up.
+func (s *Server) rankDataNote(ctx context.Context) string {
 	if s.rankStatus == nil {
 		return ""
 	}

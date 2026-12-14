@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"patchsight/internal/inventory"
+	"patchsight/internal/logonce"
 	"patchsight/internal/store"
 )
 
@@ -37,17 +38,39 @@ type Scanner struct {
 	Engine   Engine
 	Store    *store.Store
 	Interval time.Duration // rescan at least this often
-	Log      *slog.Logger
-	now      func() time.Time
+	// StartDelay holds back the first pass so it does not overlap the startup work (0 = no delay).
+	StartDelay time.Duration
+	Log        *slog.Logger
+	now        func() time.Time
 	// DebugDir, if set, keeps the last scanner input (CycloneDX) and a status summary of every host there
 	// (<host>.<n>.cdx.json, <host>.summary.json; 0600, package names and versions only). Off by default.
 	DebugDir string
 
 	textPrunedAt time.Time // last PruneCVEText (daily)
+	// warned keeps a skipped host from warning on every pass.
+	warned logonce.Tracker
 }
 
-// Run scans immediately and then keeps checking until ctx is done.
+// sleepCtx waits d and reports false when ctx ended first.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// Run waits StartDelay, scans, and then keeps checking until ctx is done.
 func (s *Scanner) Run(ctx context.Context) {
+	if !sleepCtx(ctx, s.StartDelay) {
+		return
+	}
 	tick := min(s.Interval, checkEvery)
 	for {
 		s.Once(ctx)
@@ -92,7 +115,7 @@ func (s *Scanner) Once(ctx context.Context) {
 		}
 		if t.OS.ID == "" && t.OS.Pretty != "" {
 			// The host reports an OS that PatchSight has no package list or advisory data for.
-			s.Log.Warn("vulnerability scan skipped: OS not supported", "host", t.Name, "os", t.OS.Pretty)
+			s.warned.Warn(s.Log, "os-unsupported\x00"+t.Name, "vulnerability scan skipped: OS not supported", "host", t.Name, "os", t.OS.Pretty)
 			if ferr := s.Store.SaveScanFailure(ctx, t.Name, "OS not supported ("+t.OS.Pretty+"): PatchSight cannot match CVEs for this OS; the host is not covered, which is not clean"); ferr != nil {
 				s.Log.Error("save scan failure", "host", t.Name, "err", ferr)
 			}
@@ -101,8 +124,8 @@ func (s *Scanner) Once(ctx context.Context) {
 		if t.OS.ID == "" {
 			// No OS data from the host (agent off or items not delivered): not a scan
 			// error, but the host stays "not covered", so the reason is still saved.
-			s.Log.Warn("vulnerability scan skipped: host reports no OS data", "host", t.Name)
-			if ferr := s.Store.SaveScanFailure(ctx, t.Name, "the host reports no OS data (Zabbix OS item missing or the agent is off); not scanned"); ferr != nil {
+			s.warned.Warn(s.Log, "no-os\x00"+t.Name, "vulnerability scan skipped: host reports no OS data", "host", t.Name)
+			if ferr := s.Store.SaveScanFailure(ctx, t.Name, "the host reports no OS data; not scanned"); ferr != nil {
 				s.Log.Error("save scan failure", "host", t.Name, "err", ferr)
 			}
 			continue
@@ -114,6 +137,7 @@ func (s *Scanner) Once(ctx context.Context) {
 			}
 		}
 	}
+	s.warned.EndCycle(s.Log) // hosts that are not skipped any more are forgotten
 }
 
 func (s *Scanner) scanHost(ctx context.Context, t store.ScanTarget, dbVersion string) error {

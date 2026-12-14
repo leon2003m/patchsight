@@ -351,3 +351,117 @@ func TestAssessReopenVisibleInUI(t *testing.T) {
 		t.Error("revoked fact still listed")
 	}
 }
+
+func TestFactFormKnownKeysAndExpiry(t *testing.T) {
+	e := newLeakEnv(t)
+	ctx := context.Background()
+	post := func(f url.Values) *httptest.ResponseRecorder {
+		f.Set("action", "set")
+		return e.postForm(t, uAAdmin, "/hosts/alpha-web/facts", f)
+	}
+	facts := func() map[string]store.Fact {
+		fs, err := e.st.HostFactsScoped(ctx, store.AllScope, "alpha-web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]store.Fact{}
+		for _, f := range fs {
+			m[f.Key] = f
+		}
+		return m
+	}
+	// the form offers every known key from the Go list, in groups, with plain labels
+	_, page := e.get(t, uAAdmin, "/hosts/alpha-web/facts")
+	for _, k := range store.KnownFacts {
+		if !strings.Contains(page, `<option value="`+k.Key+`" data-values="true false">`+k.Label+" ("+k.Key+")") {
+			t.Errorf("form lacks known key %s", k.Key)
+		}
+	}
+	for _, want := range []string{`<optgroup label="Exposure">`, `<optgroup label="Access">`, `<optgroup label="Applications">`,
+		`<option value="true">Yes</option>`, `<option value="false">No</option>`,
+		`name="key_choice"`, `value="custom"`, `name="value_choice"`, `name="never_expires"`, `id="fact-days"`, `/static/factform.js`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("form lacks %s", want)
+		}
+	}
+	if strings.Contains(page, `<option value="true">true</option>`) {
+		t.Error("the value select shows raw true")
+	}
+	if code, js := e.get(t, uAAdmin, "/static/factform.js"); code != http.StatusOK || !strings.Contains(js, "fact-key") {
+		t.Errorf("factform.js: %d", code)
+	}
+
+	t.Run("known key with an allowed value", func(t *testing.T) {
+		if w := post(url.Values{"key_choice": {"gitlab.public_repos"}, "value_choice": {"false"}, "expiry_days": {"7"}}); w.Code != http.StatusSeeOther {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		if f := facts()["gitlab.public_repos"]; f.Value != "false" || f.ExpiresAt == "" {
+			t.Errorf("fact: %+v", f)
+		}
+	})
+	t.Run("known key with an invalid value", func(t *testing.T) {
+		w := post(url.Values{"key_choice": {"host.internet_reachable"}, "value": {"maybe"}})
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "must be one of: true, false") {
+			t.Errorf("%d %s", w.Code, w.Body)
+		}
+		if _, ok := facts()["host.internet_reachable"]; ok {
+			t.Error("invalid value was saved")
+		}
+	})
+	t.Run("no fact chosen", func(t *testing.T) {
+		if !strings.Contains(page, `<option value="">Choose a fact</option>`) {
+			t.Error("form lacks the empty first option")
+		}
+		for _, f := range []url.Values{{"key_choice": {""}, "value_choice": {"true"}}, {"key_choice": {""}, "value": {"x"}}, {"key_choice": {"custom"}, "value": {"x"}}} {
+			if w := post(f); w.Code != http.StatusBadRequest {
+				t.Errorf("empty fact %v: %d", f, w.Code)
+			}
+		}
+		if len(facts()) != 1 {
+			t.Errorf("an empty fact was saved: %v", facts())
+		}
+	})
+	t.Run("custom key", func(t *testing.T) {
+		if w := post(url.Values{"key_choice": {"custom"}, "key": {"nginx.public"}, "value": {"anything goes"}}); w.Code != http.StatusSeeOther {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		if f := facts()["nginx.public"]; f.Value != "anything goes" {
+			t.Errorf("fact: %+v", f)
+		}
+		if w := post(url.Values{"key_choice": {"custom"}, "key": {"Bad Key"}, "value": {"v"}}); w.Code != http.StatusBadRequest {
+			t.Errorf("bad custom key: %d", w.Code)
+		}
+	})
+	t.Run("never expires", func(t *testing.T) {
+		if w := post(url.Values{"key_choice": {"ssh.present"}, "value_choice": {"true"}, "expiry_days": {"3"}, "never_expires": {"1"}}); w.Code != http.StatusSeeOther {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		if f := facts()["ssh.present"]; f.ExpiresAt != "" {
+			t.Errorf("expires %q, want none", f.ExpiresAt)
+		}
+		_, page := e.get(t, uAAdmin, "/hosts/alpha-web/facts")
+		if !strings.Contains(page, `data-label="Expires">never</td>`) {
+			t.Error("the table does not show never")
+		}
+		// the sweep keeps it
+		if _, err := e.st.SweepAssessments(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := facts()["ssh.present"]; !ok {
+			t.Error("the sweep removed a fact without expiry")
+		}
+	})
+	t.Run("a negative number of days is refused", func(t *testing.T) {
+		if w := post(url.Values{"key": {"k3"}, "value": {"v"}, "expiry_days": {"-1"}}); w.Code != http.StatusBadRequest {
+			t.Errorf("%d", w.Code)
+		}
+	})
+	t.Run("days still work", func(t *testing.T) {
+		if w := post(url.Values{"key": {"k4"}, "value": {"v"}, "expiry_days": {"5"}}); w.Code != http.StatusSeeOther {
+			t.Fatalf("%d", w.Code)
+		}
+		if f := facts()["k4"]; f.ExpiresAt == "" {
+			t.Error("days did not set an expiry")
+		}
+	})
+}

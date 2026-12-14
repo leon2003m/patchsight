@@ -122,10 +122,12 @@ nav { background: var(--surf); border-right: 1px solid var(--line); padding: 12p
 nav a { display: flex; align-items: center; height: 34px; padding: 0 16px; color: var(--fg); border-left: 3px solid transparent; }
 nav a:hover { background: var(--accbg); text-decoration: none; }
 nav a.on { background: var(--accbg); border-left-color: var(--acc); font-weight: 500; }
+nav .navgrp { display: block; padding: 14px 16px 4px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--mut); }
+nav .navclose + .navgrp, nav > .navgrp:first-child { padding-top: 2px; }
 .navbtn, .navclose, .scrim { display: none; }
 main { min-width: 0; display: flex; flex-direction: column; gap: 16px; padding: 16px max(16px, env(safe-area-inset-right, 0px)) 40px max(16px, env(safe-area-inset-left, 0px)); }
 main > * { min-width: 0; max-width: 100%; }
-.phead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.phead { display: flex; flex-direction: column; align-items: flex-start; gap: 0; }
 .foot { position: sticky; bottom: 0; height: 24px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 max(16px, env(safe-area-inset-left, 0px)); background: var(--surf); border-top: 1px solid var(--line); font-size: 12px; color: var(--mut); z-index: 10; }
 .foot .sp { flex: 1; }
 
@@ -334,6 +336,8 @@ details.how > small, details.how > p { display: block; margin-top: 4px; }
   /* without script: the links are a plain list that wraps, above the page */
   nav { display: flex; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line); padding: 0; }
   nav a { height: 44px; border-left: 0; border-bottom: 3px solid transparent; }
+  nav .navgrp { display: none; }
+  .drawer nav .navgrp { display: block; }
   nav a.on { border-left: 0; border-bottom-color: var(--acc); }
   /* with script (nav.js sets .drawer on the root element): the menu button opens the links as a drawer from the left */
   .navbtn, .navclose { align-items: center; justify-content: center; width: 44px; height: 44px; flex: none; padding: 0; border: 0; background: none; }
@@ -499,20 +503,15 @@ tr.agitem details.more > summary { display: inline-block; min-height: 24px; line
 .addasset h2, .addasset h3 { font-size: 13px; margin: 10px 0 4px; }
 form.assetgen { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; border: 0; padding: 4px 0; }
 form.assetgen label[hidden] { display: none; }
+form.approve label[hidden] { display: none; }
 pre.asset-toml { margin: 4px 0; padding: 8px 12px; background: var(--bg); border: 1px solid var(--line); overflow-x: auto; font-size: 12.5px; white-space: pre; }
-button:disabled { opacity: .55; cursor: not-allowed; }
+button:disabled, input:disabled, select:disabled { opacity: .55; cursor: not-allowed; }
 
 /* /vulns funnel: the three levels at the top (vulns.html) */
 /* Phone: the host overview shows What to do now before the number cards. */
 @media (max-width: 699px) {
   .ovwrap { display: flex; flex-direction: column; gap: 12px; }
   .ovwrap > .kpis { order: 2; margin-bottom: 0; } .ovwrap > #todo { order: 1; margin: 0; }
-}
-/* Phone: the list of updates to install follows the Do now box, before Matters and Background. */
-@media (max-width: 699px) {
-  .funnelwrap { display: flex; flex-direction: column; gap: 12px; }
-  .funnelwrap > .funnel { display: contents; }
-  .funnelwrap #do-now { order: 1; } .funnelwrap #do-now-list { order: 2; } .funnelwrap #do-now-images { order: 3; } .funnelwrap #matters { order: 4; } .funnelwrap #background { order: 5; }
 }
 .funnel { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 12px; margin-bottom: 12px; }
 .funnel .kpi.lvl .v { font-size: 28px; }
@@ -623,11 +622,8 @@ table.vfind td.hostc small, table.vfind td.pkgc small, table.vfind td.seenc smal
 table.vfind td.detc p { margin: 4px 0; }
 .tw:has(> table.vtable) { overflow-x: visible; }
 @media (min-width: 700px) {
-  table.vfind, table.vcve { table-layout: fixed; }
-  table.vfind td, table.vfind th, table.vcve td, table.vcve th { overflow-wrap: anywhere; }
-  table.vcve th:nth-child(1) { width: 14%; } table.vcve th:nth-child(2) { width: 6%; } table.vcve th:nth-child(3) { width: 9%; }
-  table.vcve th:nth-child(4) { width: 20%; } table.vcve th:nth-child(5) { width: 6%; } table.vcve th:nth-child(6) { width: 8%; }
-  table.vcve th:nth-child(7) { width: 14%; } table.vcve th:nth-child(8) { width: 10%; } table.vcve th:nth-child(9) { width: 13%; }
+  table.vfind { table-layout: fixed; }
+  table.vfind td, table.vfind th { overflow-wrap: anywhere; }
   table.vfind th:nth-child(1) { width: 12%; } table.vfind th:nth-child(2) { width: 6%; } table.vfind th:nth-child(3) { width: 10%; }
   table.vfind th:nth-child(4) { width: 15%; } table.vfind th:nth-child(5) { width: 10%; } table.vfind th:nth-child(6) { width: 17%; }
   table.vfind th:nth-child(7) { width: 14%; } table.vfind th:nth-child(8) { width: 16%; }
@@ -698,9 +694,9 @@ td.pkgname { white-space: normal; overflow-wrap: anywhere; }
   tr.ag.agrow, tr.ag.agitem { border-left: 6px var(--gs) var(--gc); }
   tr.agitem > td { padding-left: 0; }
   table.st tr.ag.agitem td.wide { padding: 2px 0; }
-  .kindbar.histnav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  .kindbar.histnav .seg { flex-wrap: nowrap; flex: none; }
-  .kindbar.histnav .seg a { white-space: nowrap; }
+  .kindbar.histnav { flex-wrap: wrap; }
+  .kindbar.histnav .seg { flex-wrap: wrap; }
+  .kindbar.histnav .seg a { white-space: normal; }
 }
 /* date inputs of the history forms: same box as the other inputs, labels above */
 form.filter label, form.pagesize label { font-size: 13px; }
@@ -779,8 +775,7 @@ table.dense tr.cur > td { background: var(--accbg); }
   table.st.dense tr.cur { background: var(--accbg); }
   table.st.dense tr.cur > td { background: none; }
   .lnkbtn { min-height: 36px; line-height: 30px; padding: 0 14px; }
-  ul.keyfacts { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  ul.keyfacts li { flex: none; }
+  ul.keyfacts li { flex: 0 1 auto; white-space: normal; overflow-wrap: anywhere; }
   .twocol { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .todo-sum button { width: 100%; }
   .todo-sum form.approve { width: 100%; }
@@ -791,7 +786,7 @@ table.dense tr.cur > td { background: var(--accbg); }
 ul.secidx.fchips a.on { background: var(--acc); border-color: var(--acc); color: var(--onacc); }
 ul.secidx.fchips b { font-weight: 600; font-variant-numeric: tabular-nums; }
 @media (max-width: 700px) {
-  ul.secidx.fchips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  ul.secidx.fchips { flex-wrap: wrap; }
   ul.secidx.fchips li { flex: none; }
   ul.secidx.fchips a { min-height: 36px; display: inline-flex; align-items: center; }
 }
@@ -886,3 +881,151 @@ td.hostlist details.more { margin: 2px 0 0; }
 table.vfind td.detc .sep { margin: 0 8px 0 2px; color: var(--mut); }
 .pagebar .kindbar { margin-left: auto; }
 @media (max-width: 700px) { table.st th.nosort { display: none; } .pagebar .kindbar { margin-left: 0; } table.vfind td.detc details.more { display: inline-block; margin: 0 14px 0 0; } table.vfind td.detc .sep { display: none; } }
+
+/* the breadcrumb shares the title row: a trail above the title would add a line to every page */
+.phead .crumb { margin: 0 0 2px; text-align: left; line-height: 1.3; }
+/* CVE list: the browser sizes the columns from their content; words and chips never break
+   inside, long cells wrap between words, and a narrow window scrolls the table sideways */
+@media (min-width: 700px) {
+  .tw:has(> table.vcve) { overflow-x: auto; }
+  table.vcve { table-layout: auto; }
+  table.vcve td, table.vcve th { overflow-wrap: normal; word-break: normal; }
+  table.vcve th { white-space: nowrap; }
+  table.vcve td.vid { min-width: 0; }
+  table.vcve .pk { white-space: nowrap; }
+  table.vcve td.why ul.whychips li { white-space: nowrap; }
+  table.vcve td.vid .vtitle, table.vcve td.vid small { font-family: var(--sans); }
+  table.vcve td.vid .vtitle { display: block; max-width: 22rem; }
+}
+@media (min-width: 900px) { table.vcve td.vid small { display: inline; margin-left: 6px; white-space: nowrap; } }
+@media (max-width: 700px) {
+  /* a finding card on a phone: the small notes follow their value on the same line */
+  table.vfind td small, table.vfind td .vtitle { display: inline; margin-left: 4px; }
+  table.vfind td.pkgc small, table.vfind td.seenc small { margin-left: 6px; }
+  .phead .crumb { font-size: 12px; line-height: 1.15; }
+  main { padding-bottom: 24px; }
+}
+@media (max-width: 700px) {
+  /* the small count tables of the headline cards stay real tables on a phone: two columns, not one card per row */
+  .kpi table.mini { display: table; width: 100%; }
+  .kpi table.mini tbody { display: table-row-group; }
+  .kpi table.mini tr, .kpi table.mini tr:first-child { display: table-row; border: 0; }
+  .kpi table.mini tr:first-child::before { content: none; }
+  .kpi table.mini th, .kpi table.mini td, .kpi table.mini tr + tr > td { display: table-cell; flex: none; padding: 3px 8px 3px 0; font-size: 13px; font-weight: 400; min-height: 0; }
+  .kpi table.mini td.num { text-align: right; }
+}
+@media (min-width: 700px) { table.vcve td { padding-top: 5px; padding-bottom: 5px; } }
+@media (max-width: 700px) {
+  table.vfind td small, table.vfind td.hostc small.loc, table.vfind td.pkgc small, table.vfind td small.stat { display: inline !important; margin-left: 6px; }
+  table.vfind td.detc details.more { display: inline-block; }
+  table.vfind td.detc details[open] { display: block; }
+}
+details.pkggroup > summary { gap: 4px 10px; flex-wrap: wrap; }
+details.pkggroup > summary small { font-weight: 400; }
+
+/* ===== navigation fix round ===== */
+/* a plain link that looks like a button, outside the tab row */
+a.button { display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px; border: 1px solid var(--line); background: var(--surf); color: var(--fg); text-decoration: none; font-size: 13px; }
+a.button:hover { background: var(--accbg); }
+p.pkgact { margin: 8px 0 12px; }
+
+/* /vulns funnel on a phone: Matters and Background are one compact strip of two small cards */
+ul.phstrip { display: none; }
+@media (max-width: 700px) {
+  .funnel { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
+  .funnel .kpi { padding: 8px 10px; }
+  .funnel .kpi .v { font-size: 22px; margin-top: 0; }
+  .funnel .kpi .v .of { display: none; }
+  .funnel .kpi table.mini.sevtab { display: none !important; }
+  ul.phstrip { display: block; list-style: none; margin: 4px 0 0; padding: 0; font-size: 12px; line-height: 1.5; }
+  ul.phstrip li { margin: 0; white-space: nowrap; }
+  ul.phstrip a { color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
+}
+
+/* tab rows: on a phone they wrap, never clip a label; the second level is a row of light chips, not a second tab bar */
+@media (max-width: 700px) {
+  .seg.subnav { flex-wrap: wrap; overflow: visible; gap: 4px; border: 0; }
+  .seg.subnav a { border: 1px solid var(--line); min-height: 36px; padding: 0 12px; }
+  .seg.subnav a + a { border-left: 1px solid var(--line); }
+}
+.seg.subnav.l2 { border: 0; gap: 6px; flex-wrap: wrap; overflow: visible; }
+.seg.subnav.l2 a { min-height: 28px; padding: 0 10px; font-size: 12px; background: transparent; border: 1px solid var(--line); color: var(--mut); }
+.seg.subnav.l2 a + a { border-left: 1px solid var(--line); }
+.seg.subnav.l2 a:hover { color: var(--fg); background: var(--accbg); }
+.seg.subnav.l2 a.on { background: var(--accbg); color: var(--acc); border-color: var(--acc); font-weight: 600; }
+
+/* compact list cards on a phone (labels.js, table[data-card]): about two lines per row, the rest behind "more" */
+td.cmore { display: none; }
+@media (max-width: 700px) {
+  table.st.cm tr + tr { padding: 5px 12px; gap: 0 10px; }
+  table.st.cm tr + tr > td { font-size: 13px; line-height: 1.35; }
+  table.st.cm tr + tr > td:first-child, table.st.cm tr + tr > td.vid { flex: 0 1 auto; font-size: 14px; }
+  table.st.cm tr + tr > td.vid small, table.st.cm tr + tr > td.vid .vtitle { display: none; }
+  table.st.cm tr + tr > td[data-label="Priority"]::before, table.st.cm tr + tr > td[data-label="Severity"]::before { display: none; }
+  table.st.cm tr + tr > td.cs { display: none; }
+  table.st.cm tr + tr > td.cmore { display: block; flex: 0 0 auto; margin-left: auto; padding: 0; }
+  table.st.cm tr + tr > td.cmore:has(details[open]) { flex: 1 0 100%; margin-left: 0; }
+  td.cmore > details > summary { display: inline-block; min-height: 26px; line-height: 26px; padding: 0; font-size: 12px; }
+  td.cmore .cmi { padding: 2px 0; font-size: 13px; overflow-wrap: anywhere; }
+  td.cmore .cml { color: var(--mut); font-size: 11px; }
+  table.st.cm tr:first-child th { padding: 6px 8px; }
+}
+
+/* the filter form of /vulns is folded on a phone (the list starts in the first screen); on a wide screen it is open and the summary is hidden */
+@media (min-width: 701px) { details.vfbox > summary { display: none; } }
+@media (max-width: 700px) {
+  details.vfbox > summary { padding: 8px 14px; font-size: 13px; }
+  details.chartcard > summary { font-size: 13px; font-weight: 500; padding: 8px 12px; }
+  /* the compact card: values that name themselves need no label */
+  table.st.cm tr + tr > td[data-label="Host and location"]::before, table.st.cm tr + tr > td[data-label="Host"]::before, table.st.cm tr + tr > td[data-label="Package"]::before,
+  table.st.cm tr + tr > td[data-label="Container"]::before, table.st.cm tr + tr > td[data-label="Image"]::before, table.st.cm tr + tr > td[data-label="Image reference"]::before,
+  table.st.cm tr + tr > td[data-label="State"]::before, table.st.cm tr + tr > td[data-label="Name"]::before, table.st.cm tr + tr > td[data-label="Asset"]::before,
+  table.st.cm tr + tr > td[data-label="Tier"]::before, table.st.cm tr + tr > td[data-label="Event"]::before, table.st.cm tr + tr > td[data-label="Verdict"]::before,
+  table.st.cm tr + tr > td[data-label="Worst verdict"]::before, table.st.cm tr + tr > td[data-label="Algorithm"]::before, table.st.cm tr + tr > td[data-label="Version"]::before,
+  table.st.cm tr + tr > td[data-label="Action"]::before, table.st.cm tr + tr > td[data-label="Protocol"]::before, table.st.cm tr + tr > td[data-label="ID"]::before,
+  table.st.cm tr + tr > td[data-label="IP"]::before, table.st.cm tr + tr > td[data-label="Type"]::before, table.st.cm tr + tr > td[data-label="Product"]::before,
+  table.st.cm tr + tr > td[data-label="When"]::before, table.st.cm tr + tr > td[data-label="Observed"]::before, table.st.cm tr + tr > td[data-label="Change"]::before,
+  table.st.cm tr + tr > td[data-label="Kind"]::before, table.st.cm tr + tr > td[data-label="Origin"]::before { display: none; }
+  table.st.cm tr + tr > td small.stat { display: none !important; }
+  table.vfind.cm tr + tr > td.hostc small.loc { display: inline !important; }
+}
+
+/* /vulns on a phone: less above the list */
+@media (max-width: 700px) {
+  p.totals { display: none; }
+  details.ctrcov > summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .funnelwrap p.cardnote { padding: 6px 2px; font-size: 13px; border: 0; margin: 0; }
+  .card > .cardnote { padding: 8px 14px; font-size: 12px; gap: 4px; }
+  .card > .cardnote p { margin: 0; }
+  details.how.actnow > summary { font-size: 12px; }
+  .pagebar { padding: 6px 14px; gap: 6px 12px; }
+  .pagebar .kindbar > span:first-child { display: none; }
+}
+@media (max-width: 700px) {
+  /* on the card the severity chips of a count cell are left out; the copy behind "more" and the detail page keep them */
+  table.st.cm tr + tr > td .vc .chip { display: none; }
+  table.st.cm tr + tr > td .vc .vt { font-weight: 600; }
+}
+@media (max-width: 700px) { .funnel.one { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 700px) {
+  /* compact card: a line break inside a cell would leave a blank line; it becomes a space, so the
+     texts it separated (protocol + SNI) do not run together */
+  table.st.cm tr + tr > td br { content: " "; }
+  /* the id cell hides its title and links on the card: its breaks would leave blank lines */
+  table.st.cm tr + tr > td.vid br { display: none; }
+}
+/* "Data of the chart": a folded table; it opens by itself when the URL sorts or pages it */
+details.chartdata { margin: 8px 0; }
+details.chartdata > summary { padding: 8px 0; }
+
+/* host history: a wide screen shows every section (folded); a phone shows the chosen one, with the chips above */
+@media (min-width: 701px) { .hchips { display: none; } }
+@media (max-width: 700px) { .hsec:not(.cur) { display: none; } }
+/* chart data tables: open on a wide screen (heading as before), folded on a phone */
+@media (min-width: 701px) { details.pcl > summary { display: none; } }
+@media (max-width: 700px) { h3.pcl-h { display: none; } }
+/* the update bar (What's new) */
+.note.upd { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-left: 2px solid var(--acc); }
+.note.upd form { margin: 0; }
+.wnbody { max-width: 85ch; }
+form.approve label.chk { display: flex; align-items: center; gap: 6px; align-self: flex-end; min-height: 32px; }

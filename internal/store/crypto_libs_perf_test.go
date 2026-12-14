@@ -30,7 +30,7 @@ func TestCryptoLibrariesAtScale(t *testing.T) {
 			ps = append(ps, pkg(fmt.Sprintf("libfoo%d-%d", i, i%7), "1.0-"+strconv.Itoa(i%5), "foo"))
 		}
 		ps = append(ps, pkg("libssl3", fmt.Sprintf("3.0.%d-1", h%15), "openssl"), pkg("openssl", fmt.Sprintf("3.0.%d-1", h%15), "openssl"))
-		snaps = append(snaps, HostSnapshot{Name: fmt.Sprintf("host-%04d", h), ZabbixID: strconv.Itoa(h + 1), Packages: ps,
+		snaps = append(snaps, HostSnapshot{Name: fmt.Sprintf("host-%04d", h), ZabbixID: strconv.Itoa(h + 1), PackagesAt: time.Now(), Packages: ps,
 			Lang: &inventory.LangScan{GeneratedAt: gen, Packages: []inventory.LangPackage{
 				{Ecosystem: "pypi", Name: "cryptography", Version: fmt.Sprintf("4%d.0.1", h%4), Path: "/x", Count: 1},
 				{Ecosystem: "pypi", Name: "requests", Version: "2.30", Path: "/x", Count: 1},

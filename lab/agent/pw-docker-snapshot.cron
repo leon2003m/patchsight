@@ -1,0 +1,3 @@
+# PatchSight Docker snapshot (installed as /etc/cron.d/pw-docker-snapshot; the other way is pw-docker-snapshot.timer).
+# Runs as pw-docker every 5 minutes. Errors go to syslog (tag pw-docker-snapshot).
+*/5 * * * * pw-docker /usr/local/lib/patchsight/pw-docker-snapshot.sh /var/lib/patchsight/docker/containers.txt 2>&1 | logger -t pw-docker-snapshot

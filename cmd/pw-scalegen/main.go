@@ -22,6 +22,7 @@ func main() {
 	prof := flag.String("cpuprofile", "", "write a CPU profile of the build to this file")
 	measure := flag.Bool("measure", false, "after the build, time the write paths the performance gates name")
 	hist := flag.String("history", "", "seed patch history of this length, e.g. 24mo (turns history capture on for the build)")
+	rounds := flag.Int("proposal-rounds", 8, "rounds of proposal history for every host (approvals, closed proposals, assessments, feedback); 0 = one open proposal per host")
 	flag.Parse()
 	histMonths := 0
 	if *hist != "" {
@@ -67,7 +68,9 @@ func main() {
 		}
 	}
 	t := time.Now()
-	m, err := scalegen.Build(context.Background(), st, scalegen.ForFindings(name, n), func(f string, a ...any) { fmt.Printf(f+"\n", a...) })
+	spec := scalegen.ForFindings(name, n)
+	spec.ProposalRounds = max(*rounds, 0)
+	m, err := scalegen.Build(context.Background(), st, spec, func(f string, a ...any) { fmt.Printf(f+"\n", a...) })
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

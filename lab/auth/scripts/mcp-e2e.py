@@ -117,6 +117,25 @@ def main():
     check("forged X-Forwarded-* without token -> 401", st == 401, "status %s" % st)
     st, _, j = rpc(token("pw-mcp-nogroup"), "tools/list", headers=forged)
     check("forged X-Forwarded-* with a no-group token -> still 403", st == 403, "status %s" % st)
+    # --- OAuth discovery (RFC 9728): the metadata is public, only on the two exact paths, GET and HEAD ---
+    wk = "/.well-known/oauth-protected-resource"
+    for path in (wk, wk + "/mcp"):
+        st, hd, body = raw("GET", path, headers=forged)
+        try:
+            meta = json.loads(body)
+        except ValueError:
+            meta = {}
+        check("GET %s without token -> 200 metadata (forged headers ignored)" % path,
+              st == 200 and hd.get("Content-Type") == "application/json" and meta.get("resource") == "https://patchsight-mcp.localhost/mcp"
+              and meta.get("authorization_servers") == ["https://keycloak.localhost/realms/patchsight"]
+              and meta.get("bearer_methods_supported") == ["header"], "status %s body %s" % (st, body[:200]))
+        st, _, _ = raw("HEAD", path)
+        check("HEAD %s without token -> 200" % path, st == 200, "status %s" % st)
+        st, _, _ = raw("POST", path, body=b"{}")
+        check("POST %s without token -> 401 (the skip route is GET/HEAD only)" % path, st == 401, "status %s" % st)
+    for path in (wk + "/", wk + "/x", wk + "/mcp/x", "/x" + wk):
+        st, _, _ = raw("GET", path)
+        check("GET %s without token -> 401 (anchored route)" % path, st == 401, "status %s" % st)
     short = token("pw-mcp-short")
     st, _, _ = rpc(short, "tools/list")
     check("short-lived token is valid at first", st == 200, "status %s" % st)

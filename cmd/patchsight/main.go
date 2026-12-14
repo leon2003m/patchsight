@@ -69,6 +69,7 @@ func main() {
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	slog.SetDefault(log)
+	defaultMemLimit(log)
 	if err := run(*configPath, *adoptKey, log); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
@@ -97,8 +98,12 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx, cancelJobs := context.WithCancel(sigCtx)
+	defer cancelJobs() // also on the early error returns below
+	jobs := newJobGroup(log)
+	ctx = withJobs(ctx, jobs)
 
 	store.MigrationLog = log
 	st, err := store.OpenLazy(cfg.DBPath) // the catch-up work of an upgrade runs in the background (FinishStartup)
@@ -154,6 +159,7 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 	st.SetAssessmentDefaultExpiry(cfg.Assessment.DefaultExpiry.Duration)
 	st.SetVEX(cfg.VEX.Enabled && cfg.Trivy.Enabled, cfg.VEX.EPSSFloor)
 	st.SetParkDays(cfg.Trivy.ParkDays())
+	st.SetHeaderStore(true) // the stored header of /vulns and /fix is built in the background (docs/SCALE.md section 38)
 	st.SetThirdPartyRepos(cfg.Inventory.ThirdPartyRepos)
 	st.SetHistory(store.HistoryOptions{
 		Enabled: cfg.History.Enabled, GoneGrace: cfg.History.GoneGraceOrDefault(),
@@ -170,6 +176,16 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 		return err
 	}
 	defer readPool.Close()
+	readPool.SetPageMemo(2 * time.Minute) // trends and open-on-a-day: one computation at a time, kept for 2 minutes
+	// Runs before the two Close calls above (defers run last-in first): the
+	// background jobs stop and are waited for, so none is cut off mid-transaction
+	// by a closed database. Bounded: a stuck job is logged, shutdown goes on.
+	defer func() {
+		cancelJobs()
+		if left := jobs.Wait(jobStopTimeout); len(left) > 0 {
+			log.Warn("background jobs did not stop in time; closing the database anyway", "jobs", left, "timeout", jobStopTimeout)
+		}
+	}()
 	startAssessmentSweep(ctx, st, assessmentSweepInterval, log)
 	startHistoryJobs(ctx, cfg.History.Enabled, historyStore{Store: st, r: readPool}, log)
 	startIntegrityJobs(ctx, st, readPool, cfg.DBPath, log)
@@ -189,7 +205,7 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 		}
 	}
 	recoverApprovals(0) // nothing of this process is in flight yet
-	go func() {
+	goJob(ctx, "recover-approvals", func(ctx context.Context) {
 		t := time.NewTicker(5 * time.Minute)
 		defer t.Stop()
 		for {
@@ -200,7 +216,7 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 				recoverApprovals(10 * time.Minute) // longer than any task start
 			}
 		}
-	}()
+	})
 
 	var statusToken secret.Secret
 	// The status token (guest role, read only) also feeds the playbook check
@@ -222,16 +238,16 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	updCover, err := startUpdateCoverage(ctx, cfg, sem, st, log)
-	if err != nil {
-		return err
-	}
 	repoChk, repoAdv, err := startPlaybookRepo(ctx, cfg, sem, statusToken, log)
 	if err != nil {
 		return err
 	}
-	pb := newPlaybookChecker(cfg, sem, statusToken, log)
-	go pb.Run(ctx, playbook.DefaultInterval)
+	updCover, err := startUpdateCoverage(ctx, cfg, sem, repoChk, st, log)
+	if err != nil {
+		return err
+	}
+	pb := newPlaybookChecker(cfg, sem, statusToken, repoChk, log)
+	goJob(ctx, "playbook-check", func(ctx context.Context) { pb.Run(ctx, playbook.DefaultInterval) })
 	attempts, err := st.StartAttemptsSince(ctx, time.Now().Add(-time.Hour))
 	if err != nil {
 		return err
@@ -252,7 +268,7 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 
 	if cfg.Semaphore.Enabled {
 		poller := &rollout.Poller{Sem: sem, Store: st, Log: log}
-		go poller.Run(ctx, 5*time.Second)
+		goJob(ctx, "rollout-poller", func(ctx context.Context) { poller.Run(ctx, 5*time.Second) })
 	}
 
 	imgPolicy, err := cfg.ImagePolicy()
@@ -277,8 +293,8 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 			Firmware: cfg.Firmware.Enabled, FirmwareMaxAge: cfg.Firmware.AgentMaxAge.Duration,
 			Kmod: cfg.Kmod.Enabled, KmodMaxAge: cfg.Kmod.AgentMaxAge.Duration,
 			AppPlugins: cfg.AppPlugins.Enabled,
-			Sandboxed:  cfg.Sandboxed.Enabled}
-		go col.Run(ctx, cfg.Zabbix.PollInterval.Duration)
+			Sandboxed:  cfg.Sandboxed.Enabled, GitCheckouts: cfg.MainSoftware.GitCheckouts}
+		goJob(ctx, "zabbix-collector", func(ctx context.Context) { col.Run(ctx, cfg.Zabbix.PollInterval.Duration) })
 	} else {
 		log.Warn("zabbix.url is empty: inventory polling disabled")
 	}
@@ -296,22 +312,20 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 				RepoURLs: cfg.VEX.RepoURLs,
 			}
 			if tr.VEX.Repo {
-				go vexrefresh.Loop(ctx, vexrefresh.Options{Binary: bin, CacheDir: cfg.Trivy.CacheDir, VEX: tr.VEX}, cfg.VEX.Refresh.Duration, log)
+				vr := &vexrefresh.Refresher{Opts: vexrefresh.Options{Binary: bin, CacheDir: cfg.Trivy.CacheDir, VEX: tr.VEX}, State: st, Interval: cfg.VEX.Refresh.Duration, Log: log}
+				goJob(ctx, "vex-refresh", vr.Loop)
 			}
 			log.Info("maintainer VEX on", "sources", cfg.VEX.Sources)
 		}
-		sc := &vuln.Scanner{Engine: tr, Store: st, Interval: cfg.Trivy.ScanInterval.Duration, Log: log, DebugDir: scanDebugDir(log)}
-		go sc.Run(ctx)
-		// Package lists of images built on a host (item patchsight.docker.image.pkgs). Current agents no longer
-		// send this item, so the scanner finds no work; such containers stay not covered.
-		go (&vuln.LocalImageScanner{Engine: tr, Store: st, Log: log, ArchStaleAfter: staleAfterRefreshes * cfg.Arch.Refresh.Duration}).Run(ctx)
+		sc := &vuln.Scanner{Engine: tr, Store: st, Interval: cfg.Trivy.ScanInterval.Duration, StartDelay: cfg.Trivy.StartDelay(), Log: log, DebugDir: scanDebugDir(log)}
+		goJob(ctx, "vuln-scanner", sc.Run)
 		if imgPolicy.Enabled() {
 			auth, err := cfg.ImageAuth()
 			if err != nil {
 				return err
 			}
-			isc := &vuln.ImageScanner{Engine: vuln.AuthedEngine{Trivy: tr, Auth: auth}, Store: st, Log: log}
-			go isc.Run(ctx)
+			isc := &vuln.ImageScanner{Engine: vuln.AuthedEngine{Trivy: tr, Auth: auth}, Store: st, Log: log, StartDelay: cfg.Trivy.StartDelay()}
+			goJob(ctx, "image-scanner", isc.Run)
 			log.Info("container image scanning on", "registries", len(cfg.Images.Registries))
 		}
 		dbStatus = tr.DBStatus
@@ -332,9 +346,14 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 	if err := startCrypto(ctx, cfg, st, readPool, log); err != nil {
 		return err
 	}
-	ranking := startExploit(ctx, cfg, st, readPool, log)
-	// Keeps the stored proposal ranks current, so a page request rarely computes anything.
-	go (&proprank.Refresher{Store: st, Source: rankSource(ranking), Log: log}).Run(ctx)
+	// The background ranking keeps the stored proposal ranks current; no page or
+	// MCP request computes ranks. An inventory refresh that changed ranking data
+	// and a feed refresh wake it; a periodic check finds the other changes.
+	rankBG := &proprank.Refresher{Store: rankStore{w: st, r: readPool}, Log: log}
+	st.SetRankChangedHook(rankBG.Kick)
+	ranking := startExploit(ctx, cfg, st, readPool, rankBG.Kick, log)
+	rankBG.Source = rankSource(ranking)
+	goJob(ctx, "proposal-ranking", rankBG.Run)
 	startVendor(ctx, cfg, st, log)
 	startArch(ctx, cfg, st, log)
 	if err := startAssetFeeds(ctx, cfg, st, log); err != nil {
@@ -369,7 +388,7 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 		Assets: cfg.AssetsFile != "", History: cfg.History.Enabled, Crypto: cfg.Crypto.Enabled, Firmware: cfg.Firmware.Enabled, FirmwareMatch: cfg.Firmware.MatchCVEs, SLA: slaDays, AssetsNVD: cfg.NVD.URL != "", AssetsCSAF: csafNames(cfg), AssetHosts: assetHosts(cfg), Approvals: cfg.Semaphore.Enabled, SemaphoreURL: cfg.Semaphore.URL, Playbook: pb, PlaybookRepo: repoAdv,
 		AssessExpiry: cfg.Assessment.DefaultExpiry.Duration, AISuggest: cfg.LLM.Enabled,
 		RepoDetect: cfg.Advisories.Enabled && cfg.Advisories.DetectRepos, UpdateCheck: cfg.Advisories.Enabled && cfg.Advisories.UpdateCheck,
-		Rank: rankSource(ranking), RankStatus: rankStatus(ranking), UpdateCover: updCover,
+		Rank: rankSource(ranking), RankStatus: rankStatus(ranking), RankBackground: rankBG, UpdateCover: updCover,
 	})
 	if err != nil {
 		return err
@@ -385,17 +404,18 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 	listeners := []net.Listener{ln}
 	if cfg.StatusListen != "" {
 		// Separate listener, no auth inside: the reverse proxy enforces Basic Auth.
-		// It reads through the query_only pool, never the writer connection.
+		// It reads through the query_only pool, never the writer connection, and only from a
+		// snapshot that a background loop builds: a request never waits for the database.
 		sln, err := web.Listen(cfg.StatusListen, cfg.StatusAllowNonLoopback)
 		if err != nil {
 			_ = ln.Close()
 			return fmt.Errorf("status_listen: %w", err)
 		}
-		servers = append(servers, web.HTTPServer(statusapi.HandlerTenants(readPool, statusapi.Health{DB: dbStatus, Refresh: readPool.RefreshState, MaxAge: store.RefreshMaxAge(cfg.Zabbix.PollInterval.Duration), Started: started, Playbook: pb.Health, AuditOK: readPool.AuditVerifiedOK, Check: readPool.CheckResult, Assets: assetCounts(cfg, readPool), Crypto: cryptoCounts(cfg, readPool)}, nil, tenantIDs(cfg))))
+		servers = append(servers, web.HTTPServer(statusapi.HandlerSnapshot(ctx, statusapi.DefaultSnapshotEvery, readPool, statusapi.Health{DB: dbStatus, Refresh: readPool.RefreshState, MaxAge: store.RefreshMaxAge(cfg.Zabbix.PollInterval.Duration), Started: started, Playbook: pb.Health, AuditOK: readPool.AuditVerifiedOK, Check: readPool.CheckResult, Assets: assetCounts(cfg, readPool), Crypto: cryptoCounts(cfg, readPool)}, nil, tenantIDs(cfg))))
 		listeners = append(listeners, sln)
 		log.Info("status api listening", "addr", cfg.StatusListen)
 	}
-	mcpSrv, mcpLn, err := startMCP(cfg, st, readPool, srv, pb, rankSource(ranking), log)
+	mcpSrv, mcpLn, err := startMCP(cfg, st, readPool, srv, pb, rankSource(ranking), rankBG, log)
 	if err != nil {
 		for _, l := range listeners {
 			_ = l.Close()
@@ -406,21 +426,23 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 		servers = append(servers, mcpSrv)
 		listeners = append(listeners, mcpLn)
 	}
-	go func() {
+	serversDown := make(chan struct{})
+	goJob(ctx, "server-shutdown", func(ctx context.Context) {
+		defer close(serversDown)
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		for _, s := range servers {
 			_ = s.Shutdown(shutdownCtx)
 		}
-	}()
+	})
 	log.Info("listening", "addr", cfg.Listen, "rollout_enabled", rolloutEnabled)
 	// Last, so no start-up write waits for it: builds the derived tables an upgrade left stale
 	// (the pages compute them from the rows meanwhile) and analyzes the new tables.
 	// the read pool opens its connections now: a page reads in several goroutines only when the pool has
 	// idle connections (docs/SCALE.md section 17)
 	readPool.WarmConns(ctx)
-	go func() {
+	goJob(ctx, "startup-catchup", func(ctx context.Context) {
 		t0 := time.Now()
 		// first start after a migration, or a changed park or third-party setting: the pages
 		// compute the host summaries on the fly until the stored ones are written
@@ -439,7 +461,7 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 		} else {
 			log.Info("finding copy ready", "took", time.Since(t1).Round(time.Millisecond))
 		}
-	}()
+	})
 	errc := make(chan error, len(servers))
 	for i := range servers {
 		go func() { errc <- servers[i].Serve(listeners[i]) }()
@@ -452,6 +474,8 @@ func run(configPath string, adoptAuditKey bool, log *slog.Logger) error {
 		}
 		return err
 	}
+	// Serve returns as soon as Shutdown starts: wait until the servers are down.
+	<-serversDown
 	return nil
 }
 
@@ -463,7 +487,13 @@ func startAdvisories(ctx context.Context, cfg *config.Config, st *store.Store, l
 	a := cfg.Advisories
 	if !a.Enabled {
 		st.SetAdvisoryPolicy(store.AdvisoryPolicy{})
-		return st.PruneAdvisories(ctx, nil)
+		// slow after an upgrade: runs after listen opened (nothing else writes advisory data here)
+		goJob(ctx, "prune-advisories", func(ctx context.Context) {
+			if err := st.PruneAdvisories(ctx, nil); err != nil {
+				log.Error("prune advisories", "err", err)
+			}
+		})
+		return nil
 	}
 	var token secret.Secret
 	if a.TokenFile != "" {
@@ -480,7 +510,7 @@ func startAdvisories(ctx context.Context, cfg *config.Config, st *store.Store, l
 	st.SetAdvisoryPolicy(pol)
 	gh := advisory.NewClient(token)
 	l := &advisory.Loop{Fetcher: gh, Store: st, Apps: a.AdvisoryApps(), Interval: a.Interval.Duration, Log: log}
-	go l.Run(ctx)
+	goJob(ctx, "advisories", l.Run)
 	log.Info("repository advisories on", "apps", len(a.Apps), "interval", a.Interval.Duration, "authenticated", token.IsSet(),
 		"detect_repos", a.DetectRepos, "packagist", a.Packagist, "update_check", a.UpdateCheck)
 	return startRepoTools(ctx, cfg, st, gh, log)
@@ -503,7 +533,7 @@ func startRepoTools(ctx context.Context, cfg *config.Config, st *store.Store, gh
 		if cl != nil {
 			d.AI = llm.NewRepoSuggester(cl)
 		}
-		go d.Run(ctx)
+		goJob(ctx, "advisory-discovery", d.Run)
 		log.Info("repository detection on", "packagist", a.Packagist, "ai_fallback", cl != nil, "interval", a.RepoInterval.Duration)
 	}
 	if a.UpdateCheck {
@@ -516,6 +546,14 @@ func startRepoTools(ctx context.Context, cfg *config.Config, st *store.Store, gh
 			return err
 		}
 		u := &advisory.Updater{GitHub: gh, Store: st, PublicURL: cfg.PublicURL, Interval: a.RepoInterval.Duration, Log: log}
+		// The local AI reads the release notes (same shared budget as every other LLM use). Off without [llm].
+		cl, err := newLLMClient(cfg.LLM)
+		if err != nil {
+			return err
+		}
+		if cl != nil {
+			u.Analyzer = llm.NewNotesLLM(cl)
+		}
 		for _, t := range fan.Targets {
 			u.Targets = append(u.Targets, advisory.UpdateTarget{Name: t.Name(), Sender: notify.Fanout{Targets: []notify.Notifier{t}, Link: fan.Link}})
 		}
@@ -523,7 +561,7 @@ func startRepoTools(ctx context.Context, cfg *config.Config, st *store.Store, gh
 			u.Targets = append(u.Targets, advisory.UpdateTarget{Name: t.Notifier.Name(), Tenant: t.Tenant,
 				Sender: notify.Fanout{Targets: []notify.Notifier{t.Notifier}, Link: fan.Link}})
 		}
-		go u.Run(ctx)
+		goJob(ctx, "repo-updates", u.Run)
 		log.Info("update check on", "targets", len(u.Targets), "interval", a.RepoInterval.Duration)
 	}
 	return nil
@@ -546,7 +584,7 @@ func startDiagnosticsWith(ctx context.Context, cfg *config.Config, st *store.Sto
 	if ranking != nil {
 		sn.Exploit = ranking.Status
 	}
-	go sn.Run(ctx, d.Interval.Duration, diagFirstDelay)
+	goJob(ctx, "diagnostics", func(ctx context.Context) { sn.Run(ctx, d.Interval.Duration, diagFirstDelay) })
 	log.Warn("diagnostics snapshot ON: host names, packages, CVE ids and error texts are written to the log (development/evaluation installs only)",
 		"interval", d.Interval.Duration, "max_findings_per_host", d.MaxFindingsPerHost)
 	return true
@@ -635,7 +673,7 @@ func startProposalNotify(ctx context.Context, cfg *config.Config, st *store.Stor
 		l.Targets = append(l.Targets, proposalnotify.Target{Name: t.Notifier.Name(), Tenant: t.Tenant,
 			Sender: notify.Fanout{Targets: []notify.Notifier{t.Notifier}, Link: fan.Link}})
 	}
-	go l.Run(ctx)
+	goJob(ctx, "proposal-notify", l.Run)
 	log.Info("proposal notifications", "targets", len(l.Targets), "ai_summary", sum != nil)
 	return nil
 }
@@ -694,10 +732,12 @@ func sharedGate(c config.LLM) (*llm.Gate, error) {
 // newPlaybookChecker builds the playbook check (docs/PLAYBOOK-CHECK.md). It
 // reads templates only with the status token; without a token (or without url
 // and project id) every verdict is "not checked".
-func newPlaybookChecker(cfg *config.Config, sem *semaphore.Client, token secret.Secret, log *slog.Logger) *playbook.Checker {
+func newPlaybookChecker(cfg *config.Config, sem *semaphore.Client, token secret.Secret, repo *playbookrepo.Checker, log *slog.Logger) *playbook.Checker {
 	o := playbook.Options{Entries: cfg.PlaybookEntries(), BaseURL: cfg.Semaphore.URL, ProjectID: cfg.Semaphore.ProjectID, Log: log}
 	if token.IsSet() && cfg.Semaphore.URL != "" && cfg.Semaphore.ProjectID > 0 {
 		o.Lister = sem
+	} else if repo != nil {
+		o.Repo = repo // no Semaphore: the playbook files of the Git repository stand in for the template list
 	}
 	return playbook.New(o)
 }
@@ -730,26 +770,30 @@ func startPlaybookRepo(ctx context.Context, cfg *config.Config, sem *semaphore.C
 		o.Describer = llm.NewPlaybookDescriber(cl)
 	}
 	chk := playbookrepo.New(o)
-	go chk.Run(ctx)
+	goJob(ctx, "playbook-repo", chk.Run)
 	log.Info("playbook repository reading on", "repo", r.Repo, "branch", r.Branch, "dir", r.Dir, "refresh", r.Refresh.Duration.String(), "ai_fallback", cl != nil)
 	return chk, chk, nil
 }
 
 // startUpdateCoverage starts the update coverage check ([update_coverage]).
 // It returns a nil interface when the feature is off, so the UI shows nothing.
-func startUpdateCoverage(ctx context.Context, cfg *config.Config, sem *semaphore.Client, st *store.Store, log *slog.Logger) (web.UpdateCoverage, error) {
+func startUpdateCoverage(ctx context.Context, cfg *config.Config, sem *semaphore.Client, repo *playbookrepo.Checker, st *store.Store, log *slog.Logger) (web.UpdateCoverage, error) {
 	u := cfg.UpdateCoverage
 	if !u.Enabled {
 		return nil, nil
 	}
+	gitSrc := len(u.GitInventories) > 0
+	if gitSrc && repo == nil {
+		return nil, errors.New("update_coverage.git_inventories needs [playbook_repo] enabled")
+	}
 	var tok secret.Secret
-	if u.FileTokenFile != "" {
+	if u.FileTokenFile != "" && !gitSrc {
 		var err error
 		if tok, err = secret.FromFile(u.FileTokenFile); err != nil {
 			return nil, fmt.Errorf("update_coverage.file_token_file: %w", err)
 		}
 	}
-	chk := updatecover.New(updatecover.Options{
+	o := updatecover.Options{
 		Source: sem, TemplateID: u.TemplateID, FileURL: u.FileURL, FileToken: tok,
 		Interval: u.Refresh.Duration, Ignore: u.Ignore, Log: log,
 		Hosts: func(ctx context.Context) ([]updatecover.HostID, error) {
@@ -763,9 +807,20 @@ func startUpdateCoverage(ctx context.Context, cfg *config.Config, sem *semaphore
 			}
 			return out, nil
 		},
-	})
-	go chk.Run(ctx)
-	log.Info("update coverage check on", "template_id", u.TemplateID, "refresh", u.Refresh.Duration.String())
+	}
+	if gitSrc {
+		o.Source, o.TemplateID = nil, 0
+		o.Git, o.GitInventories, o.GitLimit = repo, u.GitInventories, u.GitLimit
+		o.Report = func(ctx context.Context, errText string) {
+			if err := st.SaveCoverageGit(ctx, errText); err != nil {
+				log.Warn("update coverage: saving the Git source state failed", "err", err)
+			}
+		}
+	}
+	chk := updatecover.New(o)
+	goJob(ctx, "update-coverage", chk.Run)
+	log.Info("update coverage check on", "source", map[bool]string{true: "git", false: "semaphore"}[gitSrc], "template_id", u.TemplateID,
+		"git_inventories", len(u.GitInventories), "refresh", u.Refresh.Duration.String())
 	return chk, nil
 }
 

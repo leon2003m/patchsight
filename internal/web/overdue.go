@@ -9,7 +9,7 @@ import (
 	"patchsight/internal/store"
 )
 
-// The overdue list (/overdue) and the overdue parts of other pages. They exist only when [sla] is on
+// The overdue list (/fix/overdue, a tab of To fix; /overdue redirects to it) and the overdue parts of other pages. They exist only when [sla] is on
 // (Options.SLA): without it the route is not registered and no page shows an overdue number.
 // The numbers and the list come from the store's SLA queries, so a count always equals its list.
 
@@ -68,7 +68,7 @@ func (v slaView) ImageSortURL(key string) template.URL {
 			q.Set("dir", "desc")
 		}
 	}
-	return template.URL("/overdue?" + q.Encode()) // #nosec G203 -- fixed local path, query values encoded
+	return template.URL("/fix/overdue?" + q.Encode()) // #nosec G203 -- fixed local path, query values encoded
 }
 
 // TierNames are the names of the SLA tiers, for the templates.
@@ -90,9 +90,9 @@ func overdueURL(source string, tier int, host, digest string) template.URL {
 		q.Set("digest", digest)
 	}
 	if len(q) == 0 {
-		return "/overdue"
+		return "/fix/overdue"
 	}
-	return template.URL("/overdue?" + q.Encode()) // #nosec G203 -- fixed local path, query values encoded
+	return template.URL("/fix/overdue?" + q.Encode()) // #nosec G203 -- fixed local path, query values encoded
 }
 
 // maxOverdueHost bounds the host filter text.
@@ -114,7 +114,7 @@ func overdueSpec(source string) listSpec {
 	if source == store.OverdueImages {
 		where = "Image"
 	}
-	return listSpec{Path: "/overdue", Cols: overdueCols(where), DefSort: "tier", DefPer: 25}
+	return listSpec{Path: "/fix/overdue", Cols: overdueCols(where), DefSort: "tier", DefPer: 25}
 }
 
 // slaTotals reads the overdue counts of both sources for the scope, narrowed to one host when host is set.
@@ -202,7 +202,7 @@ func (s *Server) handleOverdue(w http.ResponseWriter, r *http.Request, sess Sess
 	if v.Digest != "" {
 		f.Set("digest", v.Digest)
 	}
-	d := s.base(sess, "Overdue")
+	d := s.fixBase(r.Context(), sess, "overdue")
 	d.SLA = v
 	d.List = lp.view(f, total)
 	s.render(w, http.StatusOK, "overdue", d)

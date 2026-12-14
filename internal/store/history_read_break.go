@@ -16,6 +16,7 @@ import (
 	"context"
 	"database/sql"
 	"slices"
+	"strconv"
 )
 
 // HistSevDay is the open findings of one snapshot day by severity: 0 critical,
@@ -218,6 +219,20 @@ func (s *Store) HistoryOpenCVEsOnDay(ctx context.Context, sc Scope, end int64, s
 	if _, ok := HistOpenCVESorts[sortKey]; !ok {
 		sortKey, desc = "hosts", true
 	}
+	type page struct {
+		rows  []HistOpenCVE
+		total int
+	}
+	// "today" moves every second: the kept answer is shared by the requests of one minute
+	key := "open|" + sc.json() + "|" + strconv.FormatInt(end/60, 10) + "|" + sortKey + "|" + strconv.FormatBool(desc) + "|" + strconv.Itoa(limit) + "|" + strconv.Itoa(offset)
+	pg, err := memoDo(ctx, s.memo, key, func(ctx context.Context) (page, error) {
+		rows, total, err := s.historyOpenCVEsOnDay(ctx, sc, end, sortKey, desc, limit, offset)
+		return page{rows, total}, err
+	})
+	return pg.rows, pg.total, err
+}
+
+func (s *Store) historyOpenCVEsOnDay(ctx context.Context, sc Scope, end int64, sortKey string, desc bool, limit, offset int) ([]HistOpenCVE, int, error) {
 	if histOpenCacheable(sc) {
 		if rows, total, ok, err := s.histOpenCached(ctx, sc, end, sortKey, desc, limit, offset); ok || err != nil {
 			return rows, total, err

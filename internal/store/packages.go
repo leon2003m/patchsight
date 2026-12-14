@@ -158,43 +158,69 @@ type pkgQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
+// pkgHostRow is the package-list state of one host.
+type pkgHostRow struct {
+	name, tenant         string
+	dpkgOK, langOK       bool
+	langUnknown, langCut bool
+}
+
+// listPackageHosts reads the hosts that match cond (a SQL condition on h, args bound) with the state of
+// their package lists, sorted by name. The rule of "usable list" lives here only.
+func (s *Store) listPackageHosts(ctx context.Context, q pkgQuerier, cond string, args ...any) ([]pkgHostRow, error) {
+	rows, err := q.QueryContext(ctx, `
+SELECT h.name, COALESCE(h.tenant_id,''), h.truncated_items, h.stale_items, h.packages_at, h.updated_at, `+itemClocksSQL+`, h.lang_state, h.lang_truncated
+FROM hosts h WHERE `+cond+` ORDER BY h.name`, args...) // #nosec G202 -- constant fragments, every value is bound
+	if err != nil {
+		return nil, err
+	}
+	var out []pkgHostRow
+	for rows.Next() {
+		var h pkgHostRow
+		var trunc, stale, pkgsAt, upd, clocks, langState string
+		var langTrunc int
+		if err := rows.Scan(&h.name, &h.tenant, &trunc, &stale, &pkgsAt, &upd, &clocks, &langState, &langTrunc); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		st := ageStale(splitItems(stale), pkgsAt, upd, clocks, s.now())
+		h.dpkgOK = !(slices.Contains(splitItems(trunc), keyPackages) || slices.Contains(st, keyPackages))
+		h.langUnknown = langState != StateOK
+		h.langOK = !h.langUnknown
+		h.langCut = h.langOK && langTrunc == 1
+		out = append(out, h)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close() // the pool may have one connection: release it before more queries
+	return out, nil
+}
+
 // packageHosts splits the hosts of sc into the ones whose dpkg list and lang list
 // count (sorted by name) and fills the host counters of inv.
 func (s *Store) packageHosts(ctx context.Context, q pkgQuerier, sc Scope, inv *PackageInventory) (dpkgHosts, langHosts []string, err error) {
-	rows, err := q.QueryContext(ctx, `
-SELECT h.name, h.truncated_items, h.stale_items, h.packages_at, h.updated_at, `+itemClocksSQL+`, h.lang_state, h.lang_truncated
-FROM hosts h WHERE `+hostScopeSQL("h.name", "?1")+` ORDER BY h.name`, sc.json()) // #nosec G202 -- constant fragments, every value is bound
+	hs, err := s.listPackageHosts(ctx, q, hostScopeSQL("h.name", "?1"), sc.json())
 	if err != nil {
 		return nil, nil, err
 	}
-	for rows.Next() {
-		var name, trunc, stale, pkgsAt, upd, clocks, langState string
-		var langTrunc int
-		if err := rows.Scan(&name, &trunc, &stale, &pkgsAt, &upd, &clocks, &langState, &langTrunc); err != nil {
-			_ = rows.Close()
-			return nil, nil, err
-		}
+	for _, h := range hs {
 		inv.Hosts++
-		st := ageStale(splitItems(stale), pkgsAt, upd, clocks, s.now())
-		if slices.Contains(splitItems(trunc), keyPackages) || slices.Contains(st, keyPackages) {
-			inv.NoDpkgHosts++
+		if h.dpkgOK {
+			dpkgHosts = append(dpkgHosts, h.name)
 		} else {
-			dpkgHosts = append(dpkgHosts, name)
+			inv.NoDpkgHosts++
 		}
-		if langState != StateOK {
+		if h.langUnknown {
 			inv.NoLangHosts++
 		} else {
-			langHosts = append(langHosts, name)
-			if langTrunc == 1 {
+			langHosts = append(langHosts, h.name)
+			if h.langCut {
 				inv.LangTruncatedHosts++
 			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return nil, nil, err
-	}
-	_ = rows.Close() // the pool may have one connection: release it before more queries
 	return dpkgHosts, langHosts, nil
 }
 
@@ -229,11 +255,24 @@ func (s *Store) PackageInventoryScoped(ctx context.Context, sc Scope, f PackageF
 	vulnSort := f.Sort == "" || f.Sort == "cves" || f.Sort == "worst" || !slices.Contains(PackageSortKeys, f.Sort)
 	// Fleet-wide viewers whose host sets match the precomputed statistics take the
 	// indexed path; tenant-restricted scopes (and stale sets) use the grouped scan below.
-	if sc.All && !vulnSort {
-		if ok, err := s.packageInventoryFast(ctx, &inv, dh, lh, f, q, limit, offset); err != nil || ok {
+	// A viewer of one tenant reads the rows of that tenant (package_scope_stats, docs/SCALE.md section 33).
+	src, stored := pkgSrc{}, sc.All
+	if key, ok := s.storedScopeKey(ctx, sc); ok && !sc.All {
+		src, stored = pkgSrc{scoped: true, tenant: key}, true
+	}
+	if stored && !vulnSort && (!src.scoped || !strings.Contains(q, ",")) {
+		if ok, err := s.packageInventoryFast(ctx, &inv, src, dh, lh, f, q, limit, offset); err != nil || ok {
 			if err == nil {
 				err = s.attachPackageVulns(ctx, sc, inv.Rows, nil)
 			}
+			return inv, err
+		}
+	}
+
+	// The sorts by vulnerability of a fleet-wide viewer read only the rows of the page, from package_stats and
+	// the stored counts (package_vuln_page.go).
+	if stored && vulnSort && !strings.Contains(q, ",") && s.packageVulnFresh(ctx) {
+		if ok, err := s.packageInventoryVulnFast(ctx, &inv, sc, src, dh, lh, f, q, limit, offset); err != nil || ok {
 			return inv, err
 		}
 	}
@@ -417,6 +456,17 @@ func (s *Store) attachPackageVulns(ctx context.Context, sc Scope, rows []Package
 
 // attachHostKernelCVEs fills HostKernelCVEs of the rows (the CVEs of the kernel packages in system containers).
 func (s *Store) attachHostKernelCVEs(ctx context.Context, sc Scope, rows []PackageRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	// the count is of the findings on system-container hosts: with none in scope, there is nothing to read
+	var sysHosts int
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hosts h WHERE `+hostScopeSQL("h.name", "?1")+` AND h.virt_container IN `+systemContainerSQL+`)`, sc.json()).Scan(&sysHosts); err != nil {
+		return err
+	}
+	if sysHosts == 0 {
+		return nil
+	}
 	names := make([]string, 0, len(rows))
 	for _, r := range rows {
 		names = append(names, r.Name)
@@ -454,6 +504,9 @@ GROUP BY pkg`,
 // dpkg is the deb ecosystem; the kernel findings of a system container and the
 // findings assessed not affected are left out, like in every other count.
 func (s *Store) packageVulnMap(ctx context.Context, sc Scope, names []string) (map[string]pkgVuln, error) {
+	if key, ok := s.storedScopeKey(ctx, sc); ok && s.packageVulnFresh(ctx) {
+		return s.storedPackageVulns(ctx, key, names) // package_vuln.go: no count from the findings
+	}
 	if names != nil && len(names) <= packageVulnProbeMax {
 		return s.packageVulnMapQuery(ctx, sc, names, s.nowStr())
 	}
@@ -481,14 +534,14 @@ func (s *Store) packageVulnMapQuery(ctx context.Context, sc Scope, names []strin
 	from := `findings`
 	args := []any{now, sc.json(), EcoGitHubRepo, nj}
 	if names != nil {
-		ecos, err := queryAll(ctx, s.db, `SELECT DISTINCT ecosystem FROM findings WHERE ecosystem<>?1`, func(r *sql.Rows, e *string) error { return r.Scan(e) }, EcoGitHubRepo)
+		ecos, err := queryAll(ctx, s.q(), `SELECT DISTINCT ecosystem FROM findings WHERE ecosystem<>?1`, func(r *sql.Rows, e *string) error { return r.Scan(e) }, EcoGitHubRepo)
 		if err != nil {
 			return nil, err
 		}
 		from = `(SELECT f.* FROM hosts hh CROSS JOIN findings f ON f.host=hh.name AND f.ecosystem IN (SELECT value FROM json_each(?5)) AND f.pkg IN (SELECT value FROM json_each(?4))) AS findings`
 		args = append(args, jsonNames(ecos))
 	}
-	rows, err := queryAll(ctx, s.db, `WITH scn AS MATERIALIZED (SELECT name FROM hosts WHERE virt_container IN `+systemContainerSQL+`)
+	rows, err := queryAll(ctx, s.q(), `WITH scn AS MATERIALIZED (SELECT name FROM hosts WHERE virt_container IN `+systemContainerSQL+`)
 SELECT CASE ecosystem WHEN 'deb' THEN '`+PackageKindDpkg+`' ELSE ecosystem END, pkg, COUNT(DISTINCT vuln_id),
  MIN(CASE severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END)
 FROM `+from+` WHERE ecosystem<>?3 AND (?4='null' OR pkg IN (SELECT value FROM json_each(?4))) AND `+hostScopeSQL("findings.host", "?2")+`

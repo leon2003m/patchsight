@@ -52,8 +52,21 @@
 #                        Docker socket proxy (for example tecnativa or linuxserver socket-proxy) lets every local user
 #                        read container environment variables.
 #   pw_docker_proxy_image - optional. The proxy image, pinned by digest (name[:tag]@sha256:...). The default is the
-#                        tested version (wollomatic/socket-proxy 1.14.0). Set a mirror here when the hosts cannot
-#                        reach Docker Hub. The playbook refuses an image without a digest.
+#                        tested version (wollomatic/socket-proxy 1.14.0). The upstream 1.14.0 image is built with
+#                        Go 1.27.4 and has fixable Go stdlib CVEs. deploy/socket-proxy/Dockerfile builds the same
+#                        upstream source with Go 1.27.5 (image tag 1.14.0-go1.27.5). CI pushes it to the Forgejo
+#                        registry (apps/socket-proxy) and, by hand, to ghcr.io (patchsight-socket-proxy). The
+#                        command line and the systemd unit are the same for both images. Set this variable to the
+#                        rebuilt image, or to a mirror of it (for example a Harbor proxy cache), when the hosts
+#                        cannot reach Docker Hub or must not run the upstream image. The playbook refuses an image
+#                        without a digest.
+#   pw_docker_mode     - optional, default proxy. timer or cron installs the Docker snapshot job instead of the socket
+#                        proxy (docs/INSTALL.md, "Docker snapshot"; same result as install.sh --docker-mode): the system
+#                        user pw-docker (no login, member of the group of docker.sock; zabbix never is), the directory
+#                        /var/lib/patchsight/docker (pw-docker:zabbix, 2750), /etc/patchsight/docker-snapshot and
+#                        pw-docker-snapshot.service + .timer (timer) or /etc/cron.d/pw-docker-snapshot (cron), every
+#                        5 minutes. It stops pw-docker-proxy.service. proxy removes the snapshot job again.
+#                        pw_docker_proxy=false turns off all modes.
 #   pw_docker_proxy_local_passive - optional, default false (older name: pw_docker_info_local_passive). The items
 #                        patchsight.docker.* read the proxy. Zabbix agent2 has no per-user access check on its passive
 #                        port. When Server= in the agent configuration holds a loopback address (127.0.0.0/8, ::1,
@@ -107,6 +120,7 @@
     # pw_docker_info and pw_docker_info_local_passive are the names of older versions; they still work.
     pw_dp_on: "{{ pw_docker_proxy | default(pw_docker_info | default(true)) }}"
     pw_dp_local_passive: "{{ pw_docker_proxy_local_passive | default(pw_docker_info_local_passive | default(false)) }}"
+    pw_dmode: "{{ pw_docker_mode | default('proxy') }}"
     pw_dp_image: >-
       {{ pw_docker_proxy_image | default('wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045') }}
   tasks:
@@ -120,6 +134,7 @@
           - (pw_active_only | default(false) | string | lower) in ['true', 'false']
           - (pw_dp_on | string | lower) in ['true', 'false']
           - (pw_dp_local_passive | string | lower) in ['true', 'false']
+          - pw_dmode in ['proxy', 'timer', 'cron']
           - pw_dp_image is match('^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$')
           - (pw_force_server_active | default(false) | string | lower) in ['true', 'false']
           - (pw_integration_mode | default(false) | string | lower) in ['true', 'false']
@@ -128,7 +143,7 @@
         fail_msg: >-
           refusing: pw_lang_scan, pw_crypto_scan, pw_firmware_scan, pw_root_helper, pw_docker_proxy, pw_docker_proxy_local_passive,
           pw_active_only, pw_force_server_active and pw_integration_mode must be true or false, pw_hosts must be an inventory host or group,
-          and pw_docker_proxy_image must be pinned by digest (name[:tag]@sha256:<64 hex>)
+          pw_docker_mode must be proxy, timer or cron, and pw_docker_proxy_image must be pinned by digest (name[:tag]@sha256:<64 hex>)
         quiet: true
       run_once: true
 
@@ -413,7 +428,7 @@
           {{ 'the language scan timer. ' if (pw_lang_scan | default(false) | bool) else '' }}
           {{ 'The crypto inventory timer. ' if (pw_crypto_scan | default(false) | bool) else '' }}
           {{ 'The firmware inventory timer. ' if (pw_firmware_scan | default(false) | bool) else '' }}
-          {{ 'The Docker socket proxy. ' if (pw_dp_on | bool) else '' }}
+          {{ 'The Docker socket proxy or snapshot job. ' if (pw_dp_on | bool) else '' }}
           Those items stay not covered on this host (not clean).
       when: >-
         pw_alpine | bool and ((pw_lang_scan | default(false) | bool) or (pw_crypto_scan | default(false) | bool)
@@ -582,8 +597,14 @@
             path: /var/run/docker.sock
           register: pw_docker_sock
 
+        - name: Remove the Docker snapshot job (pw_docker_mode proxy)
+          when: pw_docker_sock.stat.exists and pw_dmode == 'proxy'
+          ansible.builtin.include_tasks: tasks/docker-snapshot-off.yml
+          vars:
+            pw_snap_keep: proxy
+
         - name: Install the Docker socket proxy
-          when: pw_docker_sock.stat.exists
+          when: pw_docker_sock.stat.exists and pw_dmode == 'proxy'
           block:
             - name: Install curl and jq (pw-docker-containers.sh needs them)
               ansible.builtin.package:
@@ -675,6 +696,107 @@
               when: >-
                 (pw_dp_env is changed or pw_dp_unit is changed) and pw_dp_started is not changed
                 and not ansible_check_mode
+
+    - name: Docker snapshot job (pw_docker_mode timer or cron, Docker hosts only)
+      when: pw_dp_on | bool and not (pw_alpine | bool) and pw_dmode != 'proxy' and (pw_docker_sock_early.stat.exists | default(false))
+      block:
+        - name: Install curl and jq (pw-docker-containers.sh needs them)
+          ansible.builtin.package:
+            name: [curl, jq]
+            state: present
+
+        - name: Create the group of the snapshot user
+          ansible.builtin.group:
+            name: pw-docker
+            system: true
+
+        - name: Create the snapshot user (no login, no home, in the group of docker.sock)
+          ansible.builtin.user:
+            name: pw-docker
+            system: true
+            group: pw-docker
+            groups: ["{{ pw_docker_sock_early.stat.gr_name }}"]
+            append: true
+            create_home: false
+            home: /nonexistent
+            shell: /usr/sbin/nologin
+            password: "!"
+
+        - name: Make the folders of the snapshot (the file gets the group zabbix through the setgid folder)
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: directory
+            owner: "{{ item.owner }}"
+            group: "{{ item.group }}"
+            mode: "{{ item.mode }}"
+          loop:
+            - {path: /etc/patchsight, owner: root, group: root, mode: "0755"}
+            - {path: /var/lib/patchsight, owner: root, group: root, mode: "0755"}
+            - {path: /var/lib/patchsight/docker, owner: pw-docker, group: zabbix, mode: "02750"}
+
+        - name: Switch the collector to the snapshot file
+          ansible.builtin.copy:
+            content: "/var/lib/patchsight/docker/containers.txt\n"
+            dest: /etc/patchsight/docker-snapshot
+            owner: root
+            group: root
+            mode: "0644"
+            force: false
+
+        - name: Remove the parts of the other snapshot mode
+          ansible.builtin.include_tasks: tasks/docker-snapshot-off.yml
+          vars:
+            pw_snap_keep: "{{ pw_dmode }}"
+
+        - name: Copy the snapshot unit files (timer)
+          ansible.builtin.copy:
+            src: "{{ pw_src }}/{{ item }}"
+            dest: /etc/systemd/system/{{ item }}
+            owner: root
+            group: root
+            mode: "0644"
+          loop: [pw-docker-snapshot.service, pw-docker-snapshot.timer]
+          register: pw_snap_units
+          notify: Reload systemd
+          when: pw_dmode == 'timer'
+
+        - name: Run the systemd reload before the timer is enabled
+          ansible.builtin.meta: flush_handlers
+
+        - name: Enable and start the snapshot timer
+          ansible.builtin.systemd_service:
+            name: pw-docker-snapshot.timer
+            enabled: true
+            state: started
+          when: pw_dmode == 'timer' and not (ansible_check_mode and pw_snap_units is changed)
+
+        - name: Copy the snapshot cron file (cron)
+          ansible.builtin.copy:
+            src: "{{ pw_src }}/pw-docker-snapshot.cron"
+            dest: /etc/cron.d/pw-docker-snapshot
+            owner: root
+            group: root
+            mode: "0644"
+          register: pw_snap_cron
+          when: pw_dmode == 'cron'
+
+        - name: Write the first snapshot now (cron)
+          ansible.builtin.command:
+            argv: [runuser, -u, pw-docker, --, /usr/local/lib/patchsight/pw-docker-snapshot.sh]
+          changed_when: true
+          when: pw_dmode == 'cron' and pw_snap_cron is changed and not ansible_check_mode
+
+        - name: Look for the Docker socket proxy unit
+          ansible.builtin.stat:
+            path: /etc/systemd/system/pw-docker-proxy.service
+          register: pw_dp_unit_file
+
+        - name: Stop the Docker socket proxy (the snapshot job replaces it)
+          ansible.builtin.systemd_service:
+            name: pw-docker-proxy.service
+            enabled: false
+            state: stopped
+          when: pw_dp_unit_file.stat.exists
 
   handlers:
     - name: Reload systemd

@@ -49,7 +49,7 @@ func TestProposalPageKernelAndRemoveRows(t *testing.T) {
 		"apt-get update &amp;&amp; apt-get install --only-upgrade curl", // only the plain upgrade in the command
 		"apt-get remove --simulate libssl1.1",
 		"Reboot required (kernel ABI package)",
-		"Left over from an older release",
+		"Other release line",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("proposal page lacks %q", want)

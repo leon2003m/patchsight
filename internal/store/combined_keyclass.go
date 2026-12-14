@@ -61,7 +61,7 @@ const (
 // reports false when the classes cannot be listed from the summary tables (a
 // request narrowed to one host): the caller then reads all rows.
 func (s *Store) keyClasses(ctx context.Context, f CombinedFilter, sortKey string, desc bool) ([]keyClass, bool, error) {
-	if f.scope.host != "" || f.scope.Empty() {
+	if f.scope.host != "" || f.scope.Empty() || f.rowKeyed() || f.CVE != "" { // the rows of one CVE are few: one pass over them beats the class by class reads
 		return nil, false, nil
 	}
 	var out []keyClass

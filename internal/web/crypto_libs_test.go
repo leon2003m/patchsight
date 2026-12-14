@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"patchsight/internal/inventory"
 	"patchsight/internal/store"
@@ -14,9 +15,9 @@ func TestCryptoLibrariesPages(t *testing.T) {
 	t.Parallel()
 	e := setup(t, false)
 	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{
-		{Name: "host-a", ZabbixID: "1", Packages: []inventory.Package{pk("libssl3", "3.0.11-1~deb12u2", "openssl"), pk("curl", "7.1", "curl")}},
-		{Name: "host-b", ZabbixID: "2", Packages: []inventory.Package{pk("libssl3", "3.0.13-1~deb12u1", "openssl"), pk("libgnutls30", "3.7.9-2", "gnutls28")}},
-		{Name: "old1", ZabbixID: "3", Stale: []string{"patchsight.dpkg"}, Packages: []inventory.Package{pk("libssl3", "1.1.1", "openssl")}},
+		{Name: "host-a", ZabbixID: "1", PackagesAt: time.Now(), Packages: []inventory.Package{pk("libssl3", "3.0.11-1~deb12u2", "openssl"), pk("curl", "7.1", "curl")}},
+		{Name: "host-b", ZabbixID: "2", PackagesAt: time.Now(), Packages: []inventory.Package{pk("libssl3", "3.0.13-1~deb12u1", "openssl"), pk("libgnutls30", "3.7.9-2", "gnutls28")}},
+		{Name: "old1", ZabbixID: "3", PackagesAt: time.Now(), Stale: []string{"patchsight.dpkg"}, Packages: []inventory.Package{pk("libssl3", "1.1.1", "openssl")}},
 	})
 	if err != nil {
 		t.Fatal(err)

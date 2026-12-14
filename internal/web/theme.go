@@ -48,6 +48,9 @@ type pageCtx struct {
 	theme   string
 	palette string
 	skin    string
+	// update bar: the seen cookie of this browser, whether a GET page, the page to return to
+	wnSeen, next string
+	wnHas, get   bool
 }
 
 func (p *pageCtx) Unwrap() http.ResponseWriter { return p.ResponseWriter }

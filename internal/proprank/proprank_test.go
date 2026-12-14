@@ -160,7 +160,7 @@ func TestPagePagesOverTheRankedOrder(t *testing.T) {
 	}
 	var got []Item
 	for off := 0; ; off += 2 {
-		items, total, err := Page(ctx, l, nil, store.AllScope, false, 2, off)
+		items, total, err := Page(ctx, l, nil, nil, store.AllScope, false, 2, off)
 		if err != nil || total != 3 {
 			t.Fatalf("page %d: %v %d", off, err, total)
 		}
@@ -180,7 +180,7 @@ func TestPagePagesOverTheRankedOrder(t *testing.T) {
 	// state=all: ranked open first, then the others newest first, across page borders
 	got = nil
 	for off := 0; off < 5; off += 2 {
-		items, total, err := Page(ctx, l, nil, store.AllScope, true, 2, off)
+		items, total, err := Page(ctx, l, nil, nil, store.AllScope, true, 2, off)
 		if err != nil || total != 5 {
 			t.Fatalf("all page %d: %v %d", off, err, total)
 		}
@@ -194,12 +194,12 @@ func TestPagePagesOverTheRankedOrder(t *testing.T) {
 	}
 	// get_proposal's rank is the position in the same order
 	for i, p := range l.open {
-		it, err := Of(ctx, l, nil, store.AllScope, p)
+		it, err := Of(ctx, l, nil, nil, store.AllScope, p)
 		if err != nil || it.Rank != []int{3, 2, 1}[i] || it.OpenTotal != 3 || it.Keys == nil {
 			t.Errorf("Of %d: %+v %v", p.ID, it, err)
 		}
 	}
-	if it, _ := Of(ctx, l, nil, store.AllScope, l.rest[0]); it.Rank != 0 || it.Keys != nil {
+	if it, _ := Of(ctx, l, nil, nil, store.AllScope, l.rest[0]); it.Rank != 0 || it.Keys != nil {
 		t.Errorf("Of not open: %+v", it)
 	}
 }
@@ -210,11 +210,11 @@ func TestOpenProposalBeyondMaxOpenIsNotClaimedToBeListed(t *testing.T) {
 	outside := prop(1, "2026-11-01T00:00:00Z", nowT("CVE-1", "curl", "LOW"))
 	outside.State = store.StateOpen
 	l := fakeLister{open: []store.Proposal{prop(2, "2026-11-02T00:00:00Z", nowT("CVE-2", "curl", "LOW"))}}
-	items, _, err := Page(ctx, l, nil, store.AllScope, true, 10, 0)
+	items, _, err := Page(ctx, l, nil, nil, store.AllScope, true, 10, 0)
 	if err != nil || slices.Contains(ids(items), outside.ID) {
 		t.Fatalf("%v %v", ids(items), err)
 	}
-	it, err := Of(ctx, l, nil, store.AllScope, outside)
+	it, err := Of(ctx, l, nil, nil, store.AllScope, outside)
 	if err != nil || it.Rank != 0 || !strings.Contains(it.Reason(), "not listed by list_proposals") || strings.Contains(it.Reason(), "listed after") {
 		t.Errorf("%+v %v", it, err)
 	}

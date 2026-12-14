@@ -23,7 +23,7 @@ func funnelBoth(t *testing.T, s *Store, sc Scope, host string) (stored, live Fun
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.funnelUpdates(ctx, fs, exc, act, &stored, true); err != nil {
+	if err := s.funnelUpdates(ctx, fs, exc, act, &stored, true, FunnelPage{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.funnelUpdatesLive(ctx, fs, exc, act, &live); err != nil {

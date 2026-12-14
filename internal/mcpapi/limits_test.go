@@ -9,17 +9,17 @@ import (
 	"patchsight/internal/store"
 )
 
-// blockingStore holds every ListHostsScoped call until release is closed.
+// blockingStore holds every ListHostsPageScoped call until release is closed.
 type blockingStore struct {
 	Store
 	entered chan struct{}
 	release chan struct{}
 }
 
-func (b *blockingStore) ListHostsScoped(ctx context.Context, sc store.Scope) ([]store.HostSummary, error) {
+func (b *blockingStore) ListHostsPageScoped(ctx context.Context, sc store.Scope, offset, limit int) ([]store.HostSummary, int, error) {
 	b.entered <- struct{}{}
 	<-b.release
-	return b.Store.ListHostsScoped(ctx, sc)
+	return b.Store.ListHostsPageScoped(ctx, sc, offset, limit)
 }
 
 func TestConcurrencyCap(t *testing.T) {

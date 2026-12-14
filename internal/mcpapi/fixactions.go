@@ -91,6 +91,8 @@ type FixAction struct {
 	// host_package rows
 	Package       string `json:"package,omitempty"`
 	Ecosystem     string `json:"ecosystem,omitempty" jsonschema:"host_language_package rows: pypi | npm | composer | another language ecosystem"`
+	Path          string `json:"path,omitempty" jsonschema:"host_language_package rows: ONE example location of the package on the host (untrusted host input). For golang (a Go binary with the standard library) it is the program binary to update or rebuild. Absent when the host did not report a path"`
+	PathCount     int    `json:"path_count,omitempty" jsonschema:"host_language_package rows: the number of locations where this version was found. Above 1 there are more locations than path: look for the rest on the host"`
 	Installed     string `json:"installed,omitempty"`
 	TargetVersion string `json:"target_version,omitempty"`
 	Action        string `json:"action,omitempty" jsonschema:"manual_update (host_language_package rows: no apt action exists) | upgrade (apt-get install --only-upgrade) | kernel (kernel ABI package: install the current kernel, reboot, autoremove the old one) | remove (obsolete package: remove it, nothing to upgrade to)"`
@@ -663,6 +665,9 @@ func (s *server) languageRow(host string, a *fixAcc, cand store.FixCandidates, s
 	}
 	r := FixAction{Location: LocHostLanguage, Tier: tier, Bucket: bucket, WorstSeverity: worst, CVECount: len(cves), KEV: kev, MaxEPSS: epss,
 		Package: plain(f0.Pkg, 200), Ecosystem: plain(f0.Ecosystem, 32), Installed: plain(f0.Installed, 100), TargetVersion: plain(target, 100), Action: ActionManual}
+	if loc, ok := cand.LangLocs[[4]string{host, f0.Ecosystem, f0.Pkg, f0.Installed}]; ok {
+		r.Path, r.PathCount = plain(loc.Path, 500), loc.Count
+	}
 	r.CVEs, r.CVEsTotal = capCVEs(cves)
 	s.common(&r, host, cand)
 	r.ActionID = actionID(host, r.Location, r.Ecosystem+"/"+r.Package, r.Installed, r.TargetVersion)

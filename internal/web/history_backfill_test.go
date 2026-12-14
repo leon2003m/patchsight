@@ -43,7 +43,7 @@ func TestHistoryBackfilledLabels(t *testing.T) {
 	}
 	rng := "from=" + e.day(0) + "&to=" + e.day(10)
 
-	b := e.get(t, histA, "/hosts/alpha-1/history?"+rng, 200)
+	b := e.get(t, histA, "/hosts/alpha-1/history?"+rng+"&view=pkgs", 200) + e.get(t, histA, "/hosts/alpha-1/history?"+rng+"&view=findings", 200)
 	for _, s := range []string{"(backfilled)", "Rebuilt later from a past PatchSight fix", "zlib1g", "CVE-2026-7000", "run #88"} {
 		if !strings.Contains(b, s) {
 			t.Errorf("host history lacks %q", s)
@@ -53,7 +53,7 @@ func TestHistoryBackfilledLabels(t *testing.T) {
 		t.Errorf("backfilled tags on the host tab: %d", strings.Count(b, "(backfilled)"))
 	}
 
-	b = e.get(t, histA, "/history/cve?id=CVE-2026-7000", 200)
+	b = e.get(t, histA, "/cves/CVE-2026-7000/timeline", 200)
 	if !strings.Contains(b, "(backfilled)") || !strings.Contains(b, "approximate") || !strings.Contains(b, "alpha-1") {
 		t.Errorf("CVE timeline lacks the backfilled tag: %v", strings.Contains(b, "(backfilled)"))
 	}
@@ -61,7 +61,7 @@ func TestHistoryBackfilledLabels(t *testing.T) {
 		t.Error("tenant a sees the backfilled life of bravo-1")
 	}
 	// on a date inside the window the life is "known open", tagged
-	b = e.get(t, histA, "/history/cve?id=CVE-2026-7000&date="+e.day(2), 200)
+	b = e.get(t, histA, "/cves/CVE-2026-7000/timeline?date="+e.day(2), 200)
 	if !strings.Contains(b, "(backfilled)") {
 		t.Error("date-D list lacks the backfilled tag")
 	}

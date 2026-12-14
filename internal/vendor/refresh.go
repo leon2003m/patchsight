@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"patchsight/internal/exploit"
@@ -18,10 +19,16 @@ import (
 )
 
 const (
-	downloadTimeout = 3 * time.Minute
-	rhTimeout       = 30 * time.Second
-	checkEvery      = time.Minute
-	retryAfter      = time.Hour // after a failure, at most this long (or Refresh if shorter)
+	// A download fails when no byte arrives for idleTimeout (the answer, or the next part of the body), and at the
+	// latest after maxDownload. The size of the file therefore does not matter: a slow link that keeps delivering
+	// finishes, a dead one fails fast. The Debian tracker file is the large one; the per-CVE documents are small.
+	idleTimeout  = time.Minute
+	maxDownload  = time.Hour
+	queryIdle    = 30 * time.Second
+	maxQuery     = 2 * time.Minute
+	checkEvery   = time.Minute
+	retryAfter   = time.Hour       // after a failure, at most this long (or Refresh if shorter)
+	backoffFirst = 5 * time.Minute // wait after the first failed round of a per-CVE source; doubles up to retryAfter
 	// DefaultRedHatPerMinute is the default rate limit of the Red Hat adapter.
 	DefaultRedHatPerMinute = 20
 )
@@ -46,7 +53,48 @@ type Refresher struct {
 	Now             func() time.Time // nil = time.Now
 	// Sleep waits between two Red Hat queries (nil = a context-aware timer).
 	Sleep func(ctx context.Context, d time.Duration)
+
+	// backoff is the failed-round state of each per-CVE source (name -> state). Run uses it from one goroutine only.
+	backoff map[string]*roundBackoff
 }
+
+// roundBackoff holds how often the rounds of one per-CVE source failed in a row and when the next one may start.
+// A round that stops because the service is down, slow or rate limiting counts as failed. Without it every new
+// round (each minute) asks the next CVE and waits for its timeout again, as long as the service stays down.
+type roundBackoff struct {
+	fails int
+	until time.Time
+}
+
+func (r *Refresher) waiting(src string) (time.Duration, bool) {
+	b := r.backoff[src]
+	if b == nil {
+		return 0, false
+	}
+	d := b.until.Sub(r.now())
+	return d, d > 0
+}
+
+func (r *Refresher) roundFailed(src string) time.Duration {
+	if r.backoff == nil {
+		r.backoff = map[string]*roundBackoff{}
+	}
+	b := r.backoff[src]
+	if b == nil {
+		b = &roundBackoff{}
+		r.backoff[src] = b
+	}
+	b.fails++
+	d := backoffFirst
+	for i := 1; i < b.fails && d < retryAfter; i++ {
+		d *= 2
+	}
+	d = min(d, retryAfter)
+	b.until = r.now().Add(d)
+	return d
+}
+
+func (r *Refresher) roundOK(src string) { delete(r.backoff, src) }
 
 func (r *Refresher) now() time.Time {
 	if r.Now != nil {
@@ -66,7 +114,7 @@ func (r *Refresher) client() *http.Client {
 	if r.HTTP != nil {
 		return r.HTTP
 	}
-	return feedhttp.Client(downloadTimeout, r.AllowHTTP, false)
+	return feedhttp.Client(0, r.AllowHTTP, false) // the limits are set per request (get)
 }
 
 func (r *Refresher) sleep(ctx context.Context, d time.Duration) {
@@ -127,37 +175,71 @@ func (r *Refresher) due(lastTry, errText string) bool {
 	return err != nil || r.now().Sub(t) >= wait
 }
 
-func (r *Refresher) get(ctx context.Context, u string, timeout time.Duration) (*http.Response, error) {
+// get starts a download. It fails when nothing arrives for idle, and after total at the latest.
+func (r *Refresher) get(ctx context.Context, u string, idle, total time.Duration) (*http.Response, error) {
 	pu, perr := url.Parse(u)
 	if perr != nil || pu.Host == "" || (pu.Scheme != "https" && !(pu.Scheme == "http" && r.AllowHTTP)) {
 		return nil, errors.New("URL is not https")
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, total)
+	d := &deadline{idle: idle, cancel: cancel}
+	d.timer = time.AfterFunc(idle, func() { d.idled.Store(true); cancel() })
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		cancel()
+		d.stop()
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "patchsight")
 	resp, err := r.client().Do(req)
 	if err != nil {
-		cancel()
+		d.stop()
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err // the URL is configuration, not news
 		}
-		return nil, fmt.Errorf("download: %w", err)
+		return nil, fmt.Errorf("download: %w", d.explain(err))
 	}
-	resp.Body = &cancelBody{resp.Body, cancel}
+	d.timer.Reset(idle) // the answer started: the body gets its own idle time
+	resp.Body = &idleBody{ReadCloser: resp.Body, d: d}
 	return resp, nil
 }
 
-type cancelBody struct {
-	io.ReadCloser
+// deadline is the idle timer and the total limit of one download.
+type deadline struct {
+	idle   time.Duration
+	timer  *time.Timer
 	cancel context.CancelFunc
+	idled  atomic.Bool
 }
 
-func (c *cancelBody) Close() error { err := c.ReadCloser.Close(); c.cancel(); return err }
+func (d *deadline) stop() { d.timer.Stop(); d.cancel() }
+
+// explain names an idle timeout (the context was only cancelled by our timer) instead of "context canceled".
+func (d *deadline) explain(err error) error {
+	if err != nil && d.idled.Load() {
+		return fmt.Errorf("no data for %s: %w", d.idle, context.DeadlineExceeded)
+	}
+	return err
+}
+
+// idleBody restarts the idle timer whenever data arrives.
+type idleBody struct {
+	io.ReadCloser
+	d *deadline
+}
+
+func (b *idleBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.d.timer.Reset(b.d.idle)
+	}
+	if err != nil && err != io.EOF {
+		err = b.d.explain(err)
+	}
+	return n, err
+}
+
+func (b *idleBody) Close() error { err := b.ReadCloser.Close(); b.d.stop(); return err }
 
 // debianReleaseSet is the releases to keep: the configured ones plus those the
 // hosts run (sorted, valid names only).
@@ -215,7 +297,7 @@ func (r *Refresher) debianOnce(ctx context.Context) {
 }
 
 func (r *Refresher) refreshDebian(ctx context.Context, rels []string, dataDate string) (int, error) {
-	resp, err := r.get(ctx, r.DebianURL, downloadTimeout)
+	resp, err := r.get(ctx, r.DebianURL, idleTimeout, maxDownload)
 	if err != nil {
 		return 0, err
 	}
@@ -255,6 +337,10 @@ type cveSource struct {
 }
 
 func (r *Refresher) perCVEOnce(ctx context.Context, src cveSource) {
+	if wait, ok := r.waiting(src.name); ok {
+		r.Log.Debug("vendor verdicts: waiting after failed rounds", "source", src.name, "wait", wait.Round(time.Second).String())
+		return
+	}
 	cves, err := r.Store.FindingCVEs(ctx, src.osIDs...)
 	if err != nil {
 		r.Log.Error("vendor verdicts: read CVEs", "source", src.name, "err", err)
@@ -307,11 +393,18 @@ func (r *Refresher) perCVEOnce(ctx context.Context, src cveSource) {
 				r.Log.Error("save vendor failure", "source", src.name, "err", ferr)
 			}
 			if stop {
-				break // rate limited or the service is down: wait for the next round
+				// Rate limited or the service is down or too slow: do not start a new round at once. A new round
+				// would ask the next CVE and wait for its timeout again, every minute, as long as this lasts.
+				wait := r.roundFailed(src.name)
+				r.Log.Warn("vendor verdicts: service not usable, next round later", "source", src.name, "wait", wait.String())
+				return
 			}
 			continue
 		}
 		ok++
+	}
+	if ok > 0 {
+		r.roundOK(src.name)
 	}
 	r.Log.Info("vendor verdicts refreshed", "source", src.name, "queried", ok+failed, "failed", failed,
 		"cves_with_findings", len(cves), "duration", time.Since(start).Round(time.Millisecond).String())
@@ -334,7 +427,7 @@ func (r *Refresher) ubuntuOnce(ctx context.Context) {
 // queryCVE asks for one CVE. stop=true: do not send more requests this round.
 func (r *Refresher) queryCVE(ctx context.Context, src cveSource, cve string) (stop bool, err error) {
 	u := strings.TrimRight(src.base, "/") + "/" + cve + ".json"
-	resp, err := r.get(ctx, u, rhTimeout)
+	resp, err := r.get(ctx, u, queryIdle, maxQuery)
 	if err != nil {
 		return true, err
 	}

@@ -28,11 +28,30 @@ const (
 	SortStatus = "status"
 	SortWhyNow = "whynow"
 	SortVex    = "vex"
+	// The sorts of the table "Affected here" of the CVE page (cve_affected.go). They are read by one pass over the rows
+	// of one CVE (the filter has a CVE), not over the whole list.
+	//
+	//	"dpkg"  the package as the table shows it: the source package name when the group has one, else the package.
+	//	"loc"   the location: the container name and the image reference (a host package reads as empty).
+	//	"inst"  the installed version, as text.
+	//	"affstatus" the status of the table: open, reboot pending, parked (see affectedRank). The bound ?31 is the parking cutoff.
+	SortDispPkg   = "dpkg"
+	SortAffStatus = "affstatus"
+	SortLoc       = "loc"
+	SortInst      = "inst"
 )
 
 func (f CombinedFilter) keyed() bool {
-	return f.Sort == SortFix || f.Sort == SortStatus || f.Sort == SortWhyNow || f.Sort == SortVex
+	return f.Sort == SortFix || f.Sort == SortStatus || f.Sort == SortWhyNow || f.Sort == SortVex || f.rowKeyed()
 }
+
+// rowKeyed: the sorts of the table "Affected here" that have no key classes.
+func (f CombinedFilter) rowKeyed() bool {
+	return f.Sort == SortDispPkg || f.Sort == SortLoc || f.Sort == SortInst || f.Sort == SortAffStatus
+}
+
+// locSep separates the container name and the image reference in the key of the sort "loc".
+const locSep = "\x00"
 
 // keyExprs are the SQL expressions of the key of the rows of table alias a
 // (finding_groups g or image_findings i: both have fixed_version, status, vuln_id
@@ -42,6 +61,23 @@ func keyExprs(sort, a string) (kn, ks string) { return keyExprsFor(sort, a, fals
 // keyExprsFor is keyExprs for the rows of image_findings (img) or finding_groups.
 func keyExprsFor(sort, a string, img bool) (kn, ks string) {
 	switch sort {
+	case SortAffStatus:
+		if img { // a container finding is never parked
+			return `(` + a + `.tier_rank*0)`, `substr(` + a + `.vuln_id,1,0)`
+		}
+		return `(CASE WHEN ` + a + `.fixed_version='' AND ?31<>'' AND ` + a + `.first_seen<>'' AND ` + a + `.first_seen<?31 THEN 2 ELSE 0 END)`, `substr(` + a + `.vuln_id,1,0)`
+	case SortDispPkg:
+		if img { // a container finding has no source name
+			return `(` + a + `.tier_rank*0)`, a + `.pkg`
+		}
+		return `(` + a + `.tier_rank*0)`, `(CASE WHEN ` + a + `.source_name<>'' THEN ` + a + `.source_name ELSE ` + a + `.pkg END)`
+	case SortInst:
+		return `(` + a + `.tier_rank*0)`, a + `.installed`
+	case SortLoc:
+		if img { // the container and its image reference come from the containers join of the query (alias c)
+			return `(` + a + `.tier_rank*0)`, `(c.name||char(0)||c.image_ref)`
+		}
+		return `(` + a + `.tier_rank*0)`, `char(0)`
 	case SortVex:
 		if img {
 			return vexRankSQL(a + ".vex_status"), `substr(` + a + `.vuln_id,1,0)`
@@ -67,6 +103,14 @@ func cmpKeyed(desc bool) func(a, b *pageRow) int {
 	}
 }
 
+// cutoffArgs binds the parking cutoff as ?31 for the sort "affstatus" (the other sorts have no such parameter).
+func cutoffArgs(sortKey string, args []any, cutoff string) []any {
+	if sortKey != SortAffStatus {
+		return args
+	}
+	return rowArgs(args, 31, cutoff)
+}
+
 func dirSQL(desc bool) string {
 	if desc {
 		return " DESC"
@@ -85,7 +129,7 @@ func (h *hostStream) fetchKeyed(ctx context.Context, sortKey string, desc bool, 
 	}
 	if h.memOK {
 		rows := slices.Clone(h.mem)
-		if err := h.s.keysOfRows(ctx, sortKey, rows); err != nil {
+		if err := h.s.keysOfRows(ctx, sortKey, h.f.statusCutoff, rows); err != nil {
 			return nil, err
 		}
 		slices.SortFunc(rows, func(a, b pageRow) int { return cmpKeyed(desc)(&a, &b) })
@@ -95,7 +139,7 @@ func (h *hostStream) fetchKeyed(ctx context.Context, sortKey string, desc bool, 
 	d := dirSQL(desc)
 	q := `SELECT g.rowid,g.first_seen,g.tier_rank,g.sevrank,g.remote_unauth,g.impact_rank,g.host,g.pkg,g.vuln_id,g.installed,g.ecosystem,` + kn + `,` + ks + ` FROM finding_groups g` + h.where +
 		` ORDER BY ` + kn + d + `,` + ks + d + `,g.tier_rank,g.sevrank,g.remote_unauth DESC,g.impact_rank,g.host,g.pkg,g.vuln_id,g.installed,g.ecosystem LIMIT ` + itoa(k) // #nosec G202 -- fixed expressions
-	return queryAll(ctx, h.s.q(), q, scanKeyedPageRow, h.args...)
+	return queryAll(ctx, h.s.q(), q, scanKeyedPageRow, cutoffArgs(sortKey, h.args, h.f.statusCutoff)...)
 }
 
 // scanKeyedPageRow scans a stream row with its two sort key columns (kn, ks) after the page columns.
@@ -129,7 +173,7 @@ func (cs *contSide) fetchKeyed(ctx context.Context, sortKey string, desc bool, k
 CROSS JOIN image_scans s ON s.digest=i.digest AND s.ok=1 CROSS JOIN containers c ON c.image_digest=i.digest AND c.ref_ok=1
 WHERE (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(?8))) AND ` + hostScopeSQL("c.host", "?9") + cs.rowSQL() +
 		` ORDER BY ` + kn + d + `,` + ks + d + `,i.tier_rank,i.sevrank,i.remote_unauth DESC,i.impact_rank,c.host,i.pkg,i.vuln_id,c.name,i.installed LIMIT ` + itoa(k+len(cs.ex)) // #nosec G202 -- fixed expressions
-	rs, err := queryAll(ctx, cs.s.q(), q, scanContRowKeyed, cs.rowArgs(args)...)
+	rs, err := queryAll(ctx, cs.s.q(), q, scanContRowKeyed, cutoffArgs(sortKey, cs.rowArgs(args), f.statusCutoff)...)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +188,7 @@ WHERE (?1='' OR c.host=?1) AND (?8='' OR c.host IN (SELECT value FROM json_each(
 
 // keysOfRows sets kn and ks of rows that were not read with their key: the
 // explicit rows (exceptions, kernel candidates, in-memory rows).
-func (s *Store) keysOfRows(ctx context.Context, sortKey string, rows []pageRow) error {
+func (s *Store) keysOfRows(ctx context.Context, sortKey, cutoff string, rows []pageRow) error {
 	type kv struct {
 		id int64
 		n  int64
@@ -158,7 +202,7 @@ func (s *Store) keysOfRows(ctx context.Context, sortKey string, rows []pageRow) 
 		}
 		j, _ := json.Marshal(ids)
 		rs, err := queryAll(ctx, s.q(), `SELECT t.rowid,`+kn+`,`+ks+` FROM `+table+` t WHERE t.rowid IN (SELECT value FROM json_each(?1))`, // #nosec G202 -- fixed names
-			func(r *sql.Rows, x *kv) error { return r.Scan(&x.id, &x.n, &x.s) }, string(j))
+			func(r *sql.Rows, x *kv) error { return r.Scan(&x.id, &x.n, &x.s) }, cutoffArgs(sortKey, []any{string(j)}, cutoff)...)
 		for _, x := range rs {
 			out[x.id] = x
 		}
@@ -180,8 +224,26 @@ func (s *Store) keysOfRows(ctx context.Context, sortKey string, rows []pageRow) 
 	if err != nil {
 		return err
 	}
-	im, err := load("image_findings", imgIDs)
-	if err != nil {
+	im := map[int64]kv{}
+	var ctrRef map[[2]string]string // the sort "loc": the image reference of the container of a pair
+	if sortKey == SortLoc {
+		pairs := map[[2]string]bool{}
+		for i := range rows {
+			if rows[i].full == nil && rows[i].src != 0 {
+				pairs[[2]string{rows[i].host, rows[i].cont}] = true
+			}
+		}
+		ctrRef = map[[2]string]string{}
+		if len(pairs) > 0 {
+			ps := make([][2]string, 0, len(pairs))
+			for p := range pairs {
+				ps = append(ps, p)
+			}
+			if ctrRef, err = s.containerRefs(ctx, ps); err != nil {
+				return err
+			}
+		}
+	} else if im, err = load("image_findings", imgIDs); err != nil {
 		return err
 	}
 	for i := range rows {
@@ -191,6 +253,9 @@ func (s *Store) keysOfRows(ctx context.Context, sortKey string, rows []pageRow) 
 		x := hm[rows[i].id]
 		if rows[i].src != 0 {
 			x = im[rows[i].ifid]
+			if sortKey == SortLoc {
+				x.s = rows[i].cont + locSep + ctrRef[[2]string{rows[i].host, rows[i].cont}]
+			}
 		}
 		rows[i].kn, rows[i].ks = x.n, x.s
 	}
@@ -276,6 +341,14 @@ func (s *Store) keysOfRows(ctx context.Context, sortKey string, rows []pageRow) 
 			}
 		case SortFix:
 			rows[i].kn = int64(b2i(l.FixedVersion == ""))
+		case SortAffStatus:
+			rows[i].kn = int64(affectedRank(l, cutoff))
+		case SortDispPkg:
+			rows[i].ks = l.DisplayPkg()
+		case SortInst:
+			rows[i].ks = l.Installed
+		case SortLoc:
+			rows[i].ks = l.Container + locSep + l.ImageRef
 		case SortStatus:
 			rows[i].ks = l.Status
 			if rows[i].ks == "" {
@@ -341,11 +414,24 @@ func (s *Store) pickKeyed(ctx context.Context, f CombinedFilter, offset, limit i
 	}
 	rows = append(rows, cr...)
 	xs := slices.Clone(x)
-	if err := s.keysOfRows(ctx, f.Sort, xs); err != nil {
+	if err := s.keysOfRows(ctx, f.Sort, f.statusCutoff, xs); err != nil {
 		return nil, err
 	}
 	rows = append(rows, xs...)
 	cmpf := cmpKeyed(f.Desc)
 	slices.SortFunc(rows, func(a, b pageRow) int { return cmpf(&a, &b) })
 	return rows[min(offset, len(rows)):min(k, len(rows))], nil
+}
+
+// containerRefs reads the image reference of each (host, container name) pair.
+func (s *Store) containerRefs(ctx context.Context, pairs [][2]string) (map[[2]string]string, error) {
+	j, _ := json.Marshal(pairs)
+	type ref struct{ host, name, ref string }
+	rs, err := queryAll(ctx, s.q(), `SELECT c.host,c.name,c.image_ref FROM json_each(?1) j JOIN containers c ON c.host=j.value->>'$[0]' AND c.name=j.value->>'$[1]'`,
+		func(r *sql.Rows, x *ref) error { return r.Scan(&x.host, &x.name, &x.ref) }, string(j))
+	out := make(map[[2]string]string, len(rs))
+	for _, r := range rs {
+		out[[2]string{r.host, r.name}] = r.ref
+	}
+	return out, err
 }

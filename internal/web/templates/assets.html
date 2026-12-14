@@ -6,7 +6,7 @@
 {{if .Assets}}
 <p class="assetsum">{{.AssetsInfo.Affected}} affected, {{.AssetsInfo.Assess}} to assess, {{.AssetsInfo.ReviewDue}} review due, {{.AssetsInfo.VersionUnknown}} with an unknown version, {{.AssetsInfo.Stale}} with a stale feed.</p>
 <p class="aglegend"><small>Marker at the left edge of a row: an asset and its CVEs share one marker style. The styles repeat in this order:</small> <span class="agk g0" title="solid">solid</span> <span class="agk g1" title="dashed">dashed</span> <span class="agk g2" title="double">double</span> <span class="agk g3" title="dotted">dotted</span></p>
-<div class="card tw"><table>
+<div class="card tw"><table data-card="Asset,Product,Version,State">
 <tr><th>Asset</th><th>Tenant</th><th>Kind</th><th>Product</th><th>Version</th><th>Owner</th><th class="num">Review every</th><th>Last review</th><th>State</th></tr>
 {{range $gi, $a := .Assets}}{{$g := mod $gi 4}}
 <tr class="ag g{{$g}} agrow" data-group="{{.Asset.ID}}">

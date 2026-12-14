@@ -31,7 +31,7 @@ func (s Signals) TargetEPSS(t store.ProposalTarget) *float64 {
 // 2 decimals, higher first, no data counts as 0), worst severity, remote
 // unauthenticated first; ties by CVE id and package so the order is stable. It
 // is for a host with the given container type ("" = not a container or not known to be one). On a container host the
-// kernel packages have no effect (the host runs the hypervisor's kernel): their
+// kernel packages have no effect (the container runs the kernel of its host): their
 // targets come last, after every other target.
 func OrderTargetsOn(ts []store.ProposalTarget, sig Signals, container string) []store.ProposalTarget {
 	out := slices.Clone(ts)

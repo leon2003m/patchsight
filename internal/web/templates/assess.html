@@ -23,7 +23,7 @@ and goes back to the chat. Only an admin of the host's tenant can change it. A f
 <p><strong>{{.Headline}}</strong></p>
 {{with .Caveat}}<div class="note warn">{{.}}</div>{{end}}
 {{if .Lives}}<div class="card tw"><table><tr><th>Package</th><th>Installed</th><th>Shown by the scanner</th><th>Exposure</th><th>Ended</th><th>Outcome</th></tr>
-{{range .Lives}}<tr><td>{{.Package}}{{if .Reopened}} <small>(returned)</small>{{end}}{{if .Backfilled}} <small>(backfilled)</small>{{end}}</td><td>{{.Installed}}</td><td><small>{{.Opened}}</small></td><td><small>{{.Exposed}}</small></td><td><small>{{.Closed}}</small></td><td class="txt">{{.Outcome}}</td></tr>
+{{range .Lives}}<tr><td>{{.Package}}{{if .Reopened}} <small>(returned)</small>{{end}}{{if .Backfilled}} <small>(backfilled)</small>{{end}}</td><td>{{.Installed}}</td><td><small>{{.Opened}}</small></td><td><small>{{.Exposed}}</small></td><td><small>{{.Closed}}</small></td><td class="txt">{{.Outcome}}{{if .FixSeen}}<br><small class="tag">{{.FixSeen}}</small>{{end}}</td></tr>
 {{end}}</table></div>{{end}}
 <p><small>Times are windows between two scans or inventory refreshes. <a href="{{.Link}}">All changes on this host</a>.</small></p>
 {{end}}
@@ -50,7 +50,7 @@ and goes back to the chat. Only an admin of the host's tenant can change it. A f
 <label>Note (required for not_affected, up to 500 characters) <textarea name="note" maxlength="500" rows="3"></textarea></label>
 <label>Expires in days (not_affected and new facts; default {{$.DefaultDays}}, at most {{$.MaxDays}}) <input name="expiry_days" type="number" min="1" max="{{$.MaxDays}}" placeholder="{{$.DefaultDays}}"></label>
 {{if .Facts}}<fieldset><legend>Relies on these facts of the host</legend>
-{{range .Facts}}<label><input type="checkbox" name="relies" value="{{.Key}}"> <code>{{.Key}}</code> = {{.Value}} <small>(expires {{.ExpiresAt}})</small></label>
+{{range .Facts}}<label><input type="checkbox" name="relies" value="{{.Key}}"> <code>{{.Key}}</code> = {{.Value}} <small>(expires {{if .ExpiresAt}}{{.ExpiresAt}}{{else}}never{{end}})</small></label>
 {{end}}</fieldset>{{end}}
 <details><summary>Optional: note a fact about this host</summary>
 <p><small>Write down why the assessment holds, as key and value, for example <code>gitlab.public_repos</code> = <code>false</code>. If the fact changes later, every assessment that relies on it is reopened. Leave empty if you do not need it.</small></p>

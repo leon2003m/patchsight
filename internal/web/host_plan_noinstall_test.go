@@ -25,3 +25,14 @@ func TestHostOverviewDoesNotPromiseAnInstallThatIsNotPossible(t *testing.T) {
 		t.Errorf("the Updates to install now card does not say 0")
 	}
 }
+
+// "Nothing to install" is said once on the host overview, not in the heading and again in the warning box.
+func TestHostOverviewSaysNothingToInstallOnce(t *testing.T) {
+	e := setup(t, false)
+	withProposal(t, e)
+	dropCandidates(t, e)
+	b := getBody(t, e, viewer, "/hosts/web1")
+	if n := strings.Count(b, "Nothing to install"); n != 1 {
+		t.Errorf("\"Nothing to install\" appears %d times, want 1", n)
+	}
+}

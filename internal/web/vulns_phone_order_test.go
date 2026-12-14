@@ -34,27 +34,38 @@ func TestVulnsDoNowSaysReboot(t *testing.T) {
 	}
 	e.srv.vulnDB = func() vuln.DBStatus { return vuln.DBStatus{Present: true, UpdatedAt: time.Now()} }
 	e.h = e.srv.Handler()
-	body := vulnsBody(e, "/vulns")
+	body := vulnsBody(e, "/fix")
 	if !strings.Contains(body, `<td>Reboot needed</td><td class="num"><a href="/vulns?kernel=reboot">1</a></td>`) {
 		t.Errorf("Do now does not ask for the reboot")
 	}
 }
 
-// On a phone the list of updates follows the Do now box before Matters and Background (CSS order).
-func TestPhoneOrderOfDoNowList(t *testing.T) {
+// On a phone Matters and Background are one compact strip (two small cards with a one-line count per severity).
+func TestPhoneFunnelIsCompact(t *testing.T) {
 	t.Parallel()
+	e := locationEnv(t)
+	body := vulnsBody(e, "/vulns")
+	for _, want := range []string{`<div class="funnelwrap">`, `class="phstrip"`, `class="mini sevtab"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/vulns lacks %q", want)
+		}
+	}
+	// the list tables carry the compact card marker (labels.js moves the minor columns behind "more")
+	for _, p := range []string{"/vulns", "/vulns?view=findings"} {
+		if b := vulnsBody(e, p); !strings.Contains(b, `data-card="CVE,Priority,`) {
+			t.Errorf("%s: the list table has no data-card marker", p)
+		}
+	}
+	js, err := staticFS.ReadFile("static/labels.js")
+	if err != nil || !strings.Contains(string(js), "compactCards") {
+		t.Error("labels.js lost the compact card code")
+	}
 	css, err := staticFS.ReadFile("static/style.css")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{".funnelwrap #do-now { order: 1; }", "#do-now-list { order: 2; }", "#do-now-images { order: 3; }", "#matters { order: 4; }"} {
-		if !strings.Contains(string(css), want) {
-			t.Errorf("css lacks %q", want)
-		}
-	}
-	e := locationEnv(t)
-	if body := vulnsBody(e, "/vulns"); !strings.Contains(body, `<div class="funnelwrap">`) {
-		t.Error("the funnel boxes and the update list are not in one wrapper")
+	if !strings.Contains(string(css), "ul.phstrip { display: none; }") {
+		t.Error("the strip is not hidden on wide screens")
 	}
 }
 

@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"time"
 )
 
 // The start page ("/") reads the host rows and the per-host status once: the same rollups
@@ -68,6 +70,23 @@ type StartPage struct {
 
 // StartPageScoped reads the host rows and the status rows of sc once.
 func (s *Store) StartPageScoped(ctx context.Context, sc Scope) (StartPage, error) {
+	return memoDoFor(ctx, s.memo, startPageKeep, "start|"+sc.json(), func(ctx context.Context) (StartPage, error) {
+		return s.startPageScoped(ctx, sc)
+	})
+}
+
+// startPageKeep is how long the front page numbers are kept (with the page memo on): the front page is
+// the page that must always answer, also while large pages run, and 10 seconds of age do not matter there.
+const startPageKeep = 10 * time.Second
+
+// ListCVEPageStart is ListCVEPage for the front page card: the same answer, kept for startPageKeep.
+func (s *Store) ListCVEPageStart(ctx context.Context, sc Scope, f CombinedFilter, spec CVESpec) (CVEGroupList, error) {
+	return memoDoFor(ctx, s.memo, startPageKeep, fmt.Sprintf("startcard|%s|%+v|%+v", sc.json(), f, spec), func(ctx context.Context) (CVEGroupList, error) {
+		return s.ListCVEPage(ctx, sc, f, spec)
+	})
+}
+
+func (s *Store) startPageScoped(ctx context.Context, sc Scope) (StartPage, error) {
 	rolls, err := s.rollups(ctx, sc)
 	if err != nil {
 		return StartPage{}, err

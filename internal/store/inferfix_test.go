@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 
 	"patchsight/internal/inventory"
@@ -53,7 +54,7 @@ func findingsOf(t *testing.T, e *propEnv, host string) []Finding {
 
 func snapshotA(t *testing.T, e *propEnv, h HostSnapshot) {
 	t.Helper()
-	h.Name, h.ZabbixID = "a", "1"
+	h.Name, h.ZabbixID, h.PackagesAt = "a", "1", *e.clock
 	if err := e.s.ReplaceSnapshot(context.Background(), []HostSnapshot{h, {Name: "b", ZabbixID: "2"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -205,5 +206,48 @@ func TestIsSecuritySuite(t *testing.T) {
 		if IsSecuritySuite(s) != want {
 			t.Errorf("%q: want %v", s, want)
 		}
+	}
+}
+
+// The history records when a fix was inferred, marks it, and withdraws it with the inference.
+func TestInferredFixHistoryFixAt(t *testing.T) {
+	t.Parallel()
+	e := newPropEnv(t)
+	ctx := context.Background()
+	e.s.SetHistory(HistoryOptions{Enabled: true})
+	snapshotA(t, e, HostSnapshot{})
+	e.scan(t, "a", ubuntuLagFindings()...)
+	snapshotA(t, e, HostSnapshot{Upgradable: ubuntuUpgradable("noble-security")})
+
+	life := func() (fixAt *int64, flags int, fixed string) {
+		t.Helper()
+		var fa sql.NullInt64
+		err := e.s.db.QueryRowContext(ctx, `SELECT l.fix_at, l.flags, l.fixed_version FROM finding_life l JOIN hist_hosts h ON h.id=l.host_id
+ WHERE h.name='a' AND l.vuln_id='CVE-2025-0001' AND l.closed_at IS NULL`).Scan(&fa, &flags, &fixed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return nullPtr(fa), flags, fixed
+	}
+	fa, flags, fixed := life()
+	if fa == nil || flags&lifeFlagFixInferred == 0 || fixed != "2.39-0ubuntu8.13" {
+		t.Fatalf("inferred fix not recorded: fix_at %v flags %d fixed %q", fa, flags, fixed)
+	}
+	a, err := e.s.HistoryHostCVE(ctx, Scope{All: true}, "a", "CVE-2025-0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Lives) != 1 || a.Lives[0].FixAt == nil || !a.Lives[0].FixInferred || *a.Lives[0].FixAt != *fa {
+		t.Errorf("read model: %+v", a.Lives)
+	}
+	// the time stays while the fix stays inferred
+	snapshotA(t, e, HostSnapshot{Upgradable: ubuntuUpgradable("noble-security")})
+	if fa2, _, _ := life(); fa2 == nil || *fa2 != *fa {
+		t.Errorf("fix_at moved: %v -> %v", fa, fa2)
+	}
+	// the candidate goes: the inferred fix time goes too
+	snapshotA(t, e, HostSnapshot{})
+	if fa3, flags3, fixed3 := life(); fa3 != nil || flags3&lifeFlagFixInferred != 0 || fixed3 != "" {
+		t.Errorf("inferred fix_at not withdrawn: %v %d %q", fa3, flags3, fixed3)
 	}
 }

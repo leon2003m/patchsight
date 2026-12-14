@@ -118,7 +118,7 @@ type ImageDetailFinding struct {
 // ImageDetail is the answer of ImageDetailScoped.
 type ImageDetail struct {
 	Digest string
-	// Local: scanned from the package list of the host (locally built image); Digest is then a content key.
+	// Local: an older version scanned it from the package list of the host; Digest is then a content key.
 	Local bool
 	Found bool // some container in scope runs this digest
 	// Refs are the image references (as the containers name them) with this digest.
@@ -200,6 +200,22 @@ func (s *Store) ImageDetailScoped(ctx context.Context, sc Scope, digest, sort st
 		return d, nil
 	}
 
+	cur, err := s.currentImageAssessments(ctx, sc, "")
+	if err != nil {
+		return d, err
+	}
+	if limit < 1 || limit > MaxContainerImagesPageSize {
+		limit = MaxContainerImagesPage
+	}
+	if useImageDetailSQL {
+		return d, s.imageDetailFindingsSQL(ctx, &d, digest, pairs, cur, sort, desc, offset, limit)
+	}
+	return d, s.imageDetailFindingsSlow(ctx, &d, digest, pairs, cur, sort, desc, offset, limit)
+}
+
+// imageDetailFindingsSlow is the old path: it reads every finding of the digest and sorts and cuts in Go. It is
+// kept as the fallback and as the oracle of the tests (useImageDetailSQL switches it on).
+func (s *Store) imageDetailFindingsSlow(ctx context.Context, d *ImageDetail, digest string, pairs map[[2]string]bool, cur map[[3]string]*Assessment, sort string, desc bool, offset, limit int) error {
 	fs, err := queryAll(ctx, s.db, `SELECT f.vuln_id, f.severity, f.pkg, f.installed, f.fixed_version, f.title, f.ecosystem, f.path, `+imageActSQL(s.thirdEPSSFloor())+` FROM image_findings f WHERE f.digest=?1`, // #nosec G202 -- constant fragments, the floor is a formatted number
 		func(r *sql.Rows, v *ImageDetailFinding) error {
 			var act int
@@ -208,11 +224,7 @@ func (s *Store) ImageDetailScoped(ctx context.Context, sc Scope, digest, sort st
 			return err
 		}, digest)
 	if err != nil {
-		return d, err
-	}
-	cur, err := s.currentImageAssessments(ctx, sc, "")
-	if err != nil {
-		return d, err
+		return err
 	}
 	open := fs[:0]
 	for _, f := range fs {
@@ -235,12 +247,9 @@ func (s *Store) ImageDetailScoped(ctx context.Context, sc Scope, digest, sort st
 	d.LangTotal = len(d.LangFindings)
 	sortImageLang(d.LangFindings)
 	sortImageFindings(open, sort, desc)
-	if limit < 1 || limit > MaxContainerImagesPageSize {
-		limit = MaxContainerImagesPage
-	}
 	lo := min(max(offset, 0), len(open))
 	d.Findings = open[lo:min(lo+limit, len(open))]
-	return d, nil
+	return nil
 }
 
 // sortImageFindings orders findings by the whitelisted key (anything else means worst severity first, then

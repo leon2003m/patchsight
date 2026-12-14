@@ -93,6 +93,27 @@ Why: a template can be deleted or changed in Semaphore. PatchSight must not name
    and `problems`. The tenant endpoint does not carry it, because the template config is install-wide. It is the same
    for all tenants.
 
+### Without Semaphore: the check reads the Git repository
+
+Why: Semaphore can run in a management network that PatchSight cannot reach. PatchSight must not start jobs there,
+and it does not need to.
+
+If `[semaphore]` has no url, project id and status token, and `[playbook_repo] enabled = true`, the check reads the
+playbook files of the Git repository instead of the template list. PatchSight only reads. It does not connect to Semaphore.
+
+- Catalog entries do not need `semaphore_template_id` in this mode. They need `fixes` and `playbook`.
+- Once a minute (the check uses only memory), each entry gets one result:
+
+| Verdict | Meaning |
+|---|---|
+| **ok** | The playbook file of the entry is in the repository directory (`[playbook_repo] dir`). |
+| **missing** | The repository was read, and the playbook file is not in it. |
+| **not checked** | The repository was not read yet, or the last read failed. PatchSight shows the reason. It never shows "ok" in this case. |
+
+- The proposal page says "in the Git repository" and "PatchSight does not start it". There is no link to Semaphore.
+- If neither Semaphore nor the repository is configured, every entry is "not checked" with the reason "no status token configured and no playbook repository configured". The page never shows an empty list that looks like "nothing needed".
+- If a status token and a Semaphore url are set, the Semaphore check is used, as before.
+
 ## Matching a fix to a playbook
 
 Why: the right playbook depends on whether a fixed version of the software exists.
@@ -248,6 +269,12 @@ PatchSight shows up to three playbooks per problem. The order is:
 
 Example for the last row: the image `registry.example.org/x/nextcloud:29` has the short name `nextcloud`. The match
 ignores case. (npm and composer are package managers for JavaScript and PHP.)
+
+### Update coverage from the same repository
+
+The update coverage check can read its inventory files from this repository too. Set `[update_coverage] git_inventories`
+and, if the update playbook uses a limit, `git_limit`. It needs no Semaphore and no new token. See
+[CONFIG.md](CONFIG.md#update_coverage-does-the-update-job-reach-each-host).
 
 ### Where it shows
 

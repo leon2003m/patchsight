@@ -14,7 +14,39 @@ import (
 type updateInfo struct {
 	Show, Available, VersionUnknown bool
 	Latest, URL                     string
+	// A holds the labels (flags) of the update: security, feature, bug fix, breaking, set from the release
+	// notes read by the local AI, from advisory data, or from the version number (A.ByVersion).
+	// Notable: a security or feature release gets a prominent notice; a bug-fix-only
+	// release only a quiet, collapsed line.
+	A       advisory.Assessment
+	Notable bool
 }
+
+// flagChip is one chip of the labels.
+type flagChip struct{ Label, Class string }
+
+// Chips are the chips of the set flags. The colours come from the colour-blind-safe palette; the label always
+// says the category in words.
+func (u updateInfo) Chips() []flagChip {
+	var out []flagChip
+	f := u.A.Flags
+	if f.Security {
+		out = append(out, flagChip{"Security", "chip-high"})
+	}
+	if f.Feature {
+		out = append(out, flagChip{"Feature", "chip-info"})
+	}
+	if f.Bugfix {
+		out = append(out, flagChip{"Bug fix", "chip-unk"})
+	}
+	if f.Breaking {
+		out = append(out, flagChip{"Breaking", "chip-med"})
+	}
+	return out
+}
+
+// Title is the plain text of the labels ("Security + feature release").
+func (u updateInfo) Title() string { return u.A.Flags.Title() }
 
 // appUpdate compares the installed version with the latest release of the
 // mapped repository. Anything that cannot be compared is not "available". The
@@ -33,6 +65,14 @@ func appUpdate(a store.AppView) updateInfo {
 		return u
 	}
 	u.Available = advisory.Behind(a.Version, a.Release.Latest)
+	if u.Available {
+		fixed := make([]string, 0, len(a.Findings))
+		for _, f := range a.Findings {
+			fixed = append(fixed, f.FixedVersion)
+		}
+		u.A = advisory.Assess(a.Version, a.Release.Latest, fixed, a.Release.Notes)
+		u.Notable = u.A.Flags.Notable()
+	}
 	return u
 }
 

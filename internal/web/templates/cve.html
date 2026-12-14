@@ -1,37 +1,131 @@
 {{define "content"}}{{with .CVE}}
-<p class="crumb"><a href="/vulns">Vulnerabilities</a> <span aria-hidden="true">/</span> <span>{{.ID}}</span></p>
-<section class="card" id="cve-head"><div class="ch">{{if .Severity}}<span class="sev-{{.Severity}}">{{.Severity}}</span>{{end}}{{if .Tier}}{{template "tierbadge" .Tier}}{{end}}
+{{if eq .Tab "overview"}}<section class="card" id="cve-head"><div class="ch">{{if .Severity}}<span class="sev-{{.Severity}}">{{.Severity}}</span>{{end}}{{if .Tier}}{{template "tierbadge" .Tier}}{{end}}
 <span class="cnt">{{if .State}}no open finding{{else}}{{.Open}} open finding{{if ne .Open 1}}s{{end}} on {{.Hosts}} host{{if ne .Hosts 1}}s{{end}}{{if ne .Total .Open}}, {{.Total}} with assessed ones{{end}}{{end}}</span></div>
 <div class="cb">
 {{if .Title}}<p><strong>{{.Title}}</strong></p>{{end}}
 {{if .State}}<p>{{.State}}</p>{{else if .Why}}{{template "why" .Why}}{{else}}<p><small>No open finding: every finding of this CVE in your scope is assessed as not affected.</small></p>{{end}}
 {{if .HasSample}}{{with .Sample}}<p><small>Attack path: {{template "vec" .}}. Impact: {{template "impact" .}}.</small></p>{{end}}{{end}}
 {{if .Description}}{{if gt (len .Description) 400}}<details class="fold cvedesc-fold"><summary>Description ({{len .Description}} characters)</summary><p class="cvedesc">{{.Description}}</p></details>{{else}}<p class="cvedesc">{{.Description}}</p>{{end}}{{else}}<p><small>No description is stored for this CVE.</small></p>{{end}}
-<p class="cvelinks">{{if .NVD}}<a href="{{.NVD}}" rel="noreferrer noopener">NVD</a>{{end}}{{if .RefURL}}{{if .NVD}} &middot; {{end}}<a href="{{.RefURL}}" rel="noreferrer noopener">Advisory</a>{{end}}{{if .DebianTracker}} &middot; <a href="{{.DebianTracker}}" rel="noreferrer noopener">Debian security tracker</a>{{end}}{{if .History}}{{if or .NVD .DebianTracker .RefURL}} &middot; {{end}}<a href="/history/cve?id={{.ID}}">History of this CVE</a>{{end}}</p>
+<p class="cvelinks">{{if .NVD}}<a href="{{.NVD}}" rel="noreferrer noopener">NVD</a>{{end}}{{if .RefURL}}{{if .NVD}} &middot; {{end}}<a href="{{.RefURL}}" rel="noreferrer noopener">Advisory</a>{{end}}{{if .DebianTracker}} &middot; <a href="{{.DebianTracker}}" rel="noreferrer noopener">Debian security tracker</a>{{end}}</p>
 </div></section>
 
-{{if .Rows}}<section class="card" id="affected"><div class="ch"><h2>Affected here</h2><span class="cnt">{{len .Rows}}{{if .Truncated}} of {{.Total}}{{end}} finding{{if ne (len .Rows) 1}}s{{end}}</span></div>
-<div class="tw"><table class="cvetable">
-<tr><th>Host</th><th>Location</th><th>Package</th><th>Installed</th><th>Fixed in</th><th>Status</th><th>First seen</th><th>Action</th></tr>
-{{range .Rows}}<tr>
+{{else}}<section class="card" id="cve-head"><div class="ch">{{if .Severity}}<span class="sev-{{.Severity}}">{{.Severity}}</span>{{end}}{{if .Tier}}{{template "tierbadge" .Tier}}{{end}}
+<span class="cnt">{{if .State}}no open finding{{else}}{{.Open}} open finding{{if ne .Open 1}}s{{end}} on {{.Hosts}} host{{if ne .Hosts 1}}s{{end}}{{if ne .Total .Open}}, {{.Total}} with assessed ones{{end}}{{end}}</span></div>
+{{if .Title}}<div class="cb"><p><strong>{{.Title}}</strong></p></div>{{end}}</section>
+{{end}}
+{{if eq .Tab "overview"}}
+{{if .Rows}}<section class="card" id="affected"><div class="ch"><h2>Affected here</h2><span class="cnt">{{.AffectedTotal}} finding{{if ne .AffectedTotal 1}}s{{end}} on {{.Hosts}} host{{if ne .Hosts 1}}s{{end}}</span></div>
+<div class="pagebar">{{template "pagesize" .HostsV}}{{template "pager" .HostsV}}</div>
+{{template "sortmore" .HostsV}}
+<div class="tw"><table class="cvetable" data-serversort data-card="Host,Package,Fixed in,Status,Action">
+<tr>{{template "sorthead" .HostsV}}</tr>
+{{range .HostRows}}<tr>
 <td><a href="/hosts/{{.Host}}">{{.Host}}</a></td>
 <td>{{if .Container}}container {{.Container}}{{if .ImageRef}}<br><small>{{.ImageRef}}</small>{{end}}{{else}}host package{{end}}</td>
 <td class="mono">{{.DisplayPkg}}{{if .Path}}<br><code>{{.Path}}</code>{{end}}</td>
 <td class="mono">{{.Installed}}</td>
 <td class="mono">{{if .FixedVersion}}{{.FixedVersion}}{{else}}<span class="nofix">NO FIX</span>{{end}}</td>
-<td data-sort="{{.StatusRank}}">{{.StatusText}}{{template "assessbadge" .ListedFinding}}</td>
-<td data-sort="{{.FirstSeen}}">{{if .FirstSeen}}{{ts .FirstSeen}}{{if .SeenSinceStart}} <small class="tag" title="The container was already running when recording started. The finding may be older.">(since recording started)</small>{{end}}{{else}}unknown{{end}}</td>
+<td>{{.StatusText}}{{template "assessbadge" .ListedFinding}}</td>
+<td>{{if .FirstSeen}}{{ts .FirstSeen}}{{if .SeenSinceStart}} <small class="tag" title="The container was already running when recording started. The finding may be older.">(since recording started)</small>{{end}}{{else}}unknown{{end}}</td>
 <td>{{if not .Container}}<a href="/hosts/{{.Host}}/assess?cve={{$.CVE.ID}}">assess</a>{{else if .Image}}<a href="/hosts/{{.Host}}/assess?cve={{$.CVE.ID}}&amp;image={{.Image}}">assess</a>{{end}}</td>
 </tr>
 {{end}}</table></div>
-{{if .Truncated}}<p class="cardnote">The table shows the first {{len .Rows}} of {{.Total}} findings.</p>{{end}}
-</section>{{end}}
-
-{{if .Assessments}}<section class="card" id="assessments"><div class="ch"><h2>Assessments</h2><span class="cnt">{{len .Assessments}}</span></div>
-<div class="tw"><table>
+{{if gt .HostsV.Pages 1}}<div class="pagebar end">{{template "pager" .HostsV}}</div>{{end}}
+</section>{{else}}<section class="card empty" id="affected"><p>No finding of this CVE is listed in your scope now.</p></section>{{end}}
+{{if .Assessments}}<details class="card fold" id="assessments"><summary><h2>Assessments <span class="cnt">{{len .Assessments}}</span></h2></summary>
+<div class="tw"><table data-card="Host,State,Why,By,When">
 <tr><th>Host</th><th>State</th><th>Why</th><th>Note</th><th>By</th><th>When</th><th>Expires</th></tr>
 {{range .Assessments}}{{with .Assessment}}<tr><td>{{.Host}}{{if .Image}}<br><small>image {{.Image}}</small>{{end}}</td><td>{{.State}}{{if .Expired}} <small>(expired)</small>{{end}}</td><td class="txt">{{.Justification}}</td><td class="txt">{{.Note}}</td><td>{{.Actor}}</td><td data-sort="{{.CreatedAt}}">{{ts .CreatedAt}}</td><td data-sort="{{.ExpiresAt}}">{{if .ExpiresAt}}{{ts .ExpiresAt}}{{else}}never{{end}}</td></tr>
-{{end}}{{end}}</table></div></section>{{end}}
-
-<p class="cardnote"><small><a href="/vulns?q={{.ID}}">Show these findings in the list</a></small></p>
-{{end}}{{end}}
+{{end}}{{end}}</table></div></details>{{end}}
+<p class="pkgact">{{if $.Admin}}<a class="button" href="/vulns/assess?cve={{.ID}}">Assess on several hosts</a> {{end}}{{if .History}}<a class="button" href="{{.Base}}/timeline">Timeline</a> {{end}}<a class="button" href="/vulns?q={{.ID}}">Show in the finding list</a></p>
+{{end}}
+{{if eq .Tab "timeline"}}{{with $.HistCVE}}
+<form method="get" action="{{.Base}}" class="filter">
+<label>Date (UTC, optional) <input type="text" inputmode="numeric" pattern="\d{4}-\d{2}-\d{2}" placeholder="yyyy-mm-dd" maxlength="10" size="10" title="Date as yyyy-mm-dd, for example 2026-11-23" name="date" value="{{.DateStr}}"></label>
+<label>Mode <select name="mode"><option value="known"{{if eq .Mode "known"}} selected{{end}}>Known</option><option value="exposed"{{if eq .Mode "exposed"}} selected{{end}}>Exposed</option></select></label>
+<button type="submit">Show</button>
+</form>
+<details class="how"><summary>What "known", "exposed" and "unknown" mean</summary>
+<p><strong>Known</strong>: the scanner showed the finding, from the first scan that showed it until the scan that no longer showed it. It is what PatchSight knew at the time.</p>
+<p><strong>Exposed</strong>: the vulnerable package was installed, from the change that installed it until the fix. It is the wide, conservative answer (the scanner only sees a package at its next scan, so exposure starts before the first finding). Use it after an incident.</p>
+<p><strong>Unknown on a date</strong>: for that host or image there was a gap (host missing from the inventory, failing scan, truncated package list, image not scanned yet), so nothing can be said. Such hosts are listed apart; they are never counted as clean.</p>
+<p>A date means the end of that day in UTC (23:59:59), or now for today.</p>
+</details>
+{{if not .Found}}<div class="note"><strong>No history for {{.ID}}</strong> in the hosts and images you can see. The id may be wrong, the CVE may never have been found here, or its history may have been pruned.</div>
+{{else}}
+{{range .Sentence}}<p>{{.}}</p>
+{{end}}
+<p><small>{{.ModeText}}</small></p>
+<div class="kindbar"><span>Mode</span><div class="seg" role="group" aria-label="Mode"><a href="{{index .ModeURLs 0}}"{{if eq .Mode "known"}} class="on" aria-current="true"{{end}}>Known</a><a href="{{index .ModeURLs 1}}"{{if eq .Mode "exposed"}} class="on" aria-current="true"{{end}}>Exposed</a></div></div>
+<h2>Affected over time</h2>
+<div class="card chartcard"><div class="body">
+{{with .Chart}}{{$c := .}}{{if .Empty}}<p>No intervals to draw.</p>{{else}}
+<svg class="hchart" viewBox="0 0 {{.W}} {{.H}}" role="img" aria-label="{{.Label}}" focusable="false">
+{{range .YTicks}}<line class="hax" x1="{{$c.PlotL}}" x2="{{$c.PlotR}}" y1="{{.Pos}}" y2="{{.Pos}}"/><text class="htx" x="{{$c.PlotL}}" dx="-6" y="{{.Pos}}" dy="4.5" text-anchor="end">{{.Label}}</text>
+{{end}}{{range .XTicks}}<text class="htx" x="{{.Pos}}" y="{{$c.PlotB}}" dy="17" text-anchor="{{if .Anchor}}{{.Anchor}}{{else}}middle{{end}}">{{.Label}}</text>
+{{end}}{{if .XCaption}}<text class="htx htc" x="{{.W}}" y="{{.H}}" dy="-4" text-anchor="end">{{.XCaption}}</text>
+{{end}}<path class="hc-host" d="{{.HostsArea}}"/><path class="hl-host" d="{{.HostsLine}}"/><path class="hl-ctr" d="{{.Ctr}}"/>
+{{if .DateX}}<line class="hl-date" x1="{{.DateX}}" x2="{{.DateX}}" y1="{{.PlotT}}" y2="{{.PlotB}}"/>{{end}}
+</svg>{{end}}{{end}}
+<ul class="legend"><li><svg class="sw" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><rect class="hc-host" width="10" height="10"/></svg><span>Hosts affected ({{.Summary.OpenHosts}} now, {{.Summary.PeakHosts}} at most)</span></li>
+<li><svg class="sw lw" viewBox="0 0 16 10" aria-hidden="true" focusable="false"><path class="hl-ctr" d="M0 5H16"/></svg><span>Containers affected ({{.Summary.OpenContainers}} now, {{.Summary.PeakContainers}} at most)</span></li>
+{{if .HasDate}}<li><svg class="sw lw" viewBox="0 0 16 10" aria-hidden="true" focusable="false"><path class="hl-date" d="M8 0V10"/></svg><span>The chosen date</span></li>{{end}}</ul>
+<small>A host or container counts while at least one finding of this CVE is {{if eq .Mode "exposed"}}exposed{{else}}known{{end}} on it. Gaps (host not inventoried, scan failing) are not drawn as clean: use the date view for the unknown ones.{{if gt .Summary.StepEvery 1}} One point per {{.Summary.StepEvery}} days.{{end}}</small>
+</div></div>
+<div class="kindbar"><span>Show</span><div class="seg" role="group" aria-label="Table">{{range .ShowOpts}}<a href="{{.URL}}"{{if .On}} class="on" aria-current="true"{{end}}>{{.Label}}</a>{{end}}</div></div>
+{{if eq .Show "date"}}
+{{if .HasDate}}
+<h2>On {{.AtLabel}}</h2>
+{{if .DateNote}}<p class="warn">{{.DateNote}}</p>{{end}}
+{{if .NoHistory}}<div class="note warn"><strong>No history recorded for this date.</strong> Recording began {{if .RecLabel}}at {{.RecLabel}}{{else}}never (no snapshot yet){{end}}. Nothing can be said about earlier dates, not even "clean".</div>
+{{else}}
+<p>{{.NOpenHosts}} host(s) and {{.NOpenCtrs}} container(s) had {{.ID}} on that date ({{if eq .Mode "exposed"}}exposed{{else}}known{{end}}). <strong>{{.NUnknownH}} host(s) and {{.NUnknownC}} container(s) are unknown on that date</strong> and listed below: they may have had it. <a href="{{.DayURL}}">All hosts on that day</a></p>
+<h3>Hosts with {{.ID}}</h3>
+{{if .OpenHosts}}{{template "pagesize" .OpenHostsV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .OpenHostsV}}</tr>
+{{range .OpenHosts}}<tr><td><a href="{{.HostURL}}">{{.Host}}</a></td><td>{{.Pkg}}</td><td>{{.Installed}}</td><td>{{.Opened}}</td><td>{{.Present}}</td><td>{{.Note}}{{if .Backfilled}} <small class="tag" title="At least one of these lives was rebuilt later from earlier records: its times are approximate.">(backfilled)</small>{{end}}</td></tr>
+{{end}}</table></div>{{template "pager" .OpenHostsV}}
+{{else}}<p>No host is known to have had it on that date.</p>{{end}}
+<h3>Containers with {{.ID}}</h3>
+{{if .OpenCtrs}}{{template "pagesize" .OpenCtrsV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .OpenCtrsV}}</tr>
+{{range .OpenCtrs}}<tr><td><a href="/hosts/{{.Host}}">{{.Host}}</a></td><td>{{.Container}}</td><td>{{.Image}}</td><td>{{.Pkg}}</td><td>{{.Deployed}}</td><td>{{.Note}}</td></tr>
+{{end}}</table></div>{{template "pager" .OpenCtrsV}}
+{{else}}<p>No container is known to have had it on that date.</p>{{end}}
+<h3>Unknown on that date</h3>
+{{if .Unknown}}{{template "pagesize" .UnknownV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .UnknownV}}</tr>
+{{range .Unknown}}<tr><td><a href="/hosts/{{.Host}}">{{.Host}}</a></td><td>{{.Container}}</td><td>{{.Why}}</td></tr>
+{{end}}</table></div>{{template "pager" .UnknownV}}
+{{else}}<p>No host or container was in a gap on that date.</p>{{end}}
+{{end}}
+{{end}}
+{{end}}
+{{if eq .Show "data"}}
+<h3>Data of the chart</h3>
+{{template "pagesize" .DaysV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .DaysV}}</tr>
+{{range .Days}}<tr><td>{{.Day}}</td><td class="num">{{.Hosts}}</td><td class="num">{{.Containers}}</td><td class="num">{{.Opn}}</td><td class="num">{{.Endd}}</td></tr>
+{{end}}</table></div>{{template "pager" .DaysV}}
+{{end}}
+{{if eq .Show "hosts"}}
+<h2>Lives per host</h2>
+<p><small>One row per time a host showed this CVE for a package. A fixed finding closes its life; if it comes back it is a new row.</small></p>
+{{if .HostLives}}{{template "pagesize" .HostLivesV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .HostLivesV}}</tr>
+{{range .HostLives}}<tr><td><a href="{{.HostURL}}">{{.Host}}</a></td><td><a href="{{.PkgURL}}">{{.Pkg}}</a></td><td>{{.Installed}}</td><td><a href="{{.OpenedURL}}">{{.Opened}}</a></td><td>{{.Present}}</td><td>{{.Closed}}</td><td>{{.Duration}}</td><td>{{.Reason}}{{if .Backfilled}} <small class="tag" title="Rebuilt later from a past PatchSight fix: the open and close times are approximate (the fix lies between the approval and the confirming re-scan).">(backfilled)</small>{{end}}</td></tr>
+{{end}}</table></div>{{template "pager" .HostLivesV}}
+{{else}}<p>No host had this CVE.</p>{{end}}
+{{end}}
+{{if eq .Show "containers"}}
+<h2>Lives per container</h2>
+<p><small>One row per container deployment that ran an image with this CVE; the same image on many containers gives a row each.</small></p>
+{{if .CtrLives}}{{template "pagesize" .CtrLivesV}}
+<div class="card tw"><table data-serversort><tr>{{template "sorthead" .CtrLivesV}}</tr>
+{{range .CtrLives}}<tr><td><a href="/hosts/{{.Host}}">{{.Host}}</a></td><td>{{.Container}}</td><td>{{.Image}}</td><td>{{.Deployed}}</td><td>{{.Since}}</td><td>{{.Until}}</td><td class="num">{{.Packages}}</td></tr>
+{{end}}</table></div>{{template "pager" .CtrLivesV}}
+{{else}}<p>No container image had this CVE.</p>{{end}}
+{{end}}
+{{end}}
+{{end}}
+{{end}}{{end}}{{end}}

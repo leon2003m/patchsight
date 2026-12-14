@@ -72,7 +72,9 @@ type Funnel struct {
 	// most FunnelListMax); UpdateCount is the exact number.
 	Updates     []FunnelUpdate
 	UpdateCount int
-	UpdateHosts int
+	// UpdateCVEs is the sum of the CVEs of all updates (a CVE that two updates fix counts twice); ImageCVEs the same for images.
+	UpdateCVEs, ImageCVEs int
+	UpdateHosts           int
 	// Truncated is true when Updates holds fewer rows than UpdateCount.
 	Truncated bool
 	// Images lists the image units of level 1 (the most urgent first, at most
@@ -148,16 +150,32 @@ func funnelReusesExc(f CombinedFilter) bool {
 
 // funnel computes the Funnel for the filter f (scope set). exc are the exception
 // rows of listCombinedPage for funnelFilter(f), or nil to read them here.
-func (s *Store) funnel(ctx context.Context, sc Scope, f CombinedFilter, exc []excRow, haveExc bool) (Funnel, error) {
-	return s.funnelWith(ctx, sc, f, exc, haveExc, false)
+func (s *Store) funnel(ctx context.Context, sc Scope, f CombinedFilter, exc []excRow, haveExc bool, pg FunnelPages) (Funnel, error) {
+	return s.funnelWith(ctx, sc, f, exc, haveExc, false, pg)
 }
+
+// FunnelPage asks for one sorted page of a level 1 list (docs/SCALE.md, section 34). Limit 0 = the default list (the
+// most urgent first, cut at FunnelListMax or FunnelImageListMax). The sort keys of the update list are "host",
+// "package", "installed", "fixed", "cves" and "worst"; of the image list "image", "containers", "cves", "findings" and
+// "worst"; any other key (and "urgent") is the urgency order. Rows of an equal key keep the urgency order, also when Desc.
+type FunnelPage struct {
+	Sort          string
+	Desc          bool
+	Offset, Limit int
+	// NoList: the caller does not show this list. A request that the stored header (header_store.go) can answer
+	// leaves the list out; any other request makes it as before.
+	NoList bool
+}
+
+// FunnelPages are the pages of the two lists of level 1.
+type FunnelPages struct{ Updates, Images FunnelPage }
 
 // funnelAll is funnel with every level 1 unit in Funnel.units (not cut at FunnelListMax).
 func (s *Store) funnelAll(ctx context.Context, sc Scope, f CombinedFilter) (Funnel, error) {
-	return s.funnelWith(ctx, sc, f, nil, false, true)
+	return s.funnelWith(ctx, sc, f, nil, false, true, FunnelPages{})
 }
 
-func (s *Store) funnelWith(ctx context.Context, sc Scope, f CombinedFilter, exc []excRow, haveExc, all bool) (Funnel, error) {
+func (s *Store) funnelWith(ctx context.Context, sc Scope, f CombinedFilter, exc []excRow, haveExc, all bool, pg FunnelPages) (Funnel, error) {
 	ff := funnelFilter(f)
 	if !haveExc {
 		var err error
@@ -170,10 +188,10 @@ func (s *Store) funnelWith(ctx context.Context, sc Scope, f CombinedFilter, exc 
 	if err != nil {
 		return out, err
 	}
-	if err := s.funnelUpdates(ctx, ff, exc, act, &out, all); err != nil {
+	if err := s.funnelUpdates(ctx, ff, exc, act, &out, all, pg.Updates); err != nil {
 		return out, err
 	}
-	if err := s.fillFunnelImages(ctx, ff, exc, act, &out); err != nil {
+	if err := s.fillFunnelImages(ctx, ff, exc, act, &out, pg.Images); err != nil {
 		return out, err
 	}
 	if err := s.funnelSeverities(ctx, ff, exc, &out); err != nil {
@@ -183,13 +201,14 @@ func (s *Store) funnelWith(ctx context.Context, sc Scope, f CombinedFilter, exc 
 }
 
 // fillFunnelImages adds the image units to level 1.
-func (s *Store) fillFunnelImages(ctx context.Context, f CombinedFilter, exc []excRow, act map[string]bool, out *Funnel) error {
-	list, t, err := s.funnelImages(ctx, f, exc, act, FunnelImageListMax)
+func (s *Store) fillFunnelImages(ctx context.Context, f CombinedFilter, exc []excRow, act map[string]bool, out *Funnel, pg FunnelPage) error {
+	list, t, err := s.funnelImages(ctx, f, exc, act, FunnelImageListMax, pg)
 	if err != nil {
 		return err
 	}
 	out.ImageCount, out.ImageContainers, out.ImageHosts = t.Units, t.Containers, t.Hosts
-	out.ImagesTruncated = t.Units > len(list)
+	out.ImagesTruncated = t.Units > len(list) && pg.Limit == 0
+	out.ImageCVEs = t.CVEs
 	out.Images = list
 	return nil
 }
@@ -217,7 +236,7 @@ func (s *Store) funnelUnits(ctx context.Context, sc Scope, f CombinedFilter) ([]
 		return nil, err
 	}
 	out := Funnel{Ok: true, Sev: map[string]FunnelSev{}}
-	if err := s.funnelUpdates(ctx, ff, exc, act, &out, true); err != nil {
+	if err := s.funnelUpdates(ctx, ff, exc, act, &out, true, FunnelPage{}); err != nil {
 		return nil, err
 	}
 	return out.units, nil
@@ -298,7 +317,7 @@ SELECT h,e,p,v,c,MIN(r),group_concat(DISTINCT f),group_concat(DISTINCT i),MAX(k)
 // funnelUpdates fills level 1 from the stored units (funnel_units.go). The units that hold an
 // exception group (assessed, kernel, orphaned, third-party) are judged here by their real state.
 // all keeps every unit in out.units (FixCandidatesScoped); else only the list of the page is read.
-func (s *Store) funnelUpdates(ctx context.Context, f CombinedFilter, exc []excRow, act map[string]bool, out *Funnel, all bool) error {
+func (s *Store) funnelUpdates(ctx context.Context, f CombinedFilter, exc []excRow, act map[string]bool, out *Funnel, all bool, pg FunnelPage) error {
 	if f.Location == LocContainer {
 		return nil // image findings need a new image, not a package update
 	}
@@ -306,18 +325,25 @@ func (s *Store) funnelUpdates(ctx context.Context, f CombinedFilter, exc []excRo
 		if err := s.funnelUpdatesLive(ctx, f, exc, act, out); err != nil {
 			return err
 		}
+		if pg.Limit > 0 {
+			out.Updates, out.Truncated = pageUpdates(out.units, pg), false
+		}
 		if !all {
 			out.units = nil
 		}
 		return nil
 	}
 	limit := FunnelListMax + 1
-	if all {
+	if all || pg.Limit > 0 {
 		limit = 0
 	}
-	list, err := s.readFunnelUnits(ctx, f, exc, act, limit, out)
+	list, err := s.readFunnelUnits(ctx, f, exc, act, limit, pg, out)
 	if err != nil {
 		return err
+	}
+	if pg.Limit > 0 { // the page itself
+		out.Updates, out.Truncated = list, false
+		return nil
 	}
 	if all {
 		out.units = list

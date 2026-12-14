@@ -8,7 +8,7 @@ import (
 
 // OrphanedFixText is the fix text of a deb group whose binaries are all
 // orphaned (see orphanSet).
-const OrphanedFixText = "no archive carries this version (left over from an older release or installed by hand): remove or replace it"
+const OrphanedFixText = "no configured archive carries this version: remove or replace it"
 
 // orphanSet is, per host, the packages that only dpkg's status file knows
 // (out_of_distro origin "dpkg-status": no configured archive carries the

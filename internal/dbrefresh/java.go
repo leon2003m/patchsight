@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"patchsight/internal/runutil"
 	"patchsight/internal/vuln"
 )
 
@@ -73,7 +74,7 @@ func (e *NoSpaceError) Error() string {
 		e.Dir, e.Name, e.Need, e.Available)
 }
 
-var freeSpaceFn = freeSpace
+var freeSpaceFn = runutil.FreeSpace
 
 // spaceNeeded estimates the bytes a download needs while the old DB stays in place: the
 // compressed archive, the extracted DB and a margin of 5 % plus 64 MiB. compressed is the layer

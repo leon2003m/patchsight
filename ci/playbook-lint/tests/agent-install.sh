@@ -55,6 +55,10 @@ t_expect "a bad pw_zabbix_server is refused before any change" $([ $t_rc -ne 0 ]
 
 t_run -e pw_active_only=maybe -e pw_zabbix_server=x.example
 t_expect "a bad switch is refused before any change" $([ $t_rc -ne 0 ] && ! printf '%s' "$t_out" | grep -q 'TASK \[Make the script folder\]'; echo $?)
+t_run -e pw_docker_mode=socket -e pw_zabbix_server=x.example
+t_expect "a bad pw_docker_mode is refused before any change" $([ $t_rc -ne 0 ] && ! printf '%s' "$t_out" | grep -q 'TASK \[Make the script folder\]'; echo $?)
+t_run -e pw_docker_mode=timer -e pw_zabbix_server=x.example
+t_expect "pw_docker_mode=timer on a host without docker.sock changes no Docker part" $([ $t_rc -eq 0 ] && t_is "Install curl and jq (pw-docker-containers.sh needs them)" skipping; echo $?)
 
 t_conf_with 'ServerActive=proxy-a.example:10051'
 t_sum=$(sha256sum "$t_conf")

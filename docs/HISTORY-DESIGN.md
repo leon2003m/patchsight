@@ -246,8 +246,8 @@ All routes tenant-scoped through `hist_hosts`. Every header sorts server-side; p
 | page | content | source and index | est. p95 |
 |---|---|---|---|
 | Host, tab "History" (`/hosts/{name}/history?from=&to=`) | three tables: package changes (with "fixed N CVEs" and the run link), findings opened/closed, containers and events | `pkg_changes_host`, `fl_host_opened`, `fl_host_closed`, `cd_host`, `host_events_host` | under 50 ms |
-| CVE timeline (`/history/cve?id=`) | sentence "first seen, N hosts at peak, last host fixed at T (or still open on N)"; step chart of affected hosts over time; table of lives per host and container | `fl_vuln`, `il_vuln` then `cd_digest` | under 60 ms |
-| Open on date D (same page, `&date=D&mode=known|exposed`) | hosts and containers with the CVE on D, plus the "unknown on D" hosts | same indexes with the interval predicate | under 60 ms |
+| CVE timeline (tab "Timeline" of the CVE page, `/cves/{id}/timeline`; the old `/history/cve?id=` redirects there) | sentence "first seen, N hosts at peak, last host fixed at T (or still open on N)"; step chart of affected hosts over time; table of lives per host and container | `fl_vuln`, `il_vuln` then `cd_digest` | under 60 ms |
+| Open on date D (same tab, `?date=D&mode=known|exposed`) | hosts and containers with the CVE on D, plus the "unknown on D" hosts | same indexes with the interval predicate | under 60 ms |
 | Open on date D without a CVE (`/history/day?date=`) | per-host counts on D by tier and severity; no row list of millions | `daily_host_counts` (day prefix) | under 30 ms |
 | Weekly changes (`/history/changes?week=`) | per host: packages changed, CVEs fixed, opened, runs, gaps; second table: packages changed on most hosts | `daily_host_activity` (7 x 500 rows); `pkg_changes_time` | under 40 ms; package table under 120 ms |
 | Trends (`/history/trends?range=`) | one small line chart per tier, opened vs fixed per week (two lines), hosts with act-now findings (numbers instead of charts below 4 data points); opened and fixed count one per (host, CVE) | `daily_counts`, `daily_host_activity` | under 30 ms |

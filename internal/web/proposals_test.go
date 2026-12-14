@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"patchsight/internal/inventory"
 	"patchsight/internal/store"
@@ -189,7 +190,7 @@ func TestProposalPageShowsProposedFix(t *testing.T) {
 	e := setup(t, false)
 	ctx := context.Background()
 	if err := e.st.ReplaceSnapshot(ctx, []store.HostSnapshot{{
-		Name: "web1", ZabbixID: "1",
+		Name: "web1", ZabbixID: "1", PackagesAt: time.Now(),
 		Packages: []inventory.Package{
 			{Name: "libssl3", Version: "3.0.11-1", Arch: "amd64", SourceName: "openssl", SourceVersion: "3.0.11-1"},
 			{Name: "openssl", Version: "3.0.11-1", Arch: "amd64", SourceName: "openssl", SourceVersion: "3.0.11-1"},
@@ -242,7 +243,7 @@ func TestProposalPageShowsProposedFix(t *testing.T) {
 func dropCandidates(t *testing.T, e *env) {
 	t.Helper()
 	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{
-		Name: "web1", ZabbixID: "1",
+		Name: "web1", ZabbixID: "1", PackagesAt: time.Now(),
 		Packages: []inventory.Package{{Name: "bash", Version: "5", Arch: "amd64"}},
 	}})
 	if err != nil {

@@ -72,6 +72,38 @@ func (inv *Inventory) addHost(group, name, addr string) error {
 	return nil
 }
 
+// merge adds the hosts and groups of o to inv (several inventory files read as
+// one, like ansible-playbook -i a -i b).
+func (inv *Inventory) merge(o *Inventory) error {
+	for name, h := range o.hosts {
+		if len(h.addrs) == 0 {
+			if err := inv.addHost("", name, ""); err != nil {
+				return err
+			}
+		}
+		for _, a := range h.addrs {
+			if err := inv.addHost("", name, a); err != nil {
+				return err
+			}
+		}
+	}
+	delete(inv.direct, "") // addHost needed a group; the real ones follow
+	for g, hs := range o.direct {
+		if inv.direct[g] == nil {
+			inv.direct[g] = map[string]bool{}
+		}
+		for h := range hs {
+			inv.direct[g][h] = true
+		}
+	}
+	for g, cs := range o.children {
+		for c := range cs {
+			inv.addChild(g, c)
+		}
+	}
+	return nil
+}
+
 func (inv *Inventory) addChild(parent, child string) {
 	if inv.children[parent] == nil {
 		inv.children[parent] = map[string]bool{}

@@ -497,7 +497,7 @@ func (s *Store) coarseCounts(ctx context.Context, f CombinedFilter, hs *hostStre
 			}
 			return out, nil, nil
 		}
-		page, _, _, _, err := s.pageAggs(ctx, f, src, acc.exc, CVESpec{Sort: "id", Desc: f.Desc, Limit: 1 << 30})
+		page, _, _, _, err := s.pageAggs(ctx, f, src, acc.exc, CVESpec{Sort: "id", Desc: f.Desc, Limit: 1 << 30}, nil)
 		if err != nil {
 			return nil, nil, err
 		}

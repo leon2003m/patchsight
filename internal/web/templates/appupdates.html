@@ -1,0 +1,18 @@
+{{define "content"}}{{with .AppUpdates}}
+<div class="note"><strong>These are update notices, not security findings.</strong> They list only the software that a host runs as its main application: PHP applications, and the main software that an admin confirmed (git checkout, container image, vendor package or manual entry). They do not list libraries or operating-system packages. The CVE scanner owns security alerts: a security release below points to the findings of that application. A bug-fix release is not a notice and is listed collapsed at the end.</div>
+{{if not .Enabled}}<p class="cb">The update check is off. Set <code>update_check = true</code> in <code>[advisories]</code> to read the latest releases of the mapped repositories.</p>
+{{else}}
+<section class="card"><div class="ch"><h2>Feature and security releases</h2><span class="cnt">{{len .Notable}} application{{if ne (len .Notable) 1}}s{{end}}</span></div>
+{{if .Notable}}<div class="tw"><table class="compact">
+<tr><th>Release</th><th>Application</th><th>Type</th><th>Host</th><th>Installed</th><th>Latest</th></tr>
+{{range .Notable}}<tr><td class="lead" data-label="Release" data-sort="{{.KindRank}}">{{template "updchips" .Info}}{{template "updwhy" .Info}}</td><td data-label="Application">{{.App}}</td><td data-label="Type">{{.Type}}</td><td data-label="Host"><a href="{{.HostURL}}">{{.Host}}</a></td><td data-label="Installed">{{.Installed}}</td><td data-label="Latest">{{if .URL}}<a href="{{.URL}}" rel="noreferrer noopener">{{.Latest}}</a>{{else}}{{.Latest}}{{end}}{{if .ByVersion}}<br><small>by version number only</small>{{end}}</td></tr>
+{{end}}</table></div>
+{{else}}<p class="cb">No application on the hosts you can see is behind by a feature or security release, as far as the last release check knows. An application without a mapped repository, or with an unknown version, is not checked.</p>{{end}}
+</section>
+{{if .Bugfix}}<details class="card fold"><summary>{{len .Bugfix}} application{{if ne (len .Bugfix) 1}}s are{{else}} is{{end}} behind by bug-fix releases only</summary>
+<div class="tw"><table class="compact">
+<tr><th>Release</th><th>Application</th><th>Type</th><th>Host</th><th>Installed</th><th>Latest</th></tr>
+{{range .Bugfix}}<tr><td data-label="Release" data-sort="{{.KindRank}}">{{template "updchips" .Info}}{{template "updwhy" .Info}}</td><td data-label="Application">{{.App}}</td><td data-label="Type">{{.Type}}</td><td data-label="Host"><a href="{{.HostURL}}">{{.Host}}</a></td><td data-label="Installed">{{.Installed}}</td><td data-label="Latest">{{if .URL}}<a href="{{.URL}}" rel="noreferrer noopener">{{.Latest}}</a>{{else}}{{.Latest}}{{end}}{{if .ByVersion}}<br><small>by version number only</small>{{end}}</td></tr>
+{{end}}</table></div></details>{{end}}
+{{end}}
+{{end}}{{end}}

@@ -9,9 +9,12 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"patchsight/internal/images"
 )
 
 // Limits from the data contract.
@@ -66,6 +69,10 @@ type Result[T any] struct {
 	// Truncated: the agent cut the list at its cap (a "@truncated" line, the
 	// unmanaged-files and unmanaged-procs items).
 	Truncated bool
+	// CutReason and CutListed say why (CutCap, CutTime or CutUnreadable) and how many paths the agent listed
+	// ("@truncated <reason> <n>"). An old agent prints a bare "@truncated": CutReason is then CutCap, CutListed 0.
+	CutReason string
+	CutListed int
 	// Unreadable: paths the agent could not read (no permission, "@unreadable <path>"
 	// lines of the unmanaged-files item). They are not scanned and never count as clean.
 	Unreadable []string
@@ -94,16 +101,15 @@ type Container struct {
 	// input: ParseDocker keeps only a value that passes CleanComposePath /
 	// CleanComposeFiles, else leaves it empty.
 	ComposeWorkingDir, ComposeConfigFiles string
-	// ImageID is the local image ID (sha256:<64 hex>, "" = an agent that does not send it). It links the
-	// container to its block of the patchsight.docker.image.pkgs item.
+	// ImageID is the local image ID (sha256:<64 hex>, "" = an agent that does not send it). The parser checks
+	// its shape; PatchSight does not use it further.
 	ImageID string
-	// LocalImage is set by the collector for a container whose image was built on the host and whose
-	// package list is scanned (see ParseDockerImagePkgs). It is not stored with the container: the store
-	// keeps the package list once per image (local_image_pkgs).
-	LocalImage *LocalImage
-	// RegistryDigest and RegistryRef are set by the collector when a container with a registry digest is scanned
-	// from the package list of the host in place of the registry (the registry scan failed or is not possible, see
-	// the collector): the digest and the scan reference of the registry scan, which keeps being tried.
+	// ImageSource is the OCI label org.opencontainers.image.source of the image ("" = no label, or an agent that does not send it). The
+	// parser keeps only a plain https URL of at most 200 bytes. It is a hint for a repository SUGGESTION, never a fact.
+	ImageSource string
+	// RegistryDigest and RegistryRef are the digest and scan reference of the registry scan of a container that
+	// an older version scanned from the package list of the host. Current versions never set them; a last known
+	// container list (StaleSince) can still carry stored values.
 	RegistryDigest, RegistryRef string
 	// Filled by the collector (images.Policy), not by the parser: the
 	// reference PatchSight may hand to Trivy, or why there is none.
@@ -118,8 +124,7 @@ func ParseDpkg(s string) (Result[Package], error) {
 	return parseWire(s, "dpkg", 5, dpkgRow)
 }
 
-// dpkgRow validates one row of the dpkg package list (also used for the package rows of a
-// container image, see ParseDockerImagePkgs).
+// dpkgRow validates one row of the dpkg package list.
 func dpkgRow(f []string) (Package, bool) {
 	ok := match(reName, f[0]) && match(reVersion, f[1]) && match(reArch, f[2]) &&
 		match(reName, f[3]) && match(reVersion, f[4])
@@ -148,21 +153,22 @@ func parseUpgradable(s, kind string, nameRe, verRe, lastRe *regexp.Regexp) (Resu
 
 // ParseDocker parses the patchsight.docker.containers item.
 //
-// A line has eight fields: name, image reference, image digest, compose project,
-// state, compose working directory, compose config files, image ID. An agent from
-// before the image ID sends seven, one from before the two compose labels sends
+// A line has nine fields: name, image reference, image digest, compose project,
+// state, compose working directory, compose config files, image ID, image source
+// label. An agent from before the image source sends eight, one from before the image ID sends seven, one from before the two compose labels sends
 // five; a line with six or with trailing empty fields stripped by Zabbix is read
 // the same way (the missing ones are empty). A label value that is not valid is
 // dropped, the container line stays. The image ID must be empty or sha256:<64 hex>.
 func ParseDocker(s string) (Result[Container], error) {
-	return parseWire(s, "docker", 8, func(f []string) (Container, bool) {
-		for len(f) < 8 {
+	return parseWire(s, "docker", 9, func(f []string) (Container, bool) {
+		for len(f) < 9 {
 			f = append(f, "")
 		}
 		ok := match(reCName, f[0]) && match(reImage, f[1]) && match(reDigest, f[2]) &&
 			match(reProject, f[3]) && match(reState, f[4]) && match(reDigest, f[7])
 		return Container{Name: f[0], ImageRef: f[1], ImageDigest: f[2], ComposeProject: f[3], State: f[4],
-			ComposeWorkingDir: CleanComposePath(f[5]), ComposeConfigFiles: CleanComposeFiles(f[6]), ImageID: f[7]}, ok
+			ComposeWorkingDir: CleanComposePath(f[5]), ComposeConfigFiles: CleanComposeFiles(f[6]), ImageID: f[7],
+			ImageSource: CleanImageSource(f[8])}, ok
 	})
 }
 
@@ -300,12 +306,43 @@ func ParseUnmanagedFiles(s string) (Result[string], error) { return parsePaths(s
 // /dev/shm. A path may end with " (deleted)": the file is gone but the program still runs.
 func ParseUnmanagedProcs(s string) (Result[string], error) { return parsePaths(s, "unmanaged-procs") }
 
+// Reasons of a "@truncated" line of the unmanaged items.
+const (
+	CutCap        = "cap"        // the agent stopped at its cap of paths
+	CutTime       = "time"       // the search of the home and temporary folders ran out of time
+	CutUnreadable = "unreadable" // more "@unreadable" lines than the agent prints
+)
+
+// parseCut reads "@truncated", "@truncated <reason> <n>" (and nothing else) from one line.
+func parseCut(line string) (reason string, listed int, ok bool) {
+	rest, found := strings.CutPrefix(line, "@truncated")
+	if !found {
+		return "", 0, false
+	}
+	if rest == "" {
+		return CutCap, 0, true
+	}
+	f := strings.Fields(rest)
+	if rest[0] != ' ' || len(f) != 2 || (f[0] != CutCap && f[0] != CutTime && f[0] != CutUnreadable) {
+		return "", 0, false
+	}
+	n, err := strconv.Atoi(f[1])
+	if err != nil || n < 0 || n > MaxPathRows*4 {
+		return "", 0, false
+	}
+	return f[0], n, true
+}
+
 func parsePaths(s, kind string) (Result[string], error) {
 	cut := false
+	cutReason, cutListed := "", 0
 	var unread []string
 	marks := 0 // marker lines: the parser counted each one as a rejected row
 	r, err := parseWire(s, kind, 1, func(f []string) (string, bool) {
-		if f[0] == "@truncated" {
+		if reason, n, ok := parseCut(f[0]); ok {
+			if !cut || reason == CutCap { // the agent's cap is the more serious one
+				cutReason, cutListed = reason, n
+			}
 			cut = true
 			marks++
 			return "", false
@@ -314,8 +351,8 @@ func parsePaths(s, kind string) (Result[string], error) {
 			marks++
 			if len(unread) < MaxUnreadable {
 				unread = append(unread, p)
-			} else {
-				cut = true
+			} else if !cut {
+				cut, cutReason, cutListed = true, CutUnreadable, MaxUnreadable
 			}
 			return "", false
 		}
@@ -327,7 +364,7 @@ func parsePaths(s, kind string) (Result[string], error) {
 	r.Rejected -= marks // a marker line is no rejected row
 	r.Unreadable = unread
 	if cut {
-		r.Truncated = true
+		r.Truncated, r.CutReason, r.CutListed = true, cutReason, cutListed
 	}
 	return r, err
 }
@@ -509,8 +546,7 @@ func ParseOS(s string) (OS, error) {
 }
 
 // OSFromPretty maps a PRETTY_NAME to the OS PatchSight can match (ID and Version empty for
-// any other distribution). It is the one mapping of the host OS item and of the os-release of a
-// container image. The caller has checked that pretty has the shape rePretty allows.
+// any other distribution). It is the one mapping of the host OS item. The caller has checked that pretty has the shape rePretty allows.
 func OSFromPretty(pretty string) OS {
 	o := OS{Pretty: pretty}
 	if m := reDebian.FindStringSubmatch(pretty); m != nil {
@@ -526,3 +562,8 @@ func OSFromPretty(pretty string) OS {
 	}
 	return o
 }
+
+// IsLocalImage reports whether the stored scan reference of the container is the one of an image that an older
+// version scanned from the package list of the host (images.IsLocalScanRef). Only a last known container list can
+// still have one.
+func (c Container) IsLocalImage() bool { return images.IsLocalScanRef(c.ScanRef) }

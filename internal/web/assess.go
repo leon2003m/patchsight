@@ -73,6 +73,7 @@ func (s *Server) handleAssess(w http.ResponseWriter, r *http.Request, sess Sessi
 		return
 	}
 	d := s.base(sess, "Assessment of "+view.VulnID)
+	d.Crumbs = []crumb{{"Vulnerabilities", "/vulns"}, {view.VulnID, "/cves/" + url.PathEscape(view.VulnID)}, {"Assess on " + host, ""}}
 	d.Admin = sc.RoleFor(tenant) == RoleAdmin
 	d.AView = &view
 	d.AssessStates, d.Justifications = store.AssessStates, store.Justifications
@@ -256,6 +257,9 @@ func (s *Server) handleBulkAssessSave(w http.ResponseWriter, r *http.Request, se
 	http.Redirect(w, r, bulkPath(as[0].VulnID), http.StatusSeeOther) // #nosec G710
 }
 
+// factKeyCustom is the key_choice value that means "use the free text key".
+const factKeyCustom = "custom"
+
 // handleFact records, changes or revokes one fact of the host.
 func (s *Server) handleFact(w http.ResponseWriter, r *http.Request, sess Session) {
 	host := r.PathValue("name")
@@ -264,15 +268,32 @@ func (s *Server) handleFact(w http.ResponseWriter, r *http.Request, sess Session
 		return
 	}
 	ctx, key := r.Context(), strings.TrimSpace(r.PostFormValue("key"))
+	// The key select (key_choice) names a known key. Empty or "custom" (and a
+	// request without the field) uses the free text key.
+	if c := r.PostFormValue("key_choice"); c != "" && c != factKeyCustom {
+		key = c
+	}
 	var err error
 	switch r.PostFormValue("action") {
 	case "set":
 		n, ok := days(r.PostFormValue("expiry_days"))
-		if !ok {
+		if !ok || n < 0 {
 			s.fail(w, sess, http.StatusBadRequest, "Rejected: the expiry must be a number of days.")
 			return
 		}
-		_, err = s.store.SetFactScoped(ctx, sc.AdminStore(), sess.Name, host, key, r.PostFormValue("value"), n)
+		if r.PostFormValue("never_expires") != "" {
+			n = store.FactNeverExpires
+		}
+		// The value select (value_choice) wins over the free text value.
+		value := r.PostFormValue("value")
+		if c := r.PostFormValue("value_choice"); c != "" {
+			value = c
+		}
+		if value, err = store.ValidateKnownFactValue(key, value); err != nil {
+			s.writeFailed(w, sess, "fact", err)
+			return
+		}
+		_, err = s.store.SetFactScoped(ctx, sc.AdminStore(), sess.Name, host, key, value, n)
 	case "revoke":
 		err = s.store.RevokeFactScoped(ctx, sc.AdminStore(), sess.Name, host, key)
 	default:

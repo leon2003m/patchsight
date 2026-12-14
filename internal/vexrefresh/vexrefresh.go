@@ -17,7 +17,9 @@ import (
 	"strings"
 	"time"
 
+	"patchsight/internal/exploit"
 	"patchsight/internal/runutil"
+	"patchsight/internal/store"
 	"patchsight/internal/vuln"
 )
 
@@ -82,20 +84,93 @@ func Run(ctx context.Context, o Options) error {
 	return swap(filepath.Join(o.CacheDir, "vex"), fresh)
 }
 
-// Loop downloads at once and then every interval until ctx is done. Errors are
-// logged and retried at the next tick; scans keep using the last good copy.
-func Loop(ctx context.Context, o Options, interval time.Duration, log *slog.Logger) {
+// State is where the refresher keeps the state of the download. *store.Store implements it.
+type State interface {
+	VEXFeedState(ctx context.Context) (st store.FeedState, ok bool, err error)
+	SaveVEXSuccess(ctx context.Context) error
+	SaveVEXFailure(ctx context.Context, msg string) error
+}
+
+const (
+	checkEvery = time.Minute
+	retryBase  = 5 * time.Minute // wait after the first failure; it doubles at each failure
+	retryMax   = time.Hour       // the longest wait after a failure (or Interval if shorter)
+)
+
+// retryDelay is the wait after the given number of failed downloads in a row: 5 minutes,
+// doubling, at most one hour.
+func retryDelay(fails int) time.Duration {
+	d := retryBase
+	for i := 1; i < fails && d < retryMax; i++ {
+		d *= 2
+	}
+	return min(d, retryMax)
+}
+
+// Refresher downloads the repositories when the last try is older than Interval, or older than the
+// retry wait after a failure (5 minutes, doubling, at most 1 hour), and keeps the state like the other feeds do (doctor reads it). A failed
+// download keeps the previous copy; scans keep using it.
+type Refresher struct {
+	Opts     Options
+	State    State
+	Interval time.Duration
+	Log      *slog.Logger
+	Now      func() time.Time                     // nil = time.Now
+	Download func(context.Context, Options) error // nil = Run
+}
+
+func (r *Refresher) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// Loop checks every minute whether a download is due, starting at once.
+func (r *Refresher) Loop(ctx context.Context) {
 	for {
-		if err := Run(ctx, o); err != nil {
-			log.Error("vex repository download failed (the previous copy stays)", "err", err)
-		} else {
-			log.Info("vex repositories refreshed")
-		}
+		r.Once(ctx)
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(interval):
+		case <-time.After(checkEvery):
 		}
+	}
+}
+
+// Once downloads the repositories if a download is due.
+func (r *Refresher) Once(ctx context.Context) {
+	st, ok, err := r.State.VEXFeedState(ctx)
+	if err != nil {
+		r.Log.Error("read vex repository state", "err", err)
+		return
+	}
+	if ok {
+		wait := r.Interval
+		if st.Error != "" {
+			wait = min(wait, retryDelay(max(st.Fails, 1)))
+		}
+		if t, err := time.Parse(time.RFC3339Nano, st.LastTry); err == nil && r.now().Sub(t) < wait {
+			return
+		}
+	}
+	dl := r.Download
+	if dl == nil {
+		dl = Run
+	}
+	if err := dl(ctx, r.Opts); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		r.Log.Error("vex repository download failed (the previous copy stays)", "err", err, "failed_in_a_row", st.Fails+1, "last_ok", st.LastOK, "next_try_in", min(r.Interval, retryDelay(st.Fails+1)).String())
+		if ferr := r.State.SaveVEXFailure(ctx, exploit.OneLine(err.Error())); ferr != nil {
+			r.Log.Error("save vex repository failure", "err", ferr)
+		}
+		return
+	}
+	r.Log.Info("vex repositories refreshed")
+	if serr := r.State.SaveVEXSuccess(ctx); serr != nil {
+		r.Log.Error("save vex repository state", "err", serr)
 	}
 }
 

@@ -46,7 +46,7 @@ func TestHostSoftwareBadgeEqualsTabTotal(t *testing.T) {
 	pk := func(n, src string) inventory.Package {
 		return inventory.Package{Name: n, Version: "6.8.0-1.1", Arch: "amd64", SourceName: src, SourceVersion: "6.8.0-1.1"}
 	}
-	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "web1", ZabbixID: "1", Packages: []inventory.Package{
+	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "web1", ZabbixID: "1", PackagesAt: time.Now(), Packages: []inventory.Package{
 		pk("linux-image-6.8.0-1-generic", "linux"), pk("linux-headers-6.8.0-1", "linux"), pk("linux-modules-6.8.0-1-generic", "linux"), pk("nginx", "nginx")}}})
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +65,7 @@ func TestSystemContainerKernelRowLinksToHostKernelBlock(t *testing.T) {
 	t.Parallel()
 	e := setup(t, false)
 	pk := inventory.Package{Name: "linux-image-6.8.0-1-generic", Version: "6.8.0-1.1", Arch: "amd64", SourceName: "linux", SourceVersion: "6.8.0-1.1"}
-	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "ct1", ZabbixID: "1", VirtContainer: "lxc", Packages: []inventory.Package{pk}}})
+	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "ct1", ZabbixID: "1", PackagesAt: time.Now(), VirtContainer: "lxc", Packages: []inventory.Package{pk}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,13 +138,13 @@ func TestPackagesFoldVersionsColumn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	snap(store.HostSnapshot{Name: "web1", ZabbixID: "1", Packages: []inventory.Package{pk("nginx", "1"), pk("curl", "7")}})
+	snap(store.HostSnapshot{Name: "web1", ZabbixID: "1", PackagesAt: time.Now(), Packages: []inventory.Package{pk("nginx", "1"), pk("curl", "7")}})
 	body := do(e, "GET", "/packages", viewer, nil).Body.String()
 	if strings.Contains(body, ">Versions</a>") || !strings.Contains(body, "so the Versions column is not shown") {
 		t.Error("one-version page still shows the Versions column")
 	}
-	snap(store.HostSnapshot{Name: "web1", ZabbixID: "1", Packages: []inventory.Package{pk("nginx", "1"), pk("curl", "7")}},
-		store.HostSnapshot{Name: "web2", ZabbixID: "2", Packages: []inventory.Package{pk("curl", "8")}})
+	snap(store.HostSnapshot{Name: "web1", ZabbixID: "1", PackagesAt: time.Now(), Packages: []inventory.Package{pk("nginx", "1"), pk("curl", "7")}},
+		store.HostSnapshot{Name: "web2", ZabbixID: "2", PackagesAt: time.Now(), Packages: []inventory.Package{pk("curl", "8")}})
 	body = do(e, "GET", "/packages", viewer, nil).Body.String()
 	if !strings.Contains(body, ">Versions</a>") {
 		t.Error("a package with two versions needs the Versions column")

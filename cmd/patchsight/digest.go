@@ -28,6 +28,14 @@ func (d digestStore) SetDigestChannelWeek(ctx context.Context, channel string, w
 	return d.w.SetDigestChannelWeek(ctx, channel, week, actNow)
 }
 
+func (d digestStore) SetDigestTry(ctx context.Context, channel string, t store.DigestTry) error {
+	return d.w.SetDigestTry(ctx, channel, t)
+}
+
+func (d digestStore) SetDigestLost(ctx context.Context, channel string, week int64) error {
+	return d.w.SetDigestLost(ctx, channel, week)
+}
+
 // startDigest starts the weekly digest ([notify.digest], off by default). It sends by mail through
 // [notify.email] and, with matrix = true, to the room of [notify.matrix].
 func startDigest(ctx context.Context, cfg *config.Config, w, r *store.Store, log *slog.Logger) error {
@@ -56,7 +64,7 @@ func startDigest(ctx context.Context, cfg *config.Config, w, r *store.Store, log
 		days := cfg.SLA.Days()
 		j.SLA = &days
 	}
-	go j.Run(ctx, digestInterval)
+	goJob(ctx, "digest", func(ctx context.Context) { j.Run(ctx, digestInterval) })
 	log.Info("weekly digest on", "weekday", d.DigestWeekday().String(), "hour_utc", d.DigestHour(), "email", em != nil, "matrix", mx != nil)
 	return nil
 }

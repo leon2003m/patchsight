@@ -75,7 +75,7 @@ type hostFirmwareView struct {
 	Changes []firmwareChangeView
 	Match   bool   // [firmware] match_cves is on: the card shows the CVE match of each component
 	Covered bool   // current data: the rows are the firmware of the host as of Host.Generated
-	Virtual bool   // a virtual machine: no firmware, not flagged
+	Virtual bool   // a virtual machine: reports no firmware, not flagged
 	Reason  string // why the host is not covered
 }
 
@@ -152,7 +152,9 @@ func (s *Server) handleFirmware(w http.ResponseWriter, r *http.Request, sess Ses
 		gaps, v.GapMore = gaps[:firmwareGapMax], v.Cover.NotCovered-firmwareGapMax
 	}
 	v.Gaps = gaps
-	ch, err := s.store.FirmwareChanges(ctx, sc, "", firmwareChangeMax)
+	// a host filter shows the changes of that host only (none when no host has that exact name);
+	// without a filter, the newest changes of the fleet
+	ch, err := s.store.FirmwareChanges(ctx, sc, f.Host, firmwareChangeMax)
 	if err != nil {
 		s.log.Error("firmware changes", "err", err)
 	}

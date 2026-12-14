@@ -138,7 +138,9 @@ func TestScaleBench(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := rollout.New(rollout.Options{Sem: sem, Enabled: false, KillSwitchPath: filepath.Join(t.TempDir(), "KILL"), MaxPerHour: 10})
-	srv, err := New(Options{Store: st, ReadStore: rp, Runner: runner, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	// The background ranking as in serve: requests only read the stored ranks.
+	rankBG := &proprank.Refresher{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	srv, err := New(Options{Store: st, ReadStore: rp, Runner: runner, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), RankBackground: rankBG,
 		AdminGroup: "patchsight-admin", ViewerGroup: "patchsight-viewer", Approvals: false,
 		Tenants: []TenantAccess{{ID: "tenant-a", ViewerGroup: "pw-ta-viewer"}}, // the fleet history bench reads as one tenant
 		VulnDB:  func() vuln.DBStatus { return vuln.DBStatus{Present: true, UpdatedAt: time.Now()} }})
@@ -153,6 +155,9 @@ func TestScaleBench(t *testing.T) {
 		t.Fatal(err)
 	}
 	warm := time.Since(t0)
+	bgCtx, bgStop := context.WithCancel(context.Background())
+	t.Cleanup(bgStop)
+	go rankBG.Run(bgCtx)
 
 	say("## Scale %s: %d hosts, %d packages rows (%d distinct names), %d host findings, %d image findings (%d images, %d containers), %d CVEs, %d proposals",
 		meta.Spec.Name, meta.Hosts, meta.Packages, meta.DistinctPkgs, meta.HostFindings, meta.ImageFindings, meta.Images, meta.Containers, meta.CVEs, meta.Proposals)
@@ -339,6 +344,9 @@ func TestScaleBench(t *testing.T) {
 			say("%d concurrent /vulns requests: wall %s ms, slowest %s ms, peak RSS %.0f MB", n, ms(time.Since(t0)), ms(worst), float64(peak.Load())/1e6)
 		}
 	}
+	if only == "" || benchOnly(only, "/proposals after an epoch bump") {
+		scaleBenchProposalsAfterBump(t, st, say, runs, get, roles[0].hdr)
+	}
 	scaleBenchHistory(t, st, say, runs)
 	scaleBenchHostHistory(t, st, say, runs, func(path string) (int, []byte, time.Duration) {
 		r := httptest.NewRequest("GET", path, nil)
@@ -466,19 +474,19 @@ func historyBenchCases(st *store.Store) []benchCase {
 		if c.id == "" {
 			continue
 		}
-		base := "/history/cve?id=" + c.id
+		base := "/cves/" + c.id + "/timeline"
 		cs = append(cs,
 			benchCase{"/history/cve <widest " + c.label + ">", base},
-			benchCase{"/history/cve <widest " + c.label + "> exposed", base + "&mode=exposed"},
-			benchCase{"/history/cve <widest " + c.label + "> sort lives by host", base + "&tbl=hlives&sort=host&dir=asc&per=100"},
-			benchCase{"/history/cve <widest " + c.label + "> containers sort until", base + "&tbl=clives&sort=until&dir=desc&per=100"})
+			benchCase{"/history/cve <widest " + c.label + "> exposed", base + "?mode=exposed"},
+			benchCase{"/history/cve <widest " + c.label + "> sort lives by host", base + "?tbl=hlives&sort=host&dir=asc&per=100"},
+			benchCase{"/history/cve <widest " + c.label + "> containers sort until", base + "?tbl=clives&sort=until&dir=desc&per=100"})
 		for _, d := range []struct {
 			n string
 			f float64
 		}{{"early", 0.1}, {"mid", 0.5}, {"late", 0.9}} {
 			cs = append(cs,
-				benchCase{"/history/cve <widest " + c.label + "> date " + d.n + " known", base + "&date=" + at(d.f)},
-				benchCase{"/history/cve <widest " + c.label + "> date " + d.n + " exposed", base + "&mode=exposed&date=" + at(d.f)})
+				benchCase{"/history/cve <widest " + c.label + "> date " + d.n + " known", base + "?date=" + at(d.f)},
+				benchCase{"/history/cve <widest " + c.label + "> date " + d.n + " exposed", base + "?mode=exposed&date=" + at(d.f)})
 		}
 	}
 	for _, d := range []struct {
@@ -489,4 +497,45 @@ func historyBenchCases(st *store.Store) []benchCase {
 	}
 	cs = append(cs, benchCase{"/history/day sort by findings, per=500", "/history/day?date=" + at(0.5) + "&sort=total&dir=desc&per=500"})
 	return cs
+}
+
+// scaleBenchProposalsAfterBump times /proposals right after an inventory refresh
+// changed ranking data (the epoch went up): the stored ranks are outdated, and
+// the request must not rank them again itself. The request starts the background
+// ranking, which then runs while the next requests read.
+func scaleBenchProposalsAfterBump(t *testing.T, st *store.Store, say func(string, ...any), runs int,
+	get func(string, http.Header) (int, int, time.Duration), hd http.Header) {
+	ctx := context.Background()
+	var ds []time.Duration
+	code := 0
+	for i := 0; i < runs; i++ {
+		if err := st.BumpRankEpochForTest(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var d time.Duration
+		code, _, d = get("/proposals", hd)
+		ds = append(ds, d)
+	}
+	say("")
+	say("/proposals right after an epoch bump (viewer, %d runs): status %d, p50 %s ms, p95 %s ms, max %s ms", runs, code, ms(pct(ds, 0.5)), ms(pct(ds, 0.95)), ms(pct(ds, 1)))
+
+	// The same while an ingest holds the write connection for one second (a
+	// collector snapshot or a scan import): a request that writes ranks waits for it.
+	ds = ds[:0]
+	for i := 0; i < runs; i++ {
+		if err := st.BumpRankEpochForTest(ctx); err != nil {
+			t.Fatal(err)
+		}
+		held, release := make(chan struct{}), make(chan struct{})
+		done := make(chan error, 1)
+		go func() { done <- st.HoldWriteForTest(ctx, held, release) }()
+		<-held
+		timer := time.AfterFunc(time.Second, func() { close(release) })
+		var d time.Duration
+		code, _, d = get("/proposals", hd)
+		ds = append(ds, d)
+		<-done
+		timer.Stop()
+	}
+	say("/proposals right after an epoch bump, writer busy for 1 s (viewer, %d runs): status %d, p50 %s ms, p95 %s ms, max %s ms", runs, code, ms(pct(ds, 0.5)), ms(pct(ds, 0.95)), ms(pct(ds, 1)))
 }

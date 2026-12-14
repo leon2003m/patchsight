@@ -114,11 +114,14 @@ const histRangeQ = "from=2026-10-01&to=2026-10-31"
 func TestHostHistoryTab(t *testing.T) {
 	t.Parallel()
 	e := newHostHistEnv(t)
-	w := do(e, "GET", "/hosts/alpha-1/history?"+histRangeQ, viewer, nil)
-	if w.Code != 200 {
-		t.Fatalf("%d %s", w.Code, w.Body)
+	var body string
+	for _, v := range []string{"days", "pkgs", "findings", "events"} { // one section per request: each loads only its own data
+		w := do(e, "GET", "/hosts/alpha-1/history?"+histRangeQ+"&view="+v, viewer, nil)
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", v, w.Code, w.Body)
+		}
+		body += w.Body.String()
 	}
-	body := w.Body.String()
 	for _, want := range []string{
 		"Package changes (30)", "Findings opened and closed (9)", "Containers and host events (", "run #77", "(backfilled)",
 		"between 2026-10-01 00:00 UTC and 2026-10-01 00:00 UTC", // never a point: a window
@@ -168,10 +171,11 @@ func TestHostHistorySortEveryHeader(t *testing.T) {
 		{histPrefFind, histFindSpec("/x"), "CVE-A-"},
 		{histPrefEv, histEventSpec("/x"), ""},
 	}
+	viewOf := map[string]string{histPrefPkg: "pkgs", histPrefFind: "findings", histPrefEv: "events"}
 	for _, tb := range tables {
 		for _, c := range tb.spec.Cols {
 			for _, dir := range []string{"asc", "desc"} {
-				w := do(e, "GET", "/hosts/alpha-1/history?"+histRangeQ+"&"+tb.pre+"sort="+c.Key+"&"+tb.pre+"dir="+dir, viewer, nil)
+				w := do(e, "GET", "/hosts/alpha-1/history?"+histRangeQ+"&view="+viewOf[tb.pre]+"&"+tb.pre+"sort="+c.Key+"&"+tb.pre+"dir="+dir, viewer, nil)
 				if w.Code != 200 {
 					t.Fatalf("%s%s %s: %d", tb.pre, c.Key, dir, w.Code)
 				}
@@ -189,7 +193,7 @@ func TestHostHistorySortEveryHeader(t *testing.T) {
 	}
 	// the row order really follows the sort
 	order := func(q string) []int {
-		return rowOrder(do(e, "GET", "/hosts/alpha-1/history?"+histRangeQ+"&per="+"&"+q, viewer, nil).Body.String(), "pkg", 30)
+		return rowOrder(do(e, "GET", "/hosts/alpha-1/history?"+histRangeQ+"&view=pkgs&per="+"&"+q, viewer, nil).Body.String(), "pkg", 30)
 	}
 	asc, desc := order("p_sort=pkg&p_dir=asc&p_per=50"), order("p_sort=pkg&p_dir=desc&p_per=50")
 	for i := 1; i < 30; i++ {
@@ -212,7 +216,7 @@ func TestHostHistorySortEveryHeader(t *testing.T) {
 func TestHostHistoryPerAndPages(t *testing.T) {
 	t.Parallel()
 	e := newHostHistEnv(t)
-	body := do(e, "GET", "/hosts/alpha-1/history?"+histRangeQ+"&p_per=25", viewer, nil).Body.String()
+	body := do(e, "GET", "/hosts/alpha-1/history?"+histRangeQ+"&view=pkgs&p_per=25", viewer, nil).Body.String()
 	if !strings.Contains(body, "Page 1 of 2") || !strings.Contains(body, `<option value="25" selected>`) || !strings.Contains(body, `name="p_per"`) {
 		t.Error("per selector or pager missing")
 	}
@@ -222,13 +226,13 @@ func TestHostHistoryPerAndPages(t *testing.T) {
 	if !strings.Contains(body, `p_page=2`) || !strings.Contains(body, "#pkg-changes") {
 		t.Error("next link lacks the prefixed page parameter or the anchor")
 	}
-	p2 := do(e, "GET", "/hosts/alpha-1/history?"+histRangeQ+"&p_per=25&p_page=2", viewer, nil).Body.String()
+	p2 := do(e, "GET", "/hosts/alpha-1/history?"+histRangeQ+"&view=pkgs&p_per=25&p_page=2", viewer, nil).Body.String()
 	if !strings.Contains(pkgSection(p2), "pkg00") || strings.Contains(pkgSection(p2), "pkg29") || !strings.Contains(p2, "Page 2 of 2") {
 		t.Error("page 2 is wrong")
 	}
-	// the three tables page independently: findings are still on their page 1
-	if !strings.Contains(p2, "CVE-A-001") {
-		t.Error("another table moved with the package page")
+	// the section stays selected across pages
+	if !strings.Contains(p2, "view=pkgs") {
+		t.Error("the section is lost on page 2")
 	}
 	// the selector of one table keeps the state of the others
 	if !strings.Contains(p2, `<input type="hidden" name="p_per" value="25">`) {
@@ -243,14 +247,17 @@ func TestHostHistoryPerAndPages(t *testing.T) {
 func TestHostHistoryDateRange(t *testing.T) {
 	t.Parallel()
 	e := newHostHistEnv(t)
-	empty := do(e, "GET", "/hosts/alpha-1/history?from=2026-09-01&to=2026-09-02", viewer, nil).Body.String()
+	empty := ""
+	for _, v := range []string{"pkgs", "findings"} {
+		empty += do(e, "GET", "/hosts/alpha-1/history?from=2026-09-01&to=2026-09-02&view="+v, viewer, nil).Body.String()
+	}
 	for _, want := range []string{"No package change was recorded in this range.", "No finding was opened or closed in this range.", "Package changes (0)"} {
 		if !strings.Contains(empty, want) {
 			t.Errorf("empty state lacks %q", want)
 		}
 	}
 	// the end date is inclusive, the range half-open on the next midnight: pkg00..pkg23 are on 2026-10-01
-	day := do(e, "GET", "/hosts/alpha-1/history?from=2026-10-01&to=2026-10-01", viewer, nil).Body.String()
+	day := do(e, "GET", "/hosts/alpha-1/history?from=2026-10-01&to=2026-10-01&view=pkgs", viewer, nil).Body.String()
 	if !strings.Contains(day, "Package changes (24)") {
 		t.Error("one-day range")
 	}
@@ -288,7 +295,7 @@ func TestHostHistoryLeak(t *testing.T) {
 		}
 	}
 	// the tenant's own page names nothing of the others
-	body := do(e, "GET", "/hosts/alpha-1/history?"+histRangeQ+"&p_per=500&f_per=500&e_per=500", a, nil).Body.String()
+	body := do(e, "GET", "/hosts/alpha-1/history?"+histRangeQ+"&view=pkgs&p_per=500&f_per=500&e_per=500", a, nil).Body.String()
 	if !strings.Contains(body, "Package changes (30)") {
 		t.Fatal("own page broken")
 	}
@@ -299,7 +306,7 @@ func TestHostHistoryLeak(t *testing.T) {
 	}
 	// the global viewer sees every host
 	for _, h := range []string{"bravo-1", "orphan-1"} {
-		if w := do(e, "GET", "/hosts/"+h+"/history?"+histRangeQ, viewer, nil); w.Code != 200 || !strings.Contains(w.Body.String(), h+"-secret-pkg") {
+		if w := do(e, "GET", "/hosts/"+h+"/history?"+histRangeQ+"&view=pkgs", viewer, nil); w.Code != 200 || !strings.Contains(w.Body.String(), h+"-secret-pkg") {
 			t.Errorf("global viewer on %s: %d", h, w.Code)
 		}
 	}
@@ -416,4 +423,18 @@ func histServe(t *testing.T, st *store.Store) *env {
 	}
 	srv.vulnDB = func() vuln.DBStatus { return vuln.DBStatus{Present: true, UpdatedAt: time.Now()} }
 	return &env{srv: srv, h: srv.Handler(), st: st}
+}
+
+func TestHistCVEViewInferredFix(t *testing.T) {
+	t.Parallel()
+	at := int64(1700000000)
+	a := store.HistHostCVE{Host: "h", Vuln: "CVE-1", Verdict: store.HistVerdictOpen,
+		Lives: []store.HistCVELife{{Source: "libx", FixAt: &at, FixInferred: true}, {Source: "liby", FixAt: &at}}}
+	v := buildHistCVEView(&a)
+	if !strings.Contains(v.Lives[0].FixSeen, "inferred") || !strings.Contains(v.Lives[0].FixSeen, "not yet confirmed by a scan") {
+		t.Errorf("inferred fix not shown: %q", v.Lives[0].FixSeen)
+	}
+	if v.Lives[1].FixSeen != "" {
+		t.Errorf("scanner fix must not be marked: %q", v.Lives[1].FixSeen)
+	}
 }

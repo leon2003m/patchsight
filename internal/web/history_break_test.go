@@ -31,8 +31,8 @@ func TestHistoryOverviewPage(t *testing.T) {
 	t.Parallel()
 	e := newHistEnv(t)
 	b := e.get(t, histA, "/history", 200)
-	for _, s := range []string{"Open at the same time, by severity", `class="hchart"`, "Data of the chart", "/history/day", "/history/cve", "/history/package",
-		"/history/changes", "/history/trends", "data-serversort", "Show package", "Show CVE", `href="/history" class="on"`} {
+	for _, s := range []string{"Open at the same time, by severity", `class="hchart"`, "Data of the chart", "/history/day",
+		"/history/changes", "/history/trends", "data-serversort", `href="/history" class="on"`} {
 		if !strings.Contains(b, s) {
 			t.Errorf("overview lacks %q", s)
 		}
@@ -77,23 +77,29 @@ func TestHistoryDayBreakdown(t *testing.T) {
 	e := newHistEnv(t)
 	d3 := e.day(3)
 	b := e.get(t, histA, "/history/day?date="+d3, 200)
-	for _, s := range []string{"CVEs open on " + d3, "CVE-2026-5000", `/cves/CVE-2026-5000`,
-		`/history/day?date=` + d3 + `&amp;host=alpha-1`, "data-serversort"} {
+	for _, s := range []string{`/history/day?date=` + d3 + `&amp;host=alpha-1`, "data-serversort"} {
 		if !strings.Contains(b, s) {
 			t.Errorf("fleet day lacks %q", s)
 		}
 	}
+	// the CVE list is the second view of the page (?show=cves)
+	cb := e.get(t, histA, "/history/day?date="+d3+"&show=cves", 200)
+	for _, s := range []string{"CVEs open on " + d3, "CVE-2026-5000", `/cves/CVE-2026-5000`, "data-serversort"} {
+		if !strings.Contains(cb, s) {
+			t.Errorf("fleet day CVE view lacks %q", s)
+		}
+	}
 	for _, bad := range []string{"CVE-2026-5001", "bravo"} {
-		if strings.Contains(b, bad) {
+		if strings.Contains(b, bad) || strings.Contains(cb, bad) {
 			t.Errorf("tenant a sees %q", bad)
 		}
 	}
-	if gb := e.get(t, histG, "/history/day?date="+d3, 200); !strings.Contains(gb, "CVE-2026-5001") {
+	if gb := e.get(t, histG, "/history/day?date="+d3+"&show=cves", 200); !strings.Contains(gb, "CVE-2026-5001") {
 		t.Error("global viewer sees the other tenant's CVE")
 	}
 	// one host: alpha-1 still had CVE-2026-5000 on day 3 (fixed on day 5)
 	h := e.get(t, histA, "/history/day?date="+d3+"&host=alpha-1", 200)
-	for _, s := range []string{"alpha-1 on " + d3, "CVE-2026-5000", `/cves/CVE-2026-5000`, `/history/package?name=openssl`, "Open for", "<th", "data-serversort"} {
+	for _, s := range []string{"alpha-1 on " + d3, "CVE-2026-5000", `/cves/CVE-2026-5000`, `/package/history?name=openssl`, "Open for", "<th", "data-serversort"} {
 		if !strings.Contains(h, s) {
 			t.Errorf("host day lacks %q", s)
 		}
@@ -140,9 +146,9 @@ func TestHistoryHostChartAndLinks(t *testing.T) {
 	t.Parallel()
 	e := newHistEnv(t)
 	p := "/hosts/alpha-1/history?from=" + e.day(0) + "&to=" + e.day(12)
-	b := e.get(t, histA, p, 200)
+	b := e.get(t, histA, p, 200) + e.get(t, histA, p+"&view=pkgs", 200) + e.get(t, histA, p+"&view=findings", 200)
 	for _, s := range []string{"Open at the same time, by severity", `class="hchart"`, `/history/day?date=` + e.day(5) + `&amp;host=alpha-1`,
-		`/cves/CVE-2026-5000`, `/history/package?name=openssl`, "id=\"open-days\""} {
+		`/cves/CVE-2026-5000`, `/package/history?name=openssl`, "id=\"open-days\""} {
 		if !strings.Contains(b, s) {
 			t.Errorf("host history lacks %q", s)
 		}
@@ -165,7 +171,7 @@ func TestHistoryHostChartAndLinks(t *testing.T) {
 func TestHistoryPackagePage(t *testing.T) {
 	t.Parallel()
 	e := newHistEnv(t)
-	b := e.get(t, histA, "/history/package?name=openssl", 200)
+	b := e.get(t, histA, "/package/history?name=openssl", 200)
 	for _, s := range []string{"openssl", "CVE-2026-5000", `/cves/CVE-2026-5000`, `/hosts/alpha-1/history`, `/hosts/alpha-2/history`,
 		"Open for", "still open", "data-serversort", "<th"} {
 		if !strings.Contains(b, s) {
@@ -179,38 +185,42 @@ func TestHistoryPackagePage(t *testing.T) {
 		t.Error("tenant a sees tenant b")
 	}
 	// the other tenant's package
-	if a := e.get(t, histA, "/history/package?name=otherpkg", 200); !strings.Contains(a, "No history for otherpkg") || strings.Contains(a, "bravo") {
+	if a := e.get(t, histA, "/package/history?name=otherpkg", 200); !strings.Contains(a, "No history for otherpkg") || strings.Contains(a, "bravo") {
 		t.Error("tenant a must see no history of tenant b's package")
 	}
-	if bb := e.get(t, histB, "/history/package?name=otherpkg", 200); !strings.Contains(bb, "CVE-2026-5001") || !strings.Contains(bb, "bravo-1") {
+	if bb := e.get(t, histB, "/package/history?name=otherpkg", 200); !strings.Contains(bb, "CVE-2026-5001") || !strings.Contains(bb, "bravo-1") {
 		t.Error("tenant b sees its own package")
 	}
-	if g := e.get(t, histG, "/history/package?name=openssl", 200); !strings.Contains(g, "bravo-1") || !strings.Contains(g, "alpha-1") {
+	if g := e.get(t, histG, "/package/history?name=openssl", 200); !strings.Contains(g, "bravo-1") || !strings.Contains(g, "alpha-1") {
 		t.Error("global viewer")
 	}
 	// the source package name finds the same lives; sorting and paging are server side
-	e.get(t, histA, "/history/package?name=openssl&sort=duration&dir=desc&per=25&page=1", 200)
-	e.get(t, histA, "/history/package?name=openssl&sort=bogus", 200)
-	e.get(t, histA, "/history/package", 200)
-	e.get(t, histA, "/history/package?name=", 200)
+	e.get(t, histA, "/package/history?name=openssl&sort=duration&dir=desc&per=25&page=1", 200)
+	e.get(t, histA, "/package/history?name=openssl&sort=bogus", 200)
+	// the old URL redirects, an empty name goes to the package list
+	for from, to := range map[string]string{"/history/package": "/packages", "/history/package?name=": "/packages", "/history/package?name=openssl&sort=duration&per=50": "/package/history?name=openssl&per=50&sort=duration"} {
+		if w := do(e.env, "GET", from, histA, nil); w.Code != 302 || w.Header().Get("Location") != to {
+			t.Errorf("%s: %d -> %q, want 302 -> %q", from, w.Code, w.Header().Get("Location"), to)
+		}
+	}
 	for _, bad := range []string{"%3Cb%3E", "a%20b", "..%2F..%2Fx%22", "a%22b"} {
-		if x := e.get(t, histA, "/history/package?name="+bad, 400); strings.Contains(x, "<b>") {
+		if x := e.get(t, histA, "/package/history?name="+bad, 400); strings.Contains(x, "<b>") {
 			t.Errorf("%s not escaped", bad)
 		}
 	}
-	e.get(t, hdr("nobody@x", "unrelated"), "/history/package?name=openssl", 403)
+	e.get(t, hdr("nobody@x", "unrelated"), "/package/history?name=openssl", 403)
 }
 
 func TestHistoryCVEPageLinks(t *testing.T) {
 	t.Parallel()
 	e := newHistEnv(t)
-	b := e.get(t, histA, "/history/cve?id=CVE-2026-5000", 200)
-	for _, s := range []string{`/hosts/alpha-1/history`, `/history/package?name=openssl`, "Open for", `/history/day?date=` + e.day(0) + `&amp;host=alpha-`, `href="/history/package"`} {
+	b := e.get(t, histA, "/cves/CVE-2026-5000/timeline", 200)
+	for _, s := range []string{`/hosts/alpha-1/history`, `/package/history?name=openssl`, "Open for", `/history/day?date=` + e.day(0) + `&amp;host=alpha-`} {
 		if !strings.Contains(b, s) {
 			t.Errorf("CVE page lacks %q", s)
 		}
 	}
-	e.get(t, histA, "/history/cve?id=CVE-2026-5000&tbl=hlives&sort=duration&dir=desc", 200)
+	e.get(t, histA, "/cves/CVE-2026-5000/timeline?tbl=hlives&sort=duration&dir=desc", 200)
 }
 
 func TestVulnsHistoryChart(t *testing.T) {

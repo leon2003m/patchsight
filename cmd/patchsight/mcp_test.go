@@ -45,7 +45,7 @@ func TestStartMCPDisabledHasNoListener(t *testing.T) {
 	st, srv := mcpTestServer(t)
 	sock := filepath.Join(t.TempDir(), "mcp.sock")
 	cfg := &config.Config{MCP: config.MCP{Enabled: false, Listen: "unix:" + sock}}
-	s, ln, err := startMCP(cfg, st, st, srv, playbook.New(playbook.Options{}), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s, ln, err := startMCP(cfg, st, st, srv, playbook.New(playbook.Options{}), nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil || s != nil || ln != nil {
 		t.Fatalf("disabled: %v %v %v", s, ln, err)
 	}
@@ -59,7 +59,7 @@ func TestStartMCPEnabledRefusesWithoutIdentity(t *testing.T) {
 	st, srv := mcpTestServer(t)
 	sock := filepath.Join(t.TempDir(), "mcp.sock")
 	cfg := &config.Config{MCP: config.MCP{Enabled: true, Listen: "unix:" + sock}}
-	s, ln, err := startMCP(cfg, st, st, srv, playbook.New(playbook.Options{}), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s, ln, err := startMCP(cfg, st, st, srv, playbook.New(playbook.Options{}), nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil || s == nil || ln == nil {
 		t.Fatalf("enabled: %v %v %v", s, ln, err)
 	}
@@ -96,7 +96,7 @@ func TestStartMCPEnabledRefusesWithoutIdentity(t *testing.T) {
 	}
 	// an unusable listen address fails start
 	bad := &config.Config{MCP: config.MCP{Enabled: true, Listen: "0.0.0.0:9"}}
-	if _, _, err := startMCP(bad, st, st, srv, playbook.New(playbook.Options{}), nil, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
+	if _, _, err := startMCP(bad, st, st, srv, playbook.New(playbook.Options{}), nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
 		t.Errorf("non-loopback accepted")
 	}
 }
@@ -165,11 +165,11 @@ func TestMCPStoreRefillsDirtyRanksThroughWriter(t *testing.T) {
 	if err := st.SyncProposals(ctx, "h2", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := proprank.Page(ctx, pool, nil, store.AllScope, true, 100, 0); err == nil {
+	if _, _, err := proprank.Page(ctx, pool, nil, nil, store.AllScope, true, 100, 0); err == nil {
 		t.Fatal("the read pool alone refilled the ranks (the test no longer shows the bug)")
 	}
 	m := mcpStore{Store: pool, w: st}
-	items, total, err := proprank.Page(ctx, m, nil, store.AllScope, true, 100, 0)
+	items, total, err := proprank.Page(ctx, m, nil, nil, store.AllScope, true, 100, 0)
 	if err != nil || total != 2 || len(items) != 2 {
 		t.Fatalf("through the writer: %v total=%d rows=%d", err, total, len(items))
 	}

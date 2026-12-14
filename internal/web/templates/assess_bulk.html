@@ -1,6 +1,6 @@
 {{define "content"}}
 {{with .Bulk}}
-<p>CVE <strong><a href="/cves/{{.VulnID}}">{{.VulnID}}</a></strong> &middot; <a href="/history/cve?id={{.VulnID}}">timeline across the fleet</a></p>
+<p>CVE <strong><a href="/cves/{{.VulnID}}">{{.VulnID}}</a></strong> &middot; <a href="/cves/{{.VulnID}}/timeline">timeline across the fleet</a></p>
 <p><small>Tick the targets, fill in the form once, save. If one target is no longer valid, nothing is saved.</small></p>
 {{if .Truncated}}<p class="warn">More than {{$.MaxTargets}} targets exist; the first {{$.MaxTargets}} are listed. Assess the rest in another round.</p>{{end}}
 <form method="post" action="/vulns/assess">

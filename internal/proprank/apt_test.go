@@ -75,7 +75,7 @@ func TestPageAskesTheListerForAptData(t *testing.T) {
 	}
 	l := aptLister{fakeLister: fakeLister{open: []store.Proposal{mk(1, "Good"), mk(2, "bad")}},
 		apts: map[string]*store.HostApt{"Good": {Usable: true, Candidates: map[string]string{"curl": "2"}}}}
-	items, _, err := Page(ctx, l, nil, store.AllScope, false, 10, 0)
+	items, _, err := Page(ctx, l, nil, nil, store.AllScope, false, 10, 0)
 	if err != nil || len(items) != 2 {
 		t.Fatalf("%v %v", items, err)
 	}

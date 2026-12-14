@@ -3,16 +3,33 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
+
+// Counters of the two kinds of work, for tests and the scale test.
+var histOpenFullBuilds, histOpenRepairs atomic.Int64
+
+// histOpenValid is true for a meta row m that no mark after its applied_seq makes wrong.
+const histOpenValid = `NOT EXISTS (SELECT 1 FROM hist_open_dirty d WHERE d.seq>m.applied_seq AND (m.end_key=-1 OR d.t<=m.end_key))`
+
+// histOpenDirtyCap is the number of marked CVEs after which every entry is dropped (an entry nobody
+// reads again holds the marks back).
+const histOpenDirtyCap = 100000
 
 // The list "open CVEs on a day" of a scope (the whole fleet or the tenants of a user) is kept in
 // hist_open_cache (migration 0141). An entry is built by EnsureHistOpen (a write) and read by
-// HistoryOpenCVEsOnDay (a read, on the read pool). The triggers of the migration delete the meta row
-// of every entry that a change of the lives or the hosts can make wrong, so a read uses an entry only
-// while its meta row exists. An entry is named by the scope (Scope.json) and the end_key.
+// HistoryOpenCVEsOnDay (a read, on the read pool). An entry is named by the scope (Scope.json) and the end_key.
+//
+// Upkeep is per CVE (migration 0189). A change of a life marks its CVE in hist_open_dirty (the triggers do it
+// only while an entry exists). An entry is valid while no CVE was marked after the entry was built or repaired
+// (applied_seq) for a time that the entry covers. EnsureHistOpen repairs a stale entry for the marked CVEs
+// alone: it deletes their rows, counts them again from the lives and writes them back. It builds the whole
+// entry again only when there is none, when many CVEs are marked, or when a host moved, left or came back
+// (the triggers of 0141 delete the meta rows then).
 
 // histOpenLatest is the end_key of "the latest state": every end at or after the store clock.
 // For such an end no life has closed and no host has left yet (the times are never ahead of the
@@ -48,7 +65,7 @@ func (s *Store) histOpenCached(ctx context.Context, sc Scope, end int64, sortKey
 		return nil, 0, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := tx.QueryRowContext(ctx, `SELECT n FROM hist_open_meta WHERE scope=? AND end_key=?`, scope, key).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT n FROM hist_open_meta m WHERE scope=? AND end_key=? AND `+histOpenValid, scope, key).Scan(&total); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, 0, false, nil
 		}
@@ -75,7 +92,7 @@ func (s *Store) EnsureHistOpen(ctx context.Context, sc Scope, end int64) error {
 	key, at := s.histOpenKey(end)
 	scope := sc.json()
 	var one int
-	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM hist_open_meta WHERE scope=? AND end_key=?`, scope, key).Scan(&one); err == nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM hist_open_meta m WHERE scope=? AND end_key=? AND `+histOpenValid, scope, key).Scan(&one); err == nil {
 		return nil
 	} else if err != sql.ErrNoRows {
 		return err
@@ -85,15 +102,97 @@ func (s *Store) EnsureHistOpen(ctx context.Context, sc Scope, end int64) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := buildHistOpen(ctx, tx, scope, key, at); err != nil {
+	var n, applied int64
+	err = tx.QueryRowContext(ctx, `SELECT n, applied_seq FROM hist_open_meta WHERE scope=? AND end_key=?`, scope, key).Scan(&n, &applied)
+	switch {
+	case err == sql.ErrNoRows:
+		err = buildHistOpen(ctx, tx, scope, key, at)
+	case err != nil:
+		return err
+	default:
+		err = repairHistOpen(ctx, tx, scope, key, at, n, applied)
+	}
+	if err != nil {
+		return err
+	}
+	if err := pruneHistOpenDirty(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
+// repairHistOpen brings a stale entry up to date for the CVEs marked since applied. It builds the entry
+// again when more than a quarter of its CVEs (at least 300) are marked: then the single seeks cost more.
+func repairHistOpen(ctx context.Context, tx *sql.Tx, scope string, key, at, n, applied int64) error {
+	ids, err := queryAllTx(ctx, tx, `SELECT vuln_id FROM hist_open_dirty WHERE seq>?1 AND (?2=-1 OR t<=?2)`,
+		func(r *sql.Rows, v *string) error { return r.Scan(v) }, applied, key)
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if int64(len(ids)) > max(300, n/4) {
+		return buildHistOpen(ctx, tx, scope, key, at)
+	}
+	histOpenRepairs.Add(1)
+	js, _ := json.Marshal(ids) // never fails
+	del, err := tx.ExecContext(ctx, `DELETE FROM hist_open_cache WHERE scope=?1 AND end_key=?2 AND vuln_id IN (SELECT value FROM json_each(?3))`, scope, key, string(js))
+	if err != nil {
+		return err
+	}
+	dn, err := del.RowsAffected()
+	if err != nil {
+		return err
+	}
+	ins, err := tx.ExecContext(ctx, histOpenGroupCVE+`INSERT INTO hist_open_cache(scope, end_key, vuln_id, sevrank, hosts, pkgs, first_opened)
+ SELECT ?3, ?5, vuln_id, sv, hc, pc, fo FROM g`, at, 0, scope, string(js), key)
+	if err != nil {
+		return err
+	}
+	in, err := ins.RowsAffected()
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE hist_open_meta SET n=n-?1+?2, applied_seq=(SELECT seq FROM hist_open_state) WHERE scope=?3 AND end_key=?4`, dn, in, scope, key)
+	return err
+}
+
+// pruneHistOpenDirty drops the marks that every entry has seen. Too many marks drop all entries.
+func pruneHistOpenDirty(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM hist_open_dirty WHERE seq <= COALESCE((SELECT MIN(applied_seq) FROM hist_open_meta), (SELECT seq FROM hist_open_state))`); err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM hist_open_dirty`).Scan(&n); err != nil {
+		return err
+	}
+	if n > histOpenDirtyCap {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM hist_open_meta`); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM hist_open_dirty`)
+		return err
+	}
+	return nil
+}
+
+// histOpenGroupCVE is histOpenGroup for the CVEs of the JSON array ?4 only. It seeks the lives of each CVE
+// by index (fl_open_cover for the open ones, fl_vuln for the closed ones); the other columns are as above.
+const histOpenGroupCVE = `WITH ok AS MATERIALIZED (SELECT h.id FROM hist_hosts h WHERE ` + histScopeCond + ` AND (h.gone_at IS NULL OR h.gone_at>?1)),
+ d AS (
+ SELECT l.vuln_id, l.sevrank, l.host_id, l.gs, l.opened_at FROM finding_life l INDEXED BY fl_open_cover
+  WHERE l.vuln_id IN (SELECT value FROM json_each(?4)) AND l.closed_at IS NULL AND l.opened_at<=?1 AND ?2>=0 AND l.host_id IN (SELECT id FROM ok)
+ UNION ALL
+ SELECT l.vuln_id, l.sevrank, l.host_id, l.gs, l.opened_at FROM finding_life l INDEXED BY fl_vuln
+  WHERE l.vuln_id IN (SELECT value FROM json_each(?4)) AND l.closed_at>?1 AND l.opened_at<=?1 AND ?2>=0 AND l.host_id IN (SELECT id FROM ok)),
+ g AS (SELECT vuln_id, MIN(sevrank) sv, COUNT(DISTINCT host_id) hc, COUNT(DISTINCT gs) pc, MIN(opened_at) fo FROM d GROUP BY vuln_id)
+`
+
 // buildHistOpen replaces the entry (scope, key) by the list computed at time at, drops the entries
 // beyond histOpenKeep (the oldest built) and the rows of entries that have no meta row.
 func buildHistOpen(ctx context.Context, tx *sql.Tx, scope string, key, at int64) error {
+	histOpenFullBuilds.Add(1)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM hist_open_meta WHERE scope=? AND end_key=?`, scope, key); err != nil {
 		return err
 	}
@@ -131,13 +230,13 @@ func buildHistOpen(ctx context.Context, tx *sql.Tx, scope string, key, at int64)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO hist_open_meta(scope, end_key, n, built_seq) VALUES (?,?,?,(SELECT COALESCE(MAX(built_seq),0)+1 FROM hist_open_meta))`, scope, key, n)
+	_, err = tx.ExecContext(ctx, `INSERT INTO hist_open_meta(scope, end_key, n, built_seq, applied_seq) VALUES (?,?,?,(SELECT COALESCE(MAX(built_seq),0)+1 FROM hist_open_meta),(SELECT seq FROM hist_open_state))`, scope, key, n)
 	return err
 }
 
 // verifyHistOpen recomputes every valid entry from the lives and reports each one that differs.
 func (s *Store) verifyHistOpen(ctx context.Context, tx *sql.Tx, cmp func(name, cols, a, b string) error) error {
-	keys, err := queryAllTx(ctx, tx, `SELECT scope, end_key FROM hist_open_meta`, func(r *sql.Rows, v *histOpenKeyRow) error { return r.Scan(&v.scope, &v.key) })
+	keys, err := queryAllTx(ctx, tx, `SELECT scope, end_key FROM hist_open_meta m WHERE `+histOpenValid, func(r *sql.Rows, v *histOpenKeyRow) error { return r.Scan(&v.scope, &v.key) })
 	if err != nil {
 		return err
 	}

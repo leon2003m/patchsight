@@ -64,18 +64,18 @@ func TestReleasesFromAPIIgnoreDraftsAndPrereleases(t *testing.T) {
 	}), "")
 	ctx := context.Background()
 	// the highest stable release wins: not the newest by date, not a draft, not a prerelease
-	if v, src, err := LatestVersion(ctx, c, "o/r"); err != nil || v != "10.0.12" || src != "release" {
+	if v, src, err := latestVersion(ctx, c, "o/r"); err != nil || v != "10.0.12" || src != "release" {
 		t.Errorf("releases: %q %q %v", v, src, err)
 	}
 	// no releases: the highest version-like stable tag
-	if v, src, err := LatestVersion(ctx, c, "o/notags"); err != nil || v != "v2.2.5" || src != "tag" {
+	if v, src, err := latestVersion(ctx, c, "o/notags"); err != nil || v != "v2.2.5" || src != "tag" {
 		t.Errorf("tag fallback: %q %q %v", v, src, err)
 	}
 	// only a draft: it is ignored, the tag is used
-	if v, src, err := LatestVersion(ctx, c, "o/draftsonly"); err != nil || v != "4.9.0" || src != "tag" {
+	if v, src, err := latestVersion(ctx, c, "o/draftsonly"); err != nil || v != "4.9.0" || src != "tag" {
 		t.Errorf("drafts only: %q %q %v", v, src, err)
 	}
-	if _, _, err := LatestVersion(ctx, c, "o/missing"); !errors.Is(err, ErrNotFound) {
+	if _, _, err := latestVersion(ctx, c, "o/missing"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("missing repository: %v", err)
 	}
 }
@@ -255,4 +255,84 @@ func sortedCopy(in []string) []string {
 		}
 	}
 	return out
+}
+
+// A bug-fix release is never announced and sets no state: a later feature
+// release is announced once, and only once.
+func TestUpdateNoticeSkipsBugfixKeepsStateCorrect(t *testing.T) {
+	ctx := context.Background()
+	pol := detectPolicy
+	pol.Apps = map[string]string{"acme/app": "acme/app"}
+	st, clock := detectStore(t, pol, appSnap("h1", "acme/app", "1.2.0"), appSnap("h2", "acme/app", "1.2.3"))
+	gh := &fakeRel{rels: []Release{{Tag: "1.2.4"}}}
+	chat := &capture{}
+	u := updater(st, gh, clock, UpdateTarget{Name: "matrix", Sender: chat})
+	u.Once(ctx)
+	if len(chat.msgs) != 0 {
+		t.Fatalf("a bug-fix release was announced: %+v", chat.msgs)
+	}
+	if done, _ := st.UpdateNotified(ctx, "matrix", "acme/app", "1.2.4"); done {
+		t.Error("a skipped bug-fix release left state")
+	}
+	// the feature release comes: announced, with the label, for both hosts
+	gh.rels = []Release{{Tag: "1.3.0"}, {Tag: "1.2.4"}}
+	*clock = clock.Add(2 * time.Hour)
+	u.Once(ctx)
+	if len(chat.msgs) != 1 || !strings.HasPrefix(chat.msgs[0].Title, "Feature release available: acme/app 1.3.0") || !strings.Contains(chat.msgs[0].Title, "2 host(s)") {
+		t.Fatalf("feature release: %+v", chat.msgs)
+	}
+	// and not twice
+	*clock = clock.Add(2 * time.Hour)
+	u.Once(ctx)
+	if len(chat.msgs) != 1 {
+		t.Errorf("announced twice: %d", len(chat.msgs))
+	}
+	// a following bug-fix release of the new branch is silent too
+	gh.rels = []Release{{Tag: "1.3.1"}}
+	*clock = clock.Add(2 * time.Hour)
+	u.Once(ctx)
+	if len(chat.msgs) != 1 {
+		t.Errorf("bug-fix after feature: %d messages", len(chat.msgs))
+	}
+}
+
+// Only the hosts with a feature gap are counted: a host that is one patch
+// behind is not in the notice.
+func TestUpdateNoticeCountsOnlyNotableHosts(t *testing.T) {
+	ctx := context.Background()
+	pol := detectPolicy
+	pol.Apps = map[string]string{"acme/app": "acme/app"}
+	st, clock := detectStore(t, pol, appSnap("old", "acme/app", "1.1.0"), appSnap("patch", "acme/app", "1.2.0"))
+	chat := &capture{}
+	updater(st, &fakeRel{rels: []Release{{Tag: "1.2.1"}}}, clock, UpdateTarget{Name: "m", Sender: chat}).Once(ctx)
+	if len(chat.msgs) != 1 || !strings.Contains(chat.msgs[0].Title, "1 host(s)") || strings.Contains(chat.msgs[0].Text, "1.2.0") {
+		t.Errorf("notice: %+v", chat.msgs)
+	}
+	if !strings.HasSuffix(chat.msgs[0].Link, "/hosts/old/software?origin=php") {
+		t.Errorf("link: %q", chat.msgs[0].Link)
+	}
+}
+
+// A release that fixes a known advisory of the installed version is labelled
+// as a security release, even when it is only a patch release.
+func TestUpdateNoticeSecurityRelease(t *testing.T) {
+	ctx := context.Background()
+	pol := detectPolicy
+	pol.Apps = map[string]string{"acme/app": "acme/app"}
+	st, clock := detectStore(t, pol, appSnap("h1", "acme/app", "1.2.0"))
+	if err := st.SaveAdvisoryMatches(ctx, []store.Finding{{Host: "h1", Ecosystem: store.EcoGitHubRepo, Pkg: "acme/app", Installed: "1.2.0",
+		Path: "/var/www/x/vendor/composer/installed.php", VulnID: "CVE-2026-1", Severity: "HIGH", FixedVersion: "1.2.1", Status: "affected", Title: "t"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	chat := &capture{}
+	updater(st, &fakeRel{rels: []Release{{Tag: "1.2.1"}}}, clock, UpdateTarget{Name: "m", Sender: chat}).Once(ctx)
+	if len(chat.msgs) != 1 || !strings.HasPrefix(chat.msgs[0].Title, "Security release available: acme/app 1.2.1") || !strings.Contains(chat.msgs[0].Text, "CVE scanner") {
+		t.Errorf("security notice: %+v", chat.msgs)
+	}
+}
+
+// latestVersion is the newest stable version and its source, without the release list.
+func latestVersion(ctx context.Context, gh ReleaseAPI, repo string) (latest, source string, err error) {
+	latest, source, _, err = readReleases(ctx, gh, repo)
+	return
 }

@@ -67,12 +67,15 @@ func newFixtureWith(t *testing.T, mod func(*Options), extra []extraHost) *fixtur
 	hosts := []struct{ name, tenant string }{{"alpha-web", "a"}, {"alpha-db", "a"}, {"bravo-web", "b"}, {"orphan-x", ""}}
 	var snaps []store.HostSnapshot
 	for i, h := range hosts {
-		snaps = append(snaps, store.HostSnapshot{Name: h.name, ZabbixID: fmt.Sprint(i + 1), TenantID: h.tenant, IPs: []string{fmt.Sprintf("10.0.0.%d", i+1)},
+		snaps = append(snaps, store.HostSnapshot{Name: h.name, ZabbixID: fmt.Sprint(i + 1), PackagesAt: time.Now(), TenantID: h.tenant, IPs: []string{fmt.Sprintf("10.0.0.%d", i+1)},
 			Packages:   []inventory.Package{{Name: "openssl", Version: "1", Arch: "amd64", SourceName: "openssl", SourceVersion: "1"}},
 			Upgradable: []inventory.Upgradable{{Name: "openssl", Current: "1", Candidate: "2"}}})
 	}
 	for i, x := range extra {
 		x.snap.ZabbixID = fmt.Sprint(100 + i)
+		if x.snap.PackagesAt.IsZero() {
+			x.snap.PackagesAt = time.Now()
+		}
 		snaps = append(snaps, x.snap)
 	}
 	if err := st.ReplaceSnapshot(ctx, snaps); err != nil {
@@ -298,7 +301,7 @@ func TestListProposalsOrderAndRankReason(t *testing.T) {
 	}
 	// the same order as the /proposals page: proprank.Page (the fixture proposals
 	// tie on every key but age, so the oldest, lowest id comes first)
-	page, _, err := proprank.Page(context.Background(), f.st, nil, store.AllScope, false, 200, 0)
+	page, _, err := proprank.Page(context.Background(), f.st, nil, nil, store.AllScope, false, 200, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

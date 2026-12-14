@@ -104,6 +104,17 @@ type FixCandidates struct {
 	// package without an entry has a scanner fix (see inferfix.go).
 	Inferred map[[2]string]int
 	Still    map[string]StillVulnerable
+	// LangLocs is the location of each language package of the host findings,
+	// (host, ecosystem, name, installed version). See FixLangLoc.
+	LangLocs map[[4]string]FixLangLoc
+}
+
+// FixLangLoc is where a language package was found on a host (table lang_packages).
+type FixLangLoc struct {
+	// Path is one example location (a program binary or a directory).
+	Path string
+	// Count is the number of locations of this version; above 1 there are more than Path.
+	Count int
 }
 
 // FunnelUnitKey is the key of FixCandidates.DoNow for a host package: the unit
@@ -175,7 +186,7 @@ func (s *Store) FixCandidatesCompact(ctx context.Context, sc Scope, q FixCandida
 
 func (s *Store) fixCandidates(ctx context.Context, sc Scope, q FixCandidatesQuery, compact bool) (FixCandidates, error) {
 	out := FixCandidates{DoNow: map[[3]string]bool{}, Hosts: map[string]*FixHost{}, Containers: map[[2]string]FixContainer{},
-		PkgVersions: map[[2]string]string{}, Still: map[string]StillVulnerable{}}
+		PkgVersions: map[[2]string]string{}, Still: map[string]StillVulnerable{}, LangLocs: map[[4]string]FixLangLoc{}}
 	var hostF, ctrF []ListedFinding
 	var eg goAll
 	if q.Location != LocContainer {
@@ -231,6 +242,8 @@ func (s *Store) fixFill(ctx context.Context, sc Scope, out *FixCandidates) error
 	hostSet, ctrKeys := map[string]bool{}, map[[2]string]bool{}
 	seenPair := map[[2]string]bool{}
 	var pairs [][2]string // (host, binary package name) of the host findings
+	var langs [][4]string // (host, ecosystem, name, version) of the language findings
+	seenLang := map[[4]string]bool{}
 	for _, c := range out.Ctrs {
 		hostSet[c.Host] = true
 		ctrKeys[[2]string{c.Host, c.Name}] = true
@@ -239,6 +252,13 @@ func (s *Store) fixFill(ctx context.Context, sc Scope, out *FixCandidates) error
 		hostSet[l.Host] = true
 		if l.Container != "" {
 			ctrKeys[[2]string{l.Host, l.Container}] = true
+			continue
+		}
+		if l.Ecosystem != "" && l.Ecosystem != EcoDeb {
+			if k := [4]string{l.Host, l.Ecosystem, l.Pkg, l.Installed}; !seenLang[k] {
+				seenLang[k] = true
+				langs = append(langs, k)
+			}
 			continue
 		}
 		for _, b := range append(l.Binaries[:len(l.Binaries):len(l.Binaries)], l.Pkg) {
@@ -305,6 +325,36 @@ func (s *Store) fixFill(ctx context.Context, sc Scope, out *FixCandidates) error
 			for _, p := range ps {
 				k := [2]string{p[0], p[1]}
 				pkgVers[k] = append(pkgVers[k], p[2])
+			}
+			return nil
+		})
+	}
+	// the example path and the location count of the language packages: one lookup per
+	// chunk by index (name, ecosystem, version, host), never one per row
+	for i := 0; i < len(langs); i += chunk {
+		part := langs[i:min(i+chunk, len(langs))]
+		eg2.Go(func() error {
+			pj, _ := json.Marshal(part)
+			type lrow struct {
+				k [4]string
+				l FixLangLoc
+			}
+			ls, err := queryAll(ctx, s.q(), `SELECT p.host,p.ecosystem,p.name,p.version,MIN(p.path),SUM(p.count) FROM json_each(?1) j
+ JOIN lang_packages p ON p.name=j.value->>'$[2]' AND p.ecosystem=j.value->>'$[1]' AND p.version=j.value->>'$[3]' AND p.host=j.value->>'$[0]'
+ GROUP BY p.host,p.ecosystem,p.name,p.version`,
+				func(r *sql.Rows, v *lrow) error {
+					return r.Scan(&v.k[0], &v.k[1], &v.k[2], &v.k[3], &v.l.Path, &v.l.Count)
+				}, string(pj))
+			if err != nil {
+				return err
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if out.LangLocs == nil {
+				out.LangLocs = make(map[[4]string]FixLangLoc, len(ls))
+			}
+			for _, v := range ls {
+				out.LangLocs[v.k] = v.l
 			}
 			return nil
 		})

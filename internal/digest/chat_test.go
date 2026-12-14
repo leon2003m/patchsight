@@ -130,7 +130,7 @@ func TestOneChannelFailsOtherNotResent(t *testing.T) {
 			t.Fatalf("%s fails: the other channel was not sent", failing)
 		}
 		// Retries: the working channel must not be sent again.
-		for i := 0; i < 2; i++ { // one failed try before, two now: below maxTries
+		for i := 0; i < 2; i++ { // one failed try before, two now: inside the first waits
 			clock = clock.Add(10 * time.Minute)
 			j.Tick(context.Background())
 		}
@@ -148,14 +148,14 @@ func TestOneChannelFailsOtherNotResent(t *testing.T) {
 	}
 }
 
-func TestChatFailureStopsAfterMaxTries(t *testing.T) {
+func TestChatFailureBacksOff(t *testing.T) {
 	clock := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	src, chat := &chatFake{}, &chatSink{err: errors.New("down")}
 	j := chatJob(src, nil, chat, &clock)
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 20; i++ { // ticks at one moment: one try, then the wait
 		j.Tick(context.Background())
 	}
-	if src.builds != maxTries || src.chatWeek != 0 {
+	if src.builds != 1 || src.chatWeek != 0 {
 		t.Errorf("builds %d, chat week %d", src.builds, src.chatWeek)
 	}
 }

@@ -61,13 +61,17 @@ type hostPageView struct {
 	Filtered        bool
 
 	// Software tab
-	Software    []store.SoftwareRow
-	Origins     []originChip
-	Query       string
-	Apps        []store.AppView
-	Plugins     []store.PluginView // plugins, themes and modules of web applications; never covered
-	OpenApps    bool
-	NotDelivery []string // inventory parts the host did not deliver
+	Software []store.SoftwareRow
+	Origins  []originChip
+	Query    string
+	Apps     []store.AppView
+	Plugins  []store.PluginView // plugins, themes and modules of web applications; never covered
+	OpenApps bool
+	// MainConfirmed and MainCandidates: the "Main software" section (confirmed entries, and detected items an admin
+	// may confirm). MainOn: the update check is on.
+	MainConfirmed, MainCandidates []mainView
+	OnUnmanaged                   bool     // the origin filter is "unknown software": link the fleet page
+	NotDelivery                   []string // inventory parts the host did not deliver
 	// Conf: the confirmations of unmanaged entries of this host by "kind|path"
 	// (kind file or proc); ConfStale: the ones whose path is gone from the host.
 	Conf      map[string]*store.UnmanagedConfirmation
@@ -578,6 +582,12 @@ func (s *Server) handleHostSoftware(w http.ResponseWriter, r *http.Request, sess
 		hp.AptUsable = apt.Usable
 	}
 	hp.OpenApps = f.Origin == store.OriginPHP
+	if mc, mcand, mok, merr := s.store.HostMainSoftware(ctx, sc, host.Name); merr != nil {
+		s.log.Warn("host main software", "err", merr) // the page stays usable without the section
+	} else if mok {
+		hp.MainConfirmed, hp.MainCandidates = newMainViews(mc), newMainViews(mcand)
+	}
+	hp.OnUnmanaged = f.Origin == store.OriginUnmanaged
 	filters := func(origin string) url.Values {
 		v := url.Values{}
 		v.Set("origin", origin)
@@ -586,7 +596,7 @@ func (s *Server) handleHostSoftware(w http.ResponseWriter, r *http.Request, sess
 	}
 	d.List = lp.view(filters(f.Origin), pg.Total)
 	labels := map[string]string{store.OriginAll: "All", store.OriginUpgradable: "Upgradable", store.OriginOutside: "Outside distribution",
-		store.OriginUnmanaged: "Unmanaged", store.OriginLanguage: "Language", store.OriginPHP: "PHP apps", store.OriginSandboxed: "Snap, Flatpak, AppImage"}
+		store.OriginUnmanaged: "Unknown software", store.OriginLanguage: "Language", store.OriginPHP: "PHP apps", store.OriginSandboxed: "Snap, Flatpak, AppImage"}
 	for _, c := range counts {
 		if c.N == 0 && c.Origin != store.OriginAll && f.Origin != c.Origin {
 			continue
@@ -679,6 +689,14 @@ var hostAssessCols = []listCol{
 	{Key: "note", Label: "Note"}, {Key: "by", Label: "By"}, {Key: "when", Label: "When", DescFirst: true}, {Key: "exp", Label: "Expires", DescFirst: true}, {Label: "Action", NoSort: true},
 }
 
+// factExpSort is the sort key of the Expires column: "never" after all dates.
+func factExpSort(f store.Fact) string {
+	if f.ExpiresAt == "" {
+		return "9999"
+	}
+	return f.ExpiresAt
+}
+
 func (s *Server) handleHostFacts(w http.ResponseWriter, r *http.Request, sess Session) {
 	d, sc, host, ok := s.hostBase(w, r, sess, "facts", "Facts and assessments", false)
 	if !ok {
@@ -711,8 +729,8 @@ func (s *Server) handleHostFacts(w http.ResponseWriter, r *http.Request, sess Se
 			c = strings.Compare(a.ConfirmedBy, b.ConfirmedBy)
 		case "conf":
 			c = strings.Compare(a.ConfirmedAt, b.ConfirmedAt)
-		case "exp":
-			c = strings.Compare(a.ExpiresAt, b.ExpiresAt)
+		case "exp": // a fact without an expiry sorts after every date
+			c = strings.Compare(factExpSort(a), factExpSort(b))
 		default:
 			c = strings.Compare(a.Key, b.Key)
 		}
@@ -748,6 +766,7 @@ func (s *Server) handleHostFacts(w http.ResponseWriter, r *http.Request, sess Se
 	})
 	d.Facts = facts
 	d.DefaultDays, d.MaxDays = s.assessDays(), int(store.MaxAssessExpiry/(24*time.Hour))
+	d.KnownFacts, d.KnownValues = store.KnownFactGroups(), store.KnownFactValues()
 	hp.Assessments = as
 	// each table keeps the other one's sort in its links (the parameters are prefixed: f_ and a_)
 	pick := func(pre string) url.Values {
@@ -762,4 +781,21 @@ func (s *Server) handleHostFacts(w http.ResponseWriter, r *http.Request, sess Se
 	d.List = prefixed(fp.view(pick("a_"), len(facts)), "f_", "facts")
 	hp.AssessList = prefixed(ap.view(pick("f_"), len(as)), "a_", "assessed")
 	s.render(w, http.StatusOK, "host_facts", d)
+}
+
+// planctx returns the rows of the "What to do now" table. With the warning box shown (boxed), a row
+// whose note is the long "apt offers no version ..." sentence gets a short marker: the box above
+// already says it once. Without the box the full sentence stays.
+func planctx(rows []planRow, approvalsOn, noInstall bool) []planRow {
+	if !approvalsOn || !noInstall {
+		return rows
+	}
+	out := make([]planRow, len(rows))
+	copy(out, rows)
+	for i := range out {
+		if strings.Contains(out[i].Note, "apt offers no version") {
+			out[i].Note = "no candidate"
+		}
+	}
+	return out
 }

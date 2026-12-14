@@ -11,20 +11,73 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"patchsight/internal/store"
 )
 
+// histOpenWait is how long a request waits for the build of the cached list "open CVEs on a day". The build
+// is one write transaction. It waits for the single writer connection, which an inventory refresh holds for
+// seconds on a small machine with a slow disk, and then it reads the lives. A request that waited for it took
+// 9 to 30 seconds there. Now the build runs on its own, one at a time for each list, and a request that does not
+// find it ready within this time reads the list from the lives (the read pool, never the writer) and goes on.
+// It is short (section 30): the read that follows is kept by the page memo, so a long wait helps only the first request.
+const histOpenWait = 250 * time.Millisecond
+
+// histOpenBuilds are the builds of the cached lists that are running now.
+type histOpenBuilds struct {
+	mu      sync.Mutex
+	running map[string]chan struct{}
+}
+
+type histOpenEnsurer interface {
+	EnsureHistOpen(ctx context.Context, sc store.Scope, end int64) error
+}
+
+// ensure starts the build of the list of (sc, end) if none runs and waits at most histOpenWait for it.
+func (b *histOpenBuilds) ensure(ctx context.Context, log interface{ Warn(string, ...any) }, st histOpenEnsurer, sc store.Scope, end int64) {
+	key := fmt.Sprintf("%+v|%d", sc, end)
+	b.mu.Lock()
+	done, ok := b.running[key]
+	if !ok {
+		done = make(chan struct{})
+		if b.running == nil {
+			b.running = map[string]chan struct{}{}
+		}
+		b.running[key] = done
+		go func() {
+			bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+			defer cancel()
+			if err := st.EnsureHistOpen(bctx, sc, end); err != nil {
+				log.Warn("history open list cache", "err", err)
+			}
+			b.mu.Lock()
+			delete(b.running, key)
+			b.mu.Unlock()
+			close(done)
+		}()
+	}
+	b.mu.Unlock()
+	t := time.NewTimer(histOpenWait)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
+
 // History breakdowns: how many findings of each severity were open at the same
 // time (from the daily snapshots), and the pages every chart point and every id
 // leads to.
 //
-//	/history                        fleet chart, links to every breakdown, lookup forms
+//	/history                        fleet chart and links to every fleet-wide breakdown
 //	/history/day?date=D             CVEs open that day (and the hosts table)
 //	/history/day?date=D&host=H      the CVEs open on one host that day, with durations
-//	/history/cve?id=CVE-...         hosts, from when to when, how long (history_cve.go)
-//	/history/package?name=P         the CVEs of one package, per host, how long each was open
+//
+// The history of one object is a tab of its page: /cves/ID/timeline (history_cve.go),
+// /package/history?name=P and /hosts/H/history. The old /history/cve and /history/package redirect there.
 //
 // A day always means the end of that UTC day. A chart point is a snapshot day;
 // a day without a snapshot stays empty.
@@ -42,7 +95,7 @@ func cveLink(id string) template.URL {
 }
 
 func histPkgLink(name string) template.URL {
-	return template.URL("/history/package?" + url.Values{"name": {name}}.Encode()) // #nosec G203 -- fixed path, value query-encoded
+	return template.URL("/package/history?" + url.Values{"name": {name}}.Encode()) // #nosec G203 -- fixed path, value query-encoded
 }
 
 func histHostLink(host string) template.URL {
@@ -396,12 +449,22 @@ type histOverviewPage struct {
 	ListV        *ListView
 	Rows         []histSevRow
 	Days         int
+	// The two lookups: the value the user typed and the error to show by the form ("" = none).
+	CVEVal, CVEErr string
+	PkgVal, PkgErr string
 }
 
 func (s *Server) handleHistoryOverview(w http.ResponseWriter, r *http.Request, sess Session) {
+	s.renderHistoryOverview(w, r, sess, http.StatusOK, histOverviewPage{})
+}
+
+// renderHistoryOverview writes /history. A lookup that found nothing calls it with
+// status 422 and the typed value and message in lk, so the error shows by the form.
+func (s *Server) renderHistoryOverview(w http.ResponseWriter, r *http.Request, sess Session, status int, lk histOverviewPage) {
 	q := r.URL.Query()
 	now := time.Now().UTC()
-	p := &histOverviewPage{Range: "90d"}
+	p := &lk
+	p.Range = "90d"
 	days := 90
 	for _, o := range histTrendRanges {
 		if q.Get("range") == o.Key {
@@ -432,7 +495,7 @@ func (s *Server) handleHistoryOverview(w http.ResponseWriter, r *http.Request, s
 	p.ListV = lp.view(url.Values{"range": {p.Range}}, len(rows))
 	p.Rows = histPage(rows, lp)
 	d.HistOverview = p
-	s.render(w, http.StatusOK, "history_overview", d)
+	s.render(w, status, "history_overview", d)
 }
 
 // ----- the day page: CVE and life tables -----
@@ -529,11 +592,9 @@ func (s *Server) histDayDetail(r *http.Request, sess Session, p *histDayPage, at
 		return false, nil
 	}
 	lp := parseList(subQuery(q, "c_"), histDayCVESpec)
-	// the list of a scope is kept per day (built here once, the read below uses it); a failure only
-	// means the read computes the list from the lives
-	if err := s.store.EnsureHistOpen(ctx, sc, at.Unix()); err != nil {
-		s.log.Warn("history open list cache", "err", err)
-	}
+	// the list of a scope is kept per day (built once, in the background, the read below uses it); a build
+	// that is not ready in time, or fails, only means the read computes the list from the lives
+	s.histOpen.ensure(ctx, s.log, s.store, sc, at.Unix())
 	cs, n, err := s.store.HistoryOpenCVEsOnDay(ctx, sc, at.Unix(), lp.Sort, lp.Desc, lp.Per, lp.Offset())
 	if err != nil {
 		return false, err
@@ -542,7 +603,11 @@ func (s *Server) histDayDetail(r *http.Request, sess Session, p *histDayPage, at
 		p.CVEs = append(p.CVEs, histOpenCVERow{CVE: c.Vuln, CVEURL: cveLink(c.Vuln), Sev: histSevName(c.SevRank), Hosts: c.Hosts, Packages: c.Packages, First: histTS(c.FirstOpened)})
 	}
 	p.CVETotal = n
-	p.CVEsV = prefixed(lp.view(filters, n), "c_", "cves")
+	cf := url.Values{"date": {p.DateStr}}
+	if p.Show == "cves" {
+		cf.Set("view", "cves")
+	}
+	p.CVEsV = prefixed(lp.view(cf, n), "c_", "cves")
 	return false, nil
 }
 
@@ -556,33 +621,73 @@ type histPackagePage struct {
 	Rows           []histLifeRow
 }
 
+// handleHistoryPackage keeps the old URL working: the CVE history of a package is a tab of
+// the package page now (package_detail.go). Every query parameter is kept.
 func (s *Server) handleHistoryPackage(w http.ResponseWriter, r *http.Request, sess Session) {
 	q := r.URL.Query()
-	p := &histPackagePage{Name: strings.TrimSpace(q.Get("name"))}
-	d := s.base(sess, "Package")
-	d.HistPackage = p
-	if p.Name == "" {
-		s.render(w, http.StatusOK, "history_package", d)
+	name := strings.TrimSpace(q.Get("name"))
+	if name == "" {
+		http.Redirect(w, r, "/packages", http.StatusFound)
 		return
 	}
-	if !pkgNameRE.MatchString(p.Name) {
-		s.fail(w, sess, http.StatusBadRequest, "That is not a valid package name.")
+	// a name that is wrong or that PatchSight has no data for is an error by the form, not a page of nothing
+	if msg := s.packageLookupError(r.Context(), sess, name, q.Get("kind")); msg != "" {
+		s.renderHistoryOverview(w, r, sess, http.StatusUnprocessableEntity, histOverviewPage{PkgVal: name, PkgErr: msg})
 		return
 	}
-	p.HasName = true
+	target := "/package/history"
+	if len(q) > 0 {
+		target += "?" + q.Encode()
+	}
+	http.Redirect(w, r, target, http.StatusFound) // #nosec G710 -- fixed local path, query re-encoded
+}
+
+// packageLookupError is "" when the package is known: a host in scope has it now, or the
+// history has a life of it. Otherwise it is the message for the lookup form.
+func (s *Server) packageLookupError(ctx context.Context, sess Session, name, kind string) string {
+	if kind == "" {
+		kind = store.PackageKindDpkg
+	}
+	if !pkgNameRE.MatchString(name) || !pkgKindRE.MatchString(kind) {
+		return "That is not a valid package name."
+	}
 	sc := s.scopeOf(sess.Identity).Store()
-	lp := parseList(q, histLifeSpec("/history/package", "opened", true, true))
+	pg, err := s.store.PackageHostsScoped(ctx, sc, kind, name, "", false, 1, 0)
+	if err != nil {
+		s.log.Error("package lookup", "err", err)
+		return ""
+	}
+	if pg.Total > 0 {
+		return ""
+	}
+	if _, n, err := s.store.HistoryPackageLives(ctx, sc, name, time.Now().Unix(), "", false, 1, 0); err != nil {
+		s.log.Error("package lookup: history", "err", err)
+		return ""
+	} else if n > 0 {
+		return ""
+	}
+	return name + " is not known to PatchSight: no host has this package and the history has no record of it."
+}
+
+// pkgHistory fills the CVE history tab of the package page. It writes the error page
+// itself and returns false then.
+func (s *Server) pkgHistory(w http.ResponseWriter, r *http.Request, sess Session, name, kind string, d *pageData) bool {
+	q := r.URL.Query()
+	p := &histPackagePage{Name: name, HasName: true}
+	sc := s.scopeOf(sess.Identity).Store()
+	lp := parseList(q, histLifeSpec("/package/history", "opened", true, true))
 	now := time.Now().Unix()
-	ls, n, err := s.store.HistoryPackageLives(r.Context(), sc, p.Name, now, lp.Sort, lp.Desc, lp.Per, lp.Offset())
+	ls, n, err := s.store.HistoryPackageLives(r.Context(), sc, name, now, lp.Sort, lp.Desc, lp.Per, lp.Offset())
 	if err != nil {
 		s.log.Error("history package", "err", err)
 		s.fail(w, sess, http.StatusInternalServerError, "Internal error.")
-		return
+		return false
 	}
 	p.Total, p.Found = n, n > 0
-	p.ListV = lp.view(url.Values{"name": {p.Name}}, n)
+	p.ListV = lp.view(url.Values{"name": {name}, "kind": {kind}}, n)
 	p.Rows = histLifeRows(ls)
-	s.render(w, http.StatusOK, "history_package", d)
+	d.HistPackage = p
+	return true
 }
 
 // histLifeSecs is how long a host life was open: until it closed, until the host

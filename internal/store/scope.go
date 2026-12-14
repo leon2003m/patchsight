@@ -20,6 +20,9 @@ type Scope struct {
 	// per-host computations of the host rollup and the host page use it so that
 	// they do not touch the other hosts' rows. Unexported: only the store sets it.
 	host string
+	// names, when set, is a JSON array of host names that narrows the scope to those hosts (never widens it):
+	// the page of a host list reads the rows of its own hosts only.
+	names string
 }
 
 // only narrows sc to the single host name.
@@ -36,6 +39,9 @@ const hostParam = "@pwhost"
 // with appends the bound host parameter to args when sc is narrowed to one host.
 // Every query that uses cond or hostEq passes its args through it.
 func (sc Scope) with(args ...any) []any {
+	if sc.names != "" {
+		args = append(args, sql.Named("pwnames", sc.names))
+	}
 	if sc.host == "" {
 		return args
 	}
@@ -45,6 +51,9 @@ func (sc Scope) with(args ...any) []any {
 // cond is hostScopeSQL for col, narrowed to the single host of sc when set.
 func (sc Scope) cond(col, n string) string {
 	c := hostScopeSQL(col, n)
+	if sc.names != "" {
+		c = "(" + c + " AND " + col + " IN (SELECT value FROM json_each(@pwnames)))"
+	}
 	if sc.host == "" {
 		return c
 	}
@@ -54,10 +63,14 @@ func (sc Scope) cond(col, n string) string {
 // hostEq is the SQL " AND col=<host>" narrowing an otherwise unscoped query to
 // the single host of sc ("" when sc is not narrowed).
 func (sc Scope) hostEq(col string) string {
-	if sc.host == "" {
-		return ""
+	r := ""
+	if sc.names != "" {
+		r = " AND " + col + " IN (SELECT value FROM json_each(@pwnames))"
 	}
-	return " AND " + col + "=" + hostParam
+	if sc.host == "" {
+		return r
+	}
+	return r + " AND " + col + "=" + hostParam
 }
 
 // AllScope sees everything. Only code that is not user-facing (collector,

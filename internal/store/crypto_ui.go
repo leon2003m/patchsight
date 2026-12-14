@@ -3,8 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strconv"
-	"strings"
 )
 
 // Crypto inventory: extra reads for the web UI that crypto_read.go does not have: the key
@@ -27,9 +27,7 @@ type CryptoEndpointKexPage struct {
 
 const cryptoPlainCond = `EXISTS(SELECT 1 FROM crypto_obs o WHERE o.endpoint_id=e.id AND o.category='protocol' AND o.algorithm='plaintext' AND o.gone_at='')`
 
-const cryptoKexSep = "|"
-
-const cryptoKexCol = `COALESCE((SELECT group_concat(algorithm, '|') FROM (SELECT o.algorithm FROM crypto_obs o
+const cryptoKexCol = `COALESCE((SELECT json_group_array(algorithm) FROM (SELECT o.algorithm FROM crypto_obs o
  WHERE o.endpoint_id=e.id AND o.category='kex' AND o.gone_at='' ORDER BY o.rank DESC, o.algorithm)), '') AS kex, ` + cryptoPlainCond + ` AS plain`
 
 // ListCryptoEndpointsKex is ListCryptoEndpoints plus the key exchange algorithms of each row. It
@@ -66,8 +64,11 @@ func (s *Store) ListCryptoEndpointsKex(ctx context.Context, sc Scope, f CryptoFi
 	}
 	for _, r := range rows {
 		k := CryptoEndpointKex{CryptoEndpoint: r.e, Plaintext: r.pl == 1}
-		if r.kex != "" {
-			k.Kex = strings.Split(r.kex, cryptoKexSep)
+		// a JSON array, so an algorithm name that holds any separator character stays one item
+		if r.kex != "" && r.kex != "[]" {
+			if err := json.Unmarshal([]byte(r.kex), &k.Kex); err != nil {
+				return out, err
+			}
 		}
 		out.Rows = append(out.Rows, k)
 	}

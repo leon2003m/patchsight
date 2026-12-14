@@ -20,8 +20,8 @@ func pkgHistEnv(t *testing.T) *env {
 	e.st.SetHistory(store.HistoryOptions{Enabled: true})
 	snap := func(v string) []store.HostSnapshot {
 		return []store.HostSnapshot{
-			{Name: "web-a", ZabbixID: "11", TenantID: "a", Packages: []inventory.Package{pk("libssl3", v, "openssl"), pk("=evil", "1", "=evil")}},
-			{Name: "web-b", ZabbixID: "12", TenantID: "b", Packages: []inventory.Package{pk("libssl3", "3.0.1", "openssl")}},
+			{Name: "web-a", ZabbixID: "11", PackagesAt: time.Now(), TenantID: "a", Packages: []inventory.Package{pk("libssl3", v, "openssl"), pk("=evil", "1", "=evil")}},
+			{Name: "web-b", ZabbixID: "12", PackagesAt: time.Now(), TenantID: "b", Packages: []inventory.Package{pk("libssl3", "3.0.1", "openssl")}},
 		}
 	}
 	if err := e.st.ReplaceSnapshot(context.Background(), snap("3.0.1")); err != nil {

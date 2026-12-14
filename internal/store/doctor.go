@@ -41,9 +41,17 @@ type DoctorFacts struct {
 	VendorWork map[string]int
 	// VendorCVE is the per-CVE query state of Red Hat and Ubuntu. These sources write vendor_cve_cache and
 	// no vendor_feeds row, so the doctor reads their state from here.
-	VendorCVE                               map[string]VendorCVEStats
-	FirmwareNewest                          time.Time
-	ArchFeed                                FeedState // Arch Security Tracker; zero value = never tried
+	VendorCVE      map[string]VendorCVEStats
+	FirmwareNewest time.Time
+	ArchFeed       FeedState // Arch Security Tracker; zero value = never tried
+	VEXFeed        FeedState // VEX repository download; zero value = never tried
+	CoverageGit    FeedState // update coverage read from the Git repository; zero value = never tried
+	// DigestTries is the failed sends of the weekly digest in the current retry week, per channel
+	// (email, matrix); DigestLost is the last week that ended with no digest sent, per channel.
+	DigestTries map[string]DigestTry
+	DigestLost  map[string]int64
+	// AggregatesRun is the stored last run of the aggregates consistency check (zero At = none).
+	AggregatesRun                           CheckRun
 	CryptoNotCovered                        []CryptoNotCovered
 	CryptoOfflineNames, CryptoExcludedNames []string
 }
@@ -100,6 +108,9 @@ func (s *Store) DoctorFacts(ctx context.Context) (DoctorFacts, error) {
 	if err := q.QueryRowContext(ctx,
 		`SELECT COUNT(*), COALESCE(MAX(name), '') FROM schema_migrations WHERE name NOT LIKE '~%'`).Scan(&f.MigrationsApplied, &f.MigrationLast); err != nil {
 		return f, err
+	}
+	if r, ok, err := s.LastCheckRun(ctx, CheckAggregates); err == nil && ok {
+		f.AggregatesRun = r
 	}
 	var newest, scan string
 	if err := q.QueryRowContext(ctx,
@@ -163,6 +174,21 @@ FROM crypto_hosts c LEFT JOIN hosts h ON c.owner_kind='host' AND h.name=c.owner 
 	}
 	if f.ArchFeed, _, err = s.ArchFeedState(ctx); err != nil {
 		return f, err
+	}
+	if f.VEXFeed, _, err = s.VEXFeedState(ctx); err != nil {
+		return f, err
+	}
+	if f.CoverageGit, _, err = s.CoverageGitState(ctx); err != nil {
+		return f, err
+	}
+	f.DigestTries, f.DigestLost = map[string]DigestTry{}, map[string]int64{}
+	for _, ch := range []string{"email", "matrix"} {
+		if f.DigestTries[ch], err = s.DigestTry(ctx, ch); err != nil {
+			return f, err
+		}
+		if f.DigestLost[ch], err = s.DigestLost(ctx, ch); err != nil {
+			return f, err
+		}
 	}
 	var fw string
 	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(updated_at), '') FROM firmware_hosts WHERE status IN ('ok','virtual')`).Scan(&fw); err != nil {

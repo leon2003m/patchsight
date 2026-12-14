@@ -315,6 +315,10 @@ func (f HostFindFilter) order() string {
 	return ` ORDER BY ` + key + dir + `, tier, sevrank, vuln, pkg, cont, installed`
 }
 
+// useHostListWindow lets the tests switch the one-evaluation page off (the total then comes from a second
+// evaluation of the CTE, as before).
+var useHostListWindow = true
+
 // HostFindingsPageScoped returns the page of the findings of host that match
 // f, starting at offset, and the number of matching rows.
 func (s *Store) HostFindingsPageScoped(ctx context.Context, sc Scope, host string, f HostFindFilter, offset, limit int) (HostFindPage, error) {
@@ -330,30 +334,60 @@ func (s *Store) HostFindingsPageScoped(ctx context.Context, sc Scope, host strin
 		return pg, err
 	}
 	where, args := f.where(args)
-	if err := s.q().QueryRowContext(ctx, s.hostFindCTE()+` SELECT COUNT(*) FROM f`+where, args...).Scan(&pg.Total); err != nil { // #nosec G202 -- constant fragments, every value is bound
-		return pg, err
+	// One evaluation of the CTE gives the page and the total: f is materialized once and read twice (the count
+	// of the rows that match the filter, and the page). useHostListWindow=false is the old path: two evaluations.
+	var rows []HostFinding
+	total := -1
+	scanRow := func(r *sql.Rows, h *HostFinding) error {
+		var tier int
+		var assessed, ai, kin, rbt, low bool
+		var vs, vt, vsrc, vu string
+		var n int
+		dst := []any{&h.Source, &h.Container, &h.Image, &h.Eco, &h.VulnID, &h.Pkg, &h.Installed, &h.Fixed, &h.Severity, &tier, &h.FirstSeen, &h.Title, &h.Path, &assessed, &ai, &kin, &rbt, &vs, &vt, &vsrc, &vu, &low}
+		if useHostListWindow {
+			dst = append(dst, &n)
+		}
+		if err := r.Scan(dst...); err != nil {
+			return err
+		}
+		if useHostListWindow {
+			total = n
+		}
+		h.Vex = vexOf(vs, vt, vsrc, vu, low)
+		h.RebootPending = rbt
+		h.Tier = Tiers[min(max(tier, 0), len(Tiers)-1)]
+		h.Assessed, h.AIHint, h.KernelInactive = assessed, ai, kin
+		return nil
 	}
-	if pg.Total == 0 || offset >= pg.Total {
-		return pg, nil
+	cols := `src, cont, repo, eco, vuln, pkg, installed, fixed, severity, tier, seen, title, path, assessed, ai, kin, rbt, vexs, vext, vexsrc, vexu, vexlow`
+	if useHostListWindow {
+		cols += `, (SELECT COUNT(*) FROM f` + where + `)`
+	} else {
+		if err := s.q().QueryRowContext(ctx, s.hostFindCTE()+` SELECT COUNT(*) FROM f`+where, args...).Scan(&pg.Total); err != nil { // #nosec G202 -- constant fragments, every value is bound
+			return pg, err
+		}
+		total = pg.Total
+		if pg.Total == 0 || offset >= pg.Total {
+			return pg, nil
+		}
 	}
-	rows, err := queryAll(ctx, s.q(), s.hostFindCTE()+` SELECT src, cont, repo, eco, vuln, pkg, installed, fixed, severity, tier, seen, title, path, assessed, ai, kin, rbt, vexs, vext, vexsrc, vexu, vexlow FROM f`+where+f.order()+
+	cte := s.hostFindCTE()
+	if useHostListWindow { // f is read twice (the total and the page): build it once
+		cte = strings.Replace(cte, "\n), f AS (", "\n), f AS MATERIALIZED (", 1)
+	}
+	rows, err = queryAll(ctx, s.q(), cte+` SELECT `+cols+` FROM f`+where+f.order()+
 		` LIMIT `+itoa(limit)+` OFFSET `+itoa(offset), // #nosec G202 -- constant fragments, every value is bound
-		func(r *sql.Rows, h *HostFinding) error {
-			var tier int
-			var assessed, ai, kin, rbt, low bool
-			var vs, vt, vsrc, vu string
-			if err := r.Scan(&h.Source, &h.Container, &h.Image, &h.Eco, &h.VulnID, &h.Pkg, &h.Installed, &h.Fixed, &h.Severity, &tier, &h.FirstSeen, &h.Title, &h.Path, &assessed, &ai, &kin, &rbt, &vs, &vt, &vsrc, &vu, &low); err != nil {
-				return err
-			}
-			h.Vex = vexOf(vs, vt, vsrc, vu, low)
-			h.RebootPending = rbt
-			h.Tier = Tiers[min(max(tier, 0), len(Tiers)-1)]
-			h.Assessed, h.AIHint, h.KernelInactive = assessed, ai, kin
-			return nil
-		}, args...)
+		scanRow, args...)
 	if err != nil {
 		return pg, err
 	}
+	if useHostListWindow && len(rows) == 0 { // an offset past the end (or no match): the count needs its own read
+		if err := s.q().QueryRowContext(ctx, s.hostFindCTE()+` SELECT COUNT(*) FROM f`+where, args...).Scan(&pg.Total); err != nil { // #nosec G202 -- constant fragments, every value is bound
+			return pg, err
+		}
+		return pg, nil
+	}
+	pg.Total = total
 	// first seen of the container findings of the page: derived from the history (one query)
 	var keys []ctrSeenKey
 	for _, r := range rows {
@@ -719,18 +753,38 @@ func (s *Store) HostSoftwarePageScoped(ctx context.Context, sc Scope, host strin
 		return pg, err
 	}
 	where, args := f.where(s.hostSoftArgs(host, f.CoveredApps))
-	if err := s.q().QueryRowContext(ctx, hostSoftCTE+` SELECT COUNT(*) FROM s`+where, args...).Scan(&pg.Total); err != nil { // #nosec G202 -- constant fragments
-		return pg, err
-	}
-	if pg.Total == 0 || offset >= pg.Total {
-		return pg, nil
+	cols := `kind, name, version, origin, upd, path, arch, scanned, n, worst, fsrc, nb, kg, chg`
+	total := -1
+	if useHostListWindow { // one evaluation of the CTE gives the page and the total
+		cols += `, COUNT(*) OVER ()`
+	} else {
+		if err := s.q().QueryRowContext(ctx, hostSoftCTE+` SELECT COUNT(*) FROM s`+where, args...).Scan(&pg.Total); err != nil { // #nosec G202 -- constant fragments
+			return pg, err
+		}
+		if pg.Total == 0 || offset >= pg.Total {
+			return pg, nil
+		}
 	}
 	var err error
-	pg.Rows, err = queryAll(ctx, s.q(), hostSoftCTE+` SELECT kind, name, version, origin, upd, path, arch, scanned, n, worst, fsrc, nb, kg, chg FROM s`+where+f.order()+
+	pg.Rows, err = queryAll(ctx, s.q(), hostSoftCTE+` SELECT `+cols+` FROM s`+where+f.order()+
 		` LIMIT `+itoa(limit)+` OFFSET `+itoa(offset), // #nosec G202 -- constant fragments, every value is bound
 		func(r *sql.Rows, x *SoftwareRow) error {
-			return r.Scan(&x.Kind, &x.Name, &x.Version, &x.Origin, &x.Update, &x.Path, &x.Arch, &x.Scanned, &x.Open, &x.Worst, &x.FindSource, &x.Binaries, &x.Build, &x.ChangedAt)
+			dst := []any{&x.Kind, &x.Name, &x.Version, &x.Origin, &x.Update, &x.Path, &x.Arch, &x.Scanned, &x.Open, &x.Worst, &x.FindSource, &x.Binaries, &x.Build, &x.ChangedAt}
+			if useHostListWindow {
+				dst = append(dst, &total)
+			}
+			return r.Scan(dst...)
 		}, args...)
+	if err != nil {
+		return pg, err
+	}
+	if useHostListWindow {
+		pg.Total = total
+		if len(pg.Rows) == 0 { // an offset past the end (or no match): the count needs its own read
+			pg.Total = 0
+			err = s.q().QueryRowContext(ctx, hostSoftCTE+` SELECT COUNT(*) FROM s`+where, args...).Scan(&pg.Total) // #nosec G202 -- constant fragments
+		}
+	}
 	return pg, err
 }
 

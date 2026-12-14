@@ -42,7 +42,7 @@ func startAssetFeeds(ctx context.Context, cfg *config.Config, st *store.Store, l
 	if vr != nil {
 		r.Versions, r.VersionEvery = vr, cfg.Zabbix.PollInterval.Duration
 	}
-	go r.Run(ctx)
+	goJob(ctx, "asset-feeds", r.Run)
 	log.Info("external asset feeds on", "assets", len(cfg.Assets), "nvd", cfg.NVD.URL != "", "kev", cfg.Exploit.KEVURL != "", "csaf_providers", len(cfg.CSAFProviders))
 	return nil
 }

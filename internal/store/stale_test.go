@@ -12,7 +12,7 @@ func TestHostStatusStaleItems(t *testing.T) {
 	e := newPropEnv(t)
 	ctx := context.Background()
 	full := func(name, id string, stale []string, origin *inventory.Origins) HostSnapshot {
-		return HostSnapshot{Name: name, ZabbixID: id, Stale: stale, Origin: origin,
+		return HostSnapshot{Name: name, ZabbixID: id, PackagesAt: e.s.now(), Stale: stale, Origin: origin,
 			Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{}, ContainersKnown: true, Lang: &inventory.LangScan{}}
 	}
 	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{

@@ -87,6 +87,11 @@ func (t *Trivy) ScanImage(ctx context.Context, ref string, auth ImageAuth) (Repo
 	if !images.ValidScanRef(ref) {
 		return Report{}, errors.New("refusing image reference of unexpected shape")
 	}
+	release, err := t.acquire(ctx) // wait outside the timeout: waiting must not use up the scan's time
+	if err != nil {
+		return Report{}, err
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, t.Timeout)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "patchsight-trivy-")
@@ -138,10 +143,15 @@ type ImageScanner struct {
 	Store  *store.Store
 	Log    *slog.Logger
 	now    func() time.Time
+	// StartDelay holds back the first pass so it does not overlap the startup work (0 = no delay).
+	StartDelay time.Duration
 }
 
-// Run scans immediately and then once per minute until ctx is done.
+// Run waits StartDelay, scans, and then once per minute until ctx is done.
 func (s *ImageScanner) Run(ctx context.Context) {
+	if !sleepCtx(ctx, s.StartDelay) {
+		return
+	}
 	for {
 		s.Once(ctx)
 		select {

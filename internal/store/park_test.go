@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"patchsight/internal/inventory"
 )
 
 const day = 24 * time.Hour
@@ -351,5 +353,54 @@ func TestParkedAssessedIsNotCounted(t *testing.T) {
 	}
 	if ov.ParkedFindings != 2 || ov.ParkedCritical != 1 || ov.HostsOnlyParked != 0 {
 		t.Errorf("overview %+v", ov)
+	}
+}
+
+// The pies of the host list count what the /vulns list shows: a parked finding is not open, so it
+// neither makes a package vulnerable nor a host a code execution host.
+func TestParkedNotInOverviewPies(t *testing.T) {
+	t.Parallel()
+	e := newPropEnv(t)
+	e.s.SetParkDays(30)
+	ctx := context.Background()
+	snap := func(name, id string, pkgs ...string) HostSnapshot {
+		h := HostSnapshot{Name: name, ZabbixID: id, Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{},
+			Procs: &inventory.Result[string]{}, ContainersKnown: true, Lang: &inventory.LangScan{}}
+		for _, p := range pkgs {
+			h.Packages = append(h.Packages, inventory.Package{Name: p, Version: "1", Arch: "amd64"})
+		}
+		return h
+	}
+	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{snap("a", "1", "libold", "libnew"), snap("b", "2", "libold")}); err != nil {
+		t.Fatal(err)
+	}
+	f := func(pkg, id string) Finding {
+		x := af(id, "CRITICAL", VecNetwork, PrivNone, ImpactCodeExec, true)
+		x.Pkg, x.FixedVersion = pkg, ""
+		return x
+	}
+	e.scan(t, "a", f("libold", "CVE-OLD"))
+	e.scan(t, "b", f("libold", "CVE-B-OLD"))
+	e.advance(40 * day)
+	e.scan(t, "a", f("libold", "CVE-OLD"), f("libnew", "CVE-NEW"))
+	e.scan(t, "b", f("libold", "CVE-B-OLD"))
+
+	on, err := e.s.OverviewScoped(ctx, AllScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// only libnew on host a is open: host b has a parked finding only
+	if on.PackagesVulnerable != 1 || on.PackagesVulnerableRemote != 1 || on.HostsCodeExecRemote != 1 || on.HostsCodeExecNone != 1 {
+		t.Errorf("with parking: packages %d remote %d, code exec hosts %d, none %d; want 1, 1, 1, 1",
+			on.PackagesVulnerable, on.PackagesVulnerableRemote, on.HostsCodeExecRemote, on.HostsCodeExecNone)
+	}
+	e.s.SetParkDays(0)
+	off, err := e.s.OverviewScoped(ctx, AllScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.PackagesVulnerable != 3 || off.PackagesVulnerableRemote != 3 || off.HostsCodeExecRemote != 2 {
+		t.Errorf("parking off: packages %d remote %d, code exec hosts %d; want 3, 3, 2",
+			off.PackagesVulnerable, off.PackagesVulnerableRemote, off.HostsCodeExecRemote)
 	}
 }

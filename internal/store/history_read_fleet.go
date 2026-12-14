@@ -20,6 +20,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"sort"
+	"strconv"
 )
 
 // histHostIn is the SQL "host id column is in scope" with the scope bound as n.
@@ -210,6 +211,12 @@ type HistTrends struct {
 // the first snapshot). Days without a snapshot are absent from Days; Weeks lists
 // every week of the range, with Snapshot 0 when none was taken.
 func (s *Store) HistoryTrends(ctx context.Context, sc Scope, from, to int64) (*HistTrends, error) {
+	return memoDo(ctx, s.memo, "trends|"+sc.json()+"|"+strconv.FormatInt(from, 10)+"|"+strconv.FormatInt(to, 10), func(ctx context.Context) (*HistTrends, error) {
+		return s.historyTrends(ctx, sc, from, to)
+	})
+}
+
+func (s *Store) historyTrends(ctx context.Context, sc Scope, from, to int64) (*HistTrends, error) {
 	out := &HistTrends{From: from, To: to}
 	if sc.Empty() {
 		return out, nil
@@ -273,10 +280,17 @@ func (s *Store) HistoryTrends(ctx context.Context, sc Scope, from, to int64) (*H
 	}
 	// the kernel part of opened and fixed: one CVE counts once per host; the sums are
 	// capped by the totals (the totals follow the episode rules of the activity table)
+	// A wide range reads the kernel lives through the package index. Left to itself the planner takes
+	// the index on closed_at for the fixes and then reads (and tests) every closed life of the range:
+	// 4.8 s on a cold 1.5M database, 0.4 s warm, against 20 ms through the package index.
+	closedIdx := ""
+	if from <= 0 || to-from > 120*86400 {
+		closedIdx = " INDEXED BY fl_pkg"
+	}
 	for k, q := range []string{
 		`SELECT (l.opened_at / 86400 + 3) / 7, COUNT(DISTINCT l.host_id || '|' || l.vuln_id) FROM finding_life l
  WHERE l.opened_at >= ?1 AND l.opened_at < ?2 AND l.flags & 1 = 0 AND ` + kernelFamilySQL("l.pkg") + ` AND ` + histHostIn("l.host_id", "?3") + ` GROUP BY 1`,
-		`SELECT (l.closed_at / 86400 + 3) / 7, COUNT(DISTINCT l.host_id || '|' || l.vuln_id) FROM finding_life l
+		`SELECT (l.closed_at / 86400 + 3) / 7, COUNT(DISTINCT l.host_id || '|' || l.vuln_id) FROM finding_life l` + closedIdx + `
  WHERE l.closed_at >= ?1 AND l.closed_at < ?2 AND l.reason = 1 AND ` + kernelFamilySQL("l.pkg") + ` AND ` + histHostIn("l.host_id", "?3") + ` GROUP BY 1`,
 	} {
 		krs, err := queryAll(ctx, s.db, q, func(r *sql.Rows, v *actRow) error { return r.Scan(&v.wk, &v.o) }, w0, wl+7*86400, j) // #nosec G202 -- constant fragments

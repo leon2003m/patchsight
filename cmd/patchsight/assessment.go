@@ -33,7 +33,7 @@ func startAssessmentSweep(ctx context.Context, st assessmentSweeper, every time.
 		}
 	}
 	sweep()
-	go func() {
+	goJob(ctx, "assessment-sweep", func(ctx context.Context) {
 		t := time.NewTicker(every)
 		defer t.Stop()
 		for {
@@ -44,5 +44,5 @@ func startAssessmentSweep(ctx context.Context, st assessmentSweeper, every time.
 				sweep()
 			}
 		}
-	}()
+	})
 }

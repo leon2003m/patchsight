@@ -27,7 +27,7 @@ func TestContainerScanStates(t *testing.T) {
 	e := newPropEnv(t)
 	ctx := context.Background()
 	snap := HostSnapshot{
-		Name: "a", ZabbixID: "1", ContainersKnown: true, Lang: &inventory.LangScan{},
+		Name: "a", ZabbixID: "1", PackagesAt: e.s.now(), ContainersKnown: true, Lang: &inventory.LangScan{},
 		Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{},
 		Containers: []inventory.Container{
 			ctr("scanned", digA, "r/scanned", ""),
@@ -132,7 +132,7 @@ func TestImageScanSurvivesSnapshotReplace(t *testing.T) {
 	t.Parallel()
 	e := newPropEnv(t)
 	ctx := context.Background()
-	snap := HostSnapshot{Name: "a", ZabbixID: "1", ContainersKnown: true, Lang: &inventory.LangScan{}, Containers: []inventory.Container{ctr("c", digA, "r/c", "")}}
+	snap := HostSnapshot{Name: "a", ZabbixID: "1", PackagesAt: e.s.now(), ContainersKnown: true, Lang: &inventory.LangScan{}, Containers: []inventory.Container{ctr("c", digA, "r/c", "")}}
 	_ = e.s.ReplaceSnapshot(ctx, []HostSnapshot{snap})
 	if err := e.s.SaveImageScan(ctx, digA, "r/c@"+digA, "db1", 0, nil); err != nil {
 		t.Fatal(err)
@@ -151,7 +151,7 @@ func TestProxiedContainerView(t *testing.T) {
 	ctx := context.Background()
 	c := inventory.Container{Name: "dovecot", ImageRef: "ghcr.io/mailcow/dovecot:2", ImageDigest: digA, State: "running",
 		ScanRef: "harbor.example/ghcr-proxy/mailcow/dovecot@" + digA}
-	snap := HostSnapshot{Name: "a", ZabbixID: "1", ContainersKnown: true, Lang: &inventory.LangScan{},
+	snap := HostSnapshot{Name: "a", ZabbixID: "1", PackagesAt: e.s.now(), ContainersKnown: true, Lang: &inventory.LangScan{},
 		Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{},
 		Containers: []inventory.Container{c}}
 	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{snap}); err != nil {
@@ -177,12 +177,15 @@ func TestProxiedContainerView(t *testing.T) {
 	}
 }
 
-// The hint of ImageMissing must also fit an image that was built on the host and so was never in
-// the registry (Docker with the containerd store gives it a digest), not only an image that left it.
-func TestNotInRegistryHintNamesLocalBuilds(t *testing.T) {
-	for _, s := range []string{"not in the registry", "built locally"} {
-		if !strings.Contains(NotInRegistryHint, s) {
-			t.Errorf("NotInRegistryHint %q does not contain %q", NotInRegistryHint, s)
+// The hint of ImageMissing must fit every cause (an image built on the host that was never in the
+// registry, an image that left it): it says what the data shows and guesses no cause.
+func TestNotInRegistryHintGuessesNoCause(t *testing.T) {
+	if !strings.Contains(NotInRegistryHint, "not in the registry") {
+		t.Errorf("NotInRegistryHint %q does not say the image is not in the registry", NotInRegistryHint)
+	}
+	for _, s := range []string{"built locally", "removed from"} {
+		if strings.Contains(NotInRegistryHint, s) {
+			t.Errorf("NotInRegistryHint %q guesses a cause (%q)", NotInRegistryHint, s)
 		}
 	}
 }

@@ -24,8 +24,8 @@ func TestCVEDetailPageAndScope(t *testing.T) {
 	}
 	body := b.Body.String()
 	for _, want := range []string{"CVE-2026-2000", "other side", "Vulnerabilities</a>", "Affected here", `href="/hosts/bravo-web"`, `href="/hosts/orphan-x"`,
-		`href="/hosts/bravo-web/assess?cve=CVE-2026-2000"`, `href="/vulns?q=CVE-2026-2000"`, "Show these findings in the list",
-		"<th>Status</th>", "<th>First seen</th>", "open, fix available", `href="https://nvd.nist.gov/vuln/detail/CVE-2026-2000"`, `aria-current="page"`} {
+		`href="/hosts/bravo-web/assess?cve=CVE-2026-2000"`, `href="/vulns?q=CVE-2026-2000"`, "Show in the finding list",
+		`>Status`, `>First seen`, "open, fix available", `href="https://nvd.nist.gov/vuln/detail/CVE-2026-2000"`, `aria-current="page"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("global viewer: page lacks %q", want)
 		}
@@ -52,8 +52,10 @@ func TestCVEDetailPageAndScope(t *testing.T) {
 	}
 	// a CVE only the other side has, an unknown id and a hostile id are the same 404
 	for _, id := range []string{"CVE-2026-2000", "CVE-1999-0000", url.PathEscape("<script>")} {
-		if w := do(e.env, "GET", "/cves/"+id, uAViewer, nil); w.Code != 404 {
-			t.Errorf("tenant a, %s: status %d, want 404", id, w.Code)
+		for _, tab := range []string{"", "/timeline"} {
+			if w := do(e.env, "GET", "/cves/"+id+tab, uAViewer, nil); w.Code != 404 {
+				t.Errorf("tenant a, %s%s: status %d, want 404", id, tab, w.Code)
+			}
 		}
 	}
 	if w := do(e.env, "GET", "/cves/CVE-2026-1000", uNobody, nil); w.Code == 200 {
@@ -86,7 +88,7 @@ func TestEveryCVEIDLinksToItsPage(t *testing.T) {
 		"/hosts/" + fl.SampleHost + "/vulns", "/hosts/" + fl.SampleHostWithImages + "/vulns", "/hosts/" + fl.SampleHost + "/vulns?status=all", "/hosts/" + fl.SampleHost + "/facts", "/hosts/" + fl.SampleHost + "/software", "/hosts/" + fl.SampleHostWithImages + "/software", "/hosts/" + fl.SampleHostWithImages + "/containers",
 		"/proposals/" + strconv.FormatInt(fl.SampleProposal, 10), "/containers", "/packages?q=lib", "/assets",
 		"/vulns/assess?cve=" + cve, "/hosts/" + fl.SampleHost + "/assess?cve=" + cve, "/cves/" + cve,
-		"/history", "/history/cve?id=" + cve, "/history/day", "/history/changes", "/history/package?name=libc6",
+		"/history", "/cves/" + cve, "/cves/" + cve + "/timeline", "/history/day", "/history/changes", "/package/history?name=libc6",
 	}
 	seen := 0
 	linked := map[string]bool{}
@@ -133,8 +135,8 @@ func TestCVEDetailFixedCVEFromHistory(t *testing.T) {
 	if err := e.st.SaveScan(ctx, "bravo-1", "h", "db", []store.Finding{cveX}); err != nil {
 		t.Fatal(err)
 	}
-	if b := e.get(t, histB, "/cves/CVE-2026-5001", 200); !strings.Contains(b, "No open finding. Last fixed on ") || !strings.Contains(b, `href="/history/cve?id=CVE-2026-5001"`) ||
-		strings.Contains(b, "Affected here") {
+	if b := e.get(t, histB, "/cves/CVE-2026-5001", 200); !strings.Contains(b, "No open finding. Last fixed on ") || !strings.Contains(b, `href="/cves/CVE-2026-5001/timeline"`) ||
+		strings.Contains(b, "Affected here") || strings.Contains(b, "<tr>") {
 		t.Errorf("tenant b: state line or history link missing:\n%s", b)
 	}
 	e.get(t, histA, "/cves/CVE-2026-5001", 404)

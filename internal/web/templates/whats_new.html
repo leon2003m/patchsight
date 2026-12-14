@@ -1,0 +1,11 @@
+{{define "content"}}
+<p>What changed in PatchSight itself, newest first. The text comes from the change log of this build. "In this build" lists the changes that are not in a release yet.</p>
+{{range $i, $v := .Versions}}
+<div class="card"><div class="ch"><h2>{{$v.Label}}</h2>{{if $v.Date}}<span class="cnt">{{$v.Date}}</span>{{end}}</div>
+{{if lt $i 3}}{{template "wnentries" $v}}{{else}}<details><summary>Show {{len $v.Entries}} entr{{if eq (len $v.Entries) 1}}y{{else}}ies{{end}}</summary>{{template "wnentries" $v}}</details>{{end}}
+</div>
+{{else}}<p>No change log in this build.</p>{{end}}
+{{end}}
+{{define "wnentries"}}<div class="wnbody">{{range .Entries}}<h3>{{.Kind}}{{if .Title}}: {{.Title}}{{end}}</h3>
+{{.Head}}{{if .More}}<details><summary>Show {{.MoreN}} more</summary>{{.More}}</details>{{end}}
+{{end}}</div>{{end}}

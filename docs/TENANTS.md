@@ -336,7 +336,7 @@ Code details of each step, as built.
 
 ### Per-tenant status endpoint
 
-- Package `internal/statusapi`, `HandlerTenants`, on the same status listener.
+- Package `internal/statusapi`, `HandlerSnapshot`, on the same status listener.
 - `{id}` must match `^[a-z0-9-]{1,32}$` and be a configured tenant id.
   `config.EffectiveTenants()` gives these: the `[[tenant]]` ids, or `default` when there are none.
 - Anything else gives a bare 404. This covers an unknown or bad id, `/api/v1/status/tenant/`, a trailing slash, extra segments,

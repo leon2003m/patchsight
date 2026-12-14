@@ -17,7 +17,7 @@ func TestFunnelDoesNotClaimUpdatesFixEveryActNowCVE(t *testing.T) {
 	t.Parallel()
 	e := fixEnv(t)
 	// a critical remote CVE in a container image with a fix (the one without a fix is "watch"): act-now, fixed by one image update
-	b := vulnsBody(e, "/vulns")
+	b := vulnsBody(e, "/fix")
 	if !strings.Contains(b, "The updates fix 1 CVE. In all, 1 act-now CVE on 1 host is open. No update fixes the CVEs with no fix yet.") {
 		t.Errorf("the card lacks the total of open act-now CVEs: %s", regexp.MustCompile(`<p>[^<]*In all[^<]*`).FindString(b))
 	}
@@ -25,7 +25,7 @@ func TestFunnelDoesNotClaimUpdatesFixEveryActNowCVE(t *testing.T) {
 	if err := e.st.ReplaceKEV(context.Background(), []store.KEVRow{{CVE: "CVE-2026-HFIX", DateAdded: "2026-01-01"}}, "2026-01-01"); err != nil {
 		t.Fatal(err)
 	}
-	b = vulnsBody(e, "/vulns")
+	b = vulnsBody(e, "/fix")
 	if !strings.Contains(b, "The updates fix 2 CVEs. In all, 2 act-now CVEs on 1 host are open.") {
 		t.Errorf("update total: %s", regexp.MustCompile(`<p>The updates fix[^<]*`).FindString(b))
 	}

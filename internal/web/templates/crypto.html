@@ -3,7 +3,7 @@
 {{template "cryptonav" "endpoints"}}
 {{if .Empty}}<div class="card empty"><p>No cryptography scan result yet.</p><p>The cryptography scanner probes the TLS and SSH endpoints of the hosts and records which algorithms they offer. Nothing is recorded, so nothing is known: this is not a clean result.</p></div>
 {{else}}
-<section class="card" aria-label="Endpoints by verdict">
+<section class="card" id="verdicts" aria-label="Endpoints by verdict">
 <div class="ch"><h2>Endpoints by verdict</h2><span class="cnt">{{thousands .EndpointsTotal}} endpoint{{if ne .EndpointsTotal 1}}s{{end}}{{if .LastProbe}} &middot; last scan {{ts .LastProbe}}{{end}}</span></div>
 <div class="tiles">
 {{range .Tiles}}<a class="tile" href="{{.Href}}"{{if .Hint}} title="{{.Hint}}"{{end}}><span class="tn">{{thousands .N}}</span><span class="tl"><span class="chip {{.Class}}">{{.Label}}</span></span></a>
@@ -15,9 +15,9 @@
 <section class="card" id="algorithms" aria-label="Algorithms in use">
 <div class="ch"><h2>Algorithms in use</h2><span class="cnt">{{thousands .AlgTotal}}{{if gt .AlgList.Pages 1}}, page {{.AlgList.Page}} of {{.AlgList.Pages}}{{end}}</span></div>
 {{if .Algs}}{{template "pagesize" .AlgList}}
-<div class="tw"><table class="compact" data-serversort>
+<div class="tw"><table class="compact" data-serversort data-card="Verdict,Algorithm,Endpoints,Hosts">
 <tr>{{template "sorthead" .AlgList}}</tr>
-{{range .Algs}}<tr><td data-label="Verdict"><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span></td>
+{{range .Algs}}<tr><td data-label="Verdict"><a href="{{.VerdictHref}}"><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span></a></td>
 <td data-label="Category">{{.Category}}</td>
 <td class="lead wr" data-label="Algorithm"><a href="{{.URL}}"><strong>{{.Algorithm}}</strong></a>{{range .Tags}} <span class="chip chip-info">{{.}}</span>{{end}}</td>
 <td class="wr" data-label="Parameter">{{if .Param}}{{.Param}}{{else}}&ndash;{{end}}</td>
@@ -40,12 +40,12 @@
 <button type="submit">Filter</button>
 </form>
 {{if .Eps}}{{template "pagesize" .EpList}}
-<div class="tw"><table class="compact" data-serversort>
+<div class="tw"><table class="compact" data-serversort data-card="Host,Port,Worst verdict,Protocol">
 <tr>{{template "sorthead" .EpList}}</tr>
 {{range .Eps}}<tr><td class="lead wr" data-label="Host">{{if .HostURL}}<a href="{{.HostURL}}">{{.Host}}</a>{{else}}{{.Host}}{{end}}{{if ne .Kind "host"}} <small>({{.Kind}})</small>{{end}}</td>
 <td class="num" data-label="Port"><a href="/cryptography/endpoints/{{.ID}}" title="All observations of this endpoint">{{.Port}}</a></td>
 <td class="wr" data-label="Protocol">{{.Protocol}}{{if .SNI}}<br><small>{{.SNI}}</small>{{end}}</td>
-<td data-label="Worst verdict"><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span>{{if .Plain}}<br><small>plaintext: no TLS</small>{{else if and .QV (not .PQ)}}<br><small>quantum-vulnerable</small>{{end}}{{if eq .Status "error"}}<br><small>not readable</small>{{end}}</td>
+<td data-label="Worst verdict"><a href="{{.VerdictHref}}"><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span></a>{{if .Plain}}<br><small>plaintext: no TLS</small>{{else if and .QV (not .PQ)}}<br><small>quantum-vulnerable</small>{{end}}{{if eq .Status "error"}}<br><small>not readable</small>{{end}}</td>
 <td class="wr" data-label="Key">{{if .Key}}{{.Key}}{{else if .Plain}}none (not encrypted){{else}}<span class="unk">unknown</span>{{end}}</td>
 <td class="wr" data-label="Key exchange">{{range $i, $k := .Kex}}{{if lt $i 2}}{{if $i}}<br>{{end}}{{$k}}{{end}}{{end}}{{if gt (len .Kex) 2}}<br><small>+{{sub (len .Kex) 2}} more</small>{{else if not .Kex}}{{if .Plain}}none (not encrypted){{else}}<span class="unk">none seen</span>{{end}}{{end}}{{if .PQ}}<br><small>post-quantum hybrid</small>{{end}}</td>
 <td data-label="Last scan">{{ts .LastProbe}}</td></tr>

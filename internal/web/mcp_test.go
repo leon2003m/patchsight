@@ -59,7 +59,7 @@ func TestMCPIdentify(t *testing.T) {
 // mcpCall runs a tool through the real handler chain (identity from headers, like behind oauth2-proxy).
 func (e *leakEnv) mcpCall(t *testing.T, h http.Header, tool string, args any) (status int, body string) {
 	t.Helper()
-	handler, err := mcpapi.Handler(mcpapi.Options{Store: e.st, Identify: e.srv.MCPIdentify, Log: e.srv.log, Rank: e.srv.rank})
+	handler, err := mcpapi.Handler(mcpapi.Options{Store: e.st, Identify: e.srv.MCPIdentify, Log: e.srv.log, Rank: e.srv.rank, RankBackground: e.srv.rankBG})
 	if err != nil {
 		t.Fatal(err)
 	}

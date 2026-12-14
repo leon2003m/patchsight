@@ -36,6 +36,8 @@ func (h historyStore) VerifyHistory(ctx context.Context) ([]string, error) {
 	bad, err := h.r.VerifyHistory(ctx)
 	if err == nil {
 		h.Store.RecordHistoryCheck(bad) // shown in the UI banner and the status API
+	} else if ctx.Err() == nil {
+		h.Store.RecordHistoryCheck([]string{store.CouldNotRunLine(err)}) // a check that cannot run is not clean
 	}
 	return bad, err
 }
@@ -88,7 +90,7 @@ func (j *historyJob) run(ctx context.Context, asyncVerify bool) {
 		j.log.Warn("history container deployments healed", "rows", n)
 	}
 	if asyncVerify {
-		go j.verify(ctx)
+		goJob(ctx, "history-verify", j.verify)
 		return
 	}
 	j.verify(ctx)
@@ -113,7 +115,7 @@ func startHistoryJobs(ctx context.Context, enabled bool, st historyJobs, log *sl
 	j := &historyJob{st: st, log: log, now: time.Now}
 	// The open-life backfill is resumable and idempotent; a failure is logged and
 	// the next start resumes (a scanned host is backfilled by its own scan).
-	go func() {
+	goJob(ctx, "history-backfill", func(ctx context.Context) {
 		if err := st.HistoryBackfillLives(ctx); err != nil {
 			log.Error("history open-life backfill", "err", err)
 		}
@@ -125,8 +127,8 @@ func startHistoryJobs(ctx context.Context, enabled bool, st historyJobs, log *sl
 		if err := st.HistoryBackfillPastFixes(ctx); err != nil {
 			log.Error("history past-fix backfill", "err", err)
 		}
-	}()
-	go func() {
+	})
+	goJob(ctx, "history", func(ctx context.Context) {
 		// The first run (the daily snapshot of the counts, the sweep and the prune) takes seconds
 		// on a big fleet and the first start of a day does it: it must not delay serving.
 		j.run(ctx, true)
@@ -140,5 +142,5 @@ func startHistoryJobs(ctx context.Context, enabled bool, st historyJobs, log *sl
 				j.tick(ctx)
 			}
 		}
-	}()
+	})
 }

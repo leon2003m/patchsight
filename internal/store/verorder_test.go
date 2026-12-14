@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"patchsight/internal/cryptolibs"
 	"patchsight/internal/inventory"
@@ -69,8 +70,8 @@ func TestHostAptsCandidatesUseHostOrder(t *testing.T) {
 		{Name: "zlib", Current: "1.2_rc0", Candidate: "1.2"}, // second arch: the highest wins
 	}
 	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{
-		{Name: "alp", ZabbixID: "1", OS: inventory.OS{ID: "alpine", Version: "3.20"}, Upgradable: up},
-		{Name: "deb", ZabbixID: "2", OS: inventory.OS{ID: "debian", Version: "12"}, Upgradable: up},
+		{Name: "alp", ZabbixID: "1", PackagesAt: time.Now(), OS: inventory.OS{ID: "alpine", Version: "3.20"}, Upgradable: up},
+		{Name: "deb", ZabbixID: "2", PackagesAt: time.Now(), OS: inventory.OS{ID: "debian", Version: "12"}, Upgradable: up},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -94,11 +95,11 @@ func TestCryptoVersionQueryUsesHostFamily(t *testing.T) {
 	t.Parallel()
 	s := open(t)
 	if err := s.ReplaceSnapshot(context.Background(), []HostSnapshot{
-		{Name: "alp", ZabbixID: "1", OS: inventory.OS{ID: "alpine", Version: "3.20"},
+		{Name: "alp", ZabbixID: "1", PackagesAt: time.Now(), OS: inventory.OS{ID: "alpine", Version: "3.20"},
 			Packages: []inventory.Package{pkg("libssl3", "3.0.12_rc1-r0", "openssl")}},
-		{Name: "deb", ZabbixID: "2", OS: inventory.OS{ID: "debian", Version: "12"},
+		{Name: "deb", ZabbixID: "2", PackagesAt: time.Now(), OS: inventory.OS{ID: "debian", Version: "12"},
 			Packages: []inventory.Package{pkg("libssl3", "3.0.12~rc1-1", "openssl")}},
-		{Name: "unk", ZabbixID: "3", Packages: []inventory.Package{pkg("libssl3", "3.0.12_rc2", "openssl")}},
+		{Name: "unk", ZabbixID: "3", PackagesAt: time.Now(), Packages: []inventory.Package{pkg("libssl3", "3.0.12_rc2", "openssl")}},
 	}); err != nil {
 		t.Fatal(err)
 	}

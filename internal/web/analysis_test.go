@@ -33,10 +33,12 @@ func TestAnalysisOnlyHasNoApproveRoutes(t *testing.T) {
 	for _, rt := range e.srv.Routes() {
 		// The contextual assessment (docs/ASSESSMENT.md, single, facts and bulk) is an
 		// admin write that starts nothing, so exactly these routes exist in
-		// analysis-only mode too. So is confirming a suggested repository (a mapping only
-		// changes which advisories are matched), and confirming unmanaged software.
-		if rt.Method != "GET" && !slices.Contains([]string{"/hosts/{name}/assess", "/hosts/{name}/facts", "/vulns/assess", "/hosts/{name}/apps/repo",
-			"/hosts/{name}/confirm", "/confirmations/{id}/edit", "/confirmations/{id}/remove"}, rt.Path) {
+		// analysis-only mode too. So is confirming the main software of a host and a suggested repository (a mapping only
+		// changes which advisories are matched), and confirming unmanaged software. The
+		// purge of a retired host only deletes PatchSight's own rows of a host that is
+		// gone from Zabbix; it starts nothing on a host. The dismiss of the update bar only sets a cookie.
+		if rt.Method != "GET" && !slices.Contains([]string{"/hosts/{name}/assess", "/hosts/{name}/facts", "/vulns/assess", "/hosts/{name}/apps/repo", "/hosts/{name}/main-software",
+			"/hosts/{name}/confirm", "/confirmations/{id}/edit", "/confirmations/{id}/remove", "/hosts/{name}/purge", "/whats-new/seen"}, rt.Path) {
 			t.Errorf("analysis-only route table has %s %s", rt.Method, rt.Path)
 		}
 	}

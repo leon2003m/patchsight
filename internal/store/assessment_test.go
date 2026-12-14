@@ -576,3 +576,66 @@ func TestSweepDropsOldEvents(t *testing.T) {
 		t.Errorf("old events kept: %d", n)
 	}
 }
+
+// A fact without an expiry is valid until revoked: no sweep, a current match, a valid "relies on".
+func TestFactNeverExpires(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := assessEnv(t)
+	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return now })
+	if _, err := s.SetFactScoped(ctx, AllScope, "admin@x", "a1", "gitlab.public_repos", "false", FactNeverExpires); err != nil {
+		t.Fatal(err)
+	}
+	fs, _ := s.HostFactsScoped(ctx, AllScope, "a1")
+	if len(fs) != 1 || fs[0].ExpiresAt != "" {
+		t.Fatalf("facts: %+v", fs)
+	}
+	now = now.Add(5 * 365 * 24 * time.Hour)
+	if n, err := s.SweepAssessments(ctx); err != nil || n != 0 {
+		t.Fatalf("sweep: %d %v", n, err)
+	}
+	if fs, _ = s.HostFactsScoped(ctx, AllScope, "a1"); len(fs) != 1 {
+		t.Fatal("the sweep removed the fact")
+	}
+	m := MatchPreconditions([]Precondition{{Fact: "gitlab.public_repos", Safe: "false"}}, fs, s.nowStr())
+	if !m.Probable() {
+		t.Errorf("match: %+v", m)
+	}
+	if _, err := s.AssessScoped(ctx, AllScope, "admin@x", factAssessment("a1", "CVE-1", "gitlab.public_repos")); err != nil {
+		t.Errorf("relies on a fact without expiry: %v", err)
+	}
+}
+
+func TestValidateKnownFactValue(t *testing.T) {
+	t.Parallel()
+	if v, err := ValidateKnownFactValue("gitlab.public_repos", " TRUE "); err != nil || v != "true" {
+		t.Errorf("%q %v", v, err)
+	}
+	if _, err := ValidateKnownFactValue("gitlab.public_repos", "maybe"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("maybe: %v", err)
+	}
+	if v, err := ValidateKnownFactValue("custom.key", "Whatever"); err != nil || v != "Whatever" {
+		t.Errorf("custom: %q %v", v, err)
+	}
+	seen := map[string]bool{}
+	for _, k := range KnownFacts {
+		if !factKeyRe.MatchString(k.Key) || k.Label == "" || k.Group == "" || seen[k.Key] {
+			t.Errorf("bad known fact %+v", k)
+		}
+		seen[k.Key] = true
+	}
+	// stored keys keep their name
+	for _, k := range []string{"gitlab.public_repos", "host.internet_reachable", "ssh.present"} {
+		if !seen[k] {
+			t.Errorf("known key %s was removed or renamed", k)
+		}
+	}
+	gs := KnownFactGroups()
+	if len(gs) != 3 || gs[0].Name != "Exposure" || gs[1].Name != "Access" || gs[2].Name != "Applications" {
+		t.Errorf("groups: %+v", gs)
+	}
+	if v := KnownFactValues(); len(v) != 2 || v[0] != (FactValue{"true", "Yes"}) || v[1] != (FactValue{"false", "No"}) {
+		t.Errorf("values: %+v", v)
+	}
+}

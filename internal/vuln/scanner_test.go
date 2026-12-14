@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -211,5 +212,47 @@ func TestAlpineHostSBOM(t *testing.T) {
 	}
 	if _, err := BuildSBOM(inventory.OSFromPretty("Alpine Linux edge"), pkgs, nil); err != ErrUnsupportedOS {
 		t.Errorf("Alpine edge: %v", err)
+	}
+}
+
+// logLevels records "LEVEL message" of each log record.
+type logLevels struct {
+	slog.Handler
+	rows *[]string
+}
+
+func (h logLevels) Handle(_ context.Context, r slog.Record) error {
+	*h.rows = append(*h.rows, r.Level.String()+" "+r.Message)
+	return nil
+}
+
+// A host that stays without OS data warns once; later passes log at debug level; when it delivers OS
+// data again and loses it later, it warns again.
+func TestScannerSkipWarnsOnce(t *testing.T) {
+	sc, _, st, _ := newScanner(t)
+	ctx := context.Background()
+	rows := &[]string{}
+	sc.Log = slog.New(logLevels{slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug}), rows})
+	const skip = "vulnerability scan skipped: host reports no OS data"
+	take := func() []string { r := *rows; *rows = nil; return r }
+	has := func(rs []string, want string) bool { return slices.Contains(rs, want) }
+	_ = st.ReplaceSnapshot(ctx, []store.HostSnapshot{host("off", inventory.OS{}, "5")})
+	sc.Once(ctx)
+	if r := take(); !has(r, "WARN "+skip) {
+		t.Fatalf("first pass: %q", r)
+	}
+	sc.Once(ctx)
+	if r := take(); has(r, "WARN "+skip) || !has(r, "DEBUG "+skip) {
+		t.Fatalf("second pass must log at debug: %q", r)
+	}
+	_ = st.ReplaceSnapshot(ctx, []store.HostSnapshot{host("off", inventory.OS{ID: "debian", Version: "12"}, "5")})
+	sc.Once(ctx)
+	if r := take(); has(r, "WARN "+skip) || !has(r, "INFO "+skip+": recovered") {
+		t.Fatalf("recovery pass: %q", r)
+	}
+	_ = st.ReplaceSnapshot(ctx, []store.HostSnapshot{host("off", inventory.OS{}, "5")})
+	sc.Once(ctx)
+	if r := take(); !has(r, "WARN "+skip) {
+		t.Fatalf("after recovery: %q", r)
 	}
 }

@@ -51,6 +51,8 @@ type AppRelease struct {
 	Repo, Latest string
 	Source       string // "release" | "tag"
 	LastOK       string
+	// Notes is the analysis state of the releases of the repository (release notes read by the local AI).
+	Notes []ReleaseNote
 }
 
 // DetectApp is one installed version of a detected application that has no
@@ -347,11 +349,19 @@ func (s *Store) ReleaseTries(ctx context.Context) (map[string]time.Time, error) 
 func (s *Store) Releases(ctx context.Context) (map[string]AppRelease, error) {
 	rows, err := queryAll(ctx, s.db, `SELECT repo,latest,source,last_ok FROM app_release_state WHERE latest<>''`,
 		func(r *sql.Rows, a *AppRelease) error { return r.Scan(&a.Repo, &a.Latest, &a.Source, &a.LastOK) })
+	if err != nil {
+		return nil, err
+	}
+	notes, err := s.ReleaseNotes(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make(map[string]AppRelease, len(rows))
 	for _, a := range rows {
+		a.Notes = notes[a.Repo]
 		out[a.Repo] = a
 	}
-	return out, err
+	return out, nil
 }
 
 // UpdateNotified reports whether (target, name, version) was already announced.
@@ -359,6 +369,13 @@ func (s *Store) UpdateNotified(ctx context.Context, target, name, version string
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_update_notified WHERE target=? AND name=? AND version=?`, target, name, version).Scan(&n)
 	return n > 0, err
+}
+
+// UpdateNotifiedVersions lists the versions of an application that were
+// announced to a target.
+func (s *Store) UpdateNotifiedVersions(ctx context.Context, target, name string) ([]string, error) {
+	return queryAll(ctx, s.db, `SELECT version FROM app_update_notified WHERE target=? AND name=?`,
+		func(r *sql.Rows, v *string) error { return r.Scan(v) }, target, name)
 }
 
 // MarkUpdateNotified records an announced update notice.

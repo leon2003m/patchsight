@@ -300,7 +300,7 @@ const (
 	kernelABIText = "Reboot required (kernel ABI package): apt-get install --only-upgrade cannot reach the fixed version, because every kernel ABI is a separate package. " +
 		"Install the current kernel through its metapackage (linux-image-generic, linux-image-amd64 or proxmox-default-kernel) or run apt-get update && apt-get full-upgrade, " +
 		"reboot into it, then remove the old ABIs with apt-get autoremove --purge."
-	removeText = "Left over from an older release: no fixed version of these package lines exists for this host, so upgrading cannot help. " +
+	removeText = "Other release line: the fixed version is in another package line than the installed one, so --only-upgrade does not reach it. " +
 		"The command only simulates: check in its output that nothing needed goes with them, then remove them with apt-get remove --purge and apt-get autoremove --purge."
 )
 
@@ -350,9 +350,12 @@ func Disruption(pkgs []string) int {
 	return d
 }
 
-// Summary is the one-line fix summary without host data: every package is
-// an upgrade, e.g. "upgrade 3 packages: a, b, c". At most five names are listed.
-// Use SummaryWith when the host's apt data is known.
+// Summary is the one-line fix summary without host data, e.g.
+// "upgrade 3 packages: a, b, c". Kernel ABI packages are counted apart from
+// the upgrades (that name rule needs no host data). The remove advice is not
+// given: its name rules are for Debian, and without host data the package
+// manager is not known. At most five names are listed. Use SummaryWith when
+// the host's apt data is known.
 func Summary(targets []store.ProposalTarget) string {
 	return SummaryWith(targets, nil)
 }
@@ -362,7 +365,8 @@ func Summary(targets []store.ProposalTarget) string {
 // packages (metapackage + reboot), obsolete packages to remove, and kernel
 // packages without effect on a container host, e.g.
 // "upgrade 3 packages: a, b, c; kernel: upgrade metapackage + reboot (2); remove 1 obsolete package: libssl1.1; 2 kernel packages without effect (container)".
-// o == nil (no host data) gives Summary's text. At most five names per list.
+// o == nil (no host data) gives Summary's text: kernel ABI packages apart,
+// no remove advice. At most five names per list.
 func SummaryWith(targets []store.ProposalTarget, o *Opts) string {
 	seen := map[string]bool{}
 	var names []string
@@ -375,12 +379,14 @@ func SummaryWith(targets []store.ProposalTarget, o *Opts) string {
 	if len(names) == 0 {
 		return ""
 	}
+	noData := o == nil
+	if noData {
+		o = &Opts{}
+	}
 	action := map[string]string{}
-	if o != nil {
-		for _, g := range BuildWith(targets, nil, *o).Groups {
-			for _, u := range g.Upgrades {
-				action[u.Pkg] = u.Action
-			}
+	for _, g := range BuildWith(targets, nil, *o).Groups {
+		for _, u := range g.Upgrades {
+			action[u.Pkg] = u.Action
 		}
 	}
 	var up, kern, rm, ctr []string
@@ -389,6 +395,10 @@ func SummaryWith(targets []store.ProposalTarget, o *Opts) string {
 		case ActionKernel:
 			kern = append(kern, n)
 		case ActionRemove:
+			if noData { // Debian name rule; the host may use another package manager
+				up = append(up, n)
+				continue
+			}
 			rm = append(rm, n)
 		case ActionContainerKernel:
 			ctr = append(ctr, n)

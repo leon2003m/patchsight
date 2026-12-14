@@ -14,11 +14,11 @@ func TestHostStatus(t *testing.T) {
 	ctx := context.Background()
 	yes := true
 	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{
-		{Name: "a", ZabbixID: "1", RebootRequired: &yes,
+		{Name: "a", ZabbixID: "1", PackagesAt: e.s.now(), RebootRequired: &yes,
 			Origin: &inventory.Origins{Known: true, Packages: []inventory.OutOfDistro{{Name: "x", Version: "1", Origin: "Docker"}}},
 			Files:  &inventory.Result[string]{Items: []string{"/opt/x"}}, Procs: &inventory.Result[string]{}, ContainersKnown: true, Lang: &inventory.LangScan{}},
 		{Name: "b", ZabbixID: "2"},
-		{Name: "c", ZabbixID: "3", Origin: &inventory.Origins{}, Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{}, ContainersKnown: true, Lang: &inventory.LangScan{}},
+		{Name: "c", ZabbixID: "3", PackagesAt: e.s.now(), Origin: &inventory.Origins{}, Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{}, ContainersKnown: true, Lang: &inventory.LangScan{}},
 	}); err != nil {
 		t.Fatal(err)
 	}

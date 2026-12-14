@@ -24,6 +24,7 @@ import (
 	"patchsight/internal/playbookrepo"
 	"patchsight/internal/secret"
 	"patchsight/internal/semaphore"
+	"patchsight/internal/updatecover"
 	"patchsight/internal/vuln"
 )
 
@@ -139,6 +140,8 @@ type Config struct {
 	Sandboxed Sandboxed `toml:"sandboxed"`
 	// Kmod is the kernel module and NIC driver inventory from the hosts (docs/KMOD.md). Off by default.
 	Kmod Kmod `toml:"kmod"`
+	// MainSoftware is the tracking of the main software of a host: git checkouts from the hosts (docs/ZABBIX-KEYS.md "git"). Off by default.
+	MainSoftware MainSoftware `toml:"mainsoftware"`
 	// AppPlugins lists the plugins, themes and modules of web applications (WordPress, Drupal,
 	// Nextcloud, ...) that the lang scanner found. Off by default.
 	AppPlugins AppPlugins `toml:"app_plugins"`
@@ -346,7 +349,40 @@ type MCP struct {
 	AllowNonLoopback bool     `toml:"allow_nonloopback"`
 	AllowTCPListen   bool     `toml:"allow_tcp_listen"` // see Config.AllowTCPListen
 	AllowedOrigins   []string `toml:"allowed_origins"`  // browser origins allowed to call it; MCP clients send none
+	// ResourceMetadata is the optional OAuth discovery block (RFC 9728,
+	// docs/MCP.md). Off when empty.
+	ResourceMetadata MCPResourceMetadata `toml:"resource_metadata"`
 }
+
+// MCPResourceMetadata is [mcp.resource_metadata]: the static OAuth protected
+// resource metadata (RFC 9728) the MCP listener serves under
+// /.well-known/oauth-protected-resource, so that an MCP client finds the
+// authorization server by itself. It is data only: PatchSight still verifies
+// no token.
+type MCPResourceMetadata struct {
+	Resource             string   `toml:"resource"`              // https URL of the MCP endpoint, e.g. https://host/mcp
+	AuthorizationServers []string `toml:"authorization_servers"` // https issuer URLs, at least one
+	ScopesSupported      []string `toml:"scopes_supported"`      // optional
+}
+
+// Enabled reports whether the block is set.
+func (m MCPResourceMetadata) Enabled() bool {
+	return m.Resource != "" || len(m.AuthorizationServers) > 0 || len(m.ScopesSupported) > 0
+}
+
+// Bounds of [mcp.resource_metadata].
+const (
+	mcpMaxAuthServers = 8
+	mcpMaxScopes      = 32
+)
+
+// mcpResourcePathRE is the allowed path of mcp.resource_metadata.resource: empty
+// or slash-separated plain segments (the path becomes part of a well-known path
+// and of a quoted header value).
+var mcpResourcePathRE = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)*/?$`)
+
+// mcpScopeRE is an RFC 6749 scope-token.
+var mcpScopeRE = regexp.MustCompile(`^[\x21\x23-\x5B\x5D-\x7E]+$`)
 
 // Assessment is the [assessment] section.
 type Assessment struct {
@@ -688,6 +724,9 @@ type Trivy struct {
 	CacheDir     string   `toml:"cache_dir"`     // contains db/trivy.db
 	ScanInterval Duration `toml:"scan_interval"` // rescan every host at least this often
 	Timeout      Duration `toml:"timeout"`       // per scan
+	// ScanStartDelay holds back the first scan pass after a start, so it does not overlap the
+	// startup work. Default 3m; "0s" starts at once.
+	ScanStartDelay *Duration `toml:"scan_start_delay"`
 	// ParkNoFixDays: a finding without a fix that was first seen more than this many
 	// days ago is "parked": it leaves the default /vulns list and the open counts of
 	// the host list, the host page and the overview, and is listed under fix=parked.
@@ -699,7 +738,7 @@ type Trivy struct {
 // Inventory is the [inventory] section.
 type Inventory struct {
 	// ThirdPartyRepos: a finding without a fix in a package from a third-party apt
-	// repository (the distro tracker describes the distro build, not this package)
+	// repository (the distro tracker entry may not match this package)
 	// moves to the plan tier unless it is on CISA KEV, has an EPSS score of at least
 	// [vex] epss_floor or was assessed by a human. Off: only the label and filter.
 	ThirdPartyRepos bool `toml:"third_party_repos"`
@@ -710,6 +749,17 @@ const (
 	DefaultParkNoFixDays = 30
 	MaxParkNoFixDays     = 3650
 )
+
+// DefaultScanStartDelay is the wait before the first scan pass after a start.
+const DefaultScanStartDelay = 3 * time.Minute
+
+// StartDelay is the effective delay of the first scan pass.
+func (t Trivy) StartDelay() time.Duration {
+	if t.ScanStartDelay == nil {
+		return DefaultScanStartDelay
+	}
+	return t.ScanStartDelay.Duration
+}
 
 // ParkDays is the effective number of days after which a finding without a fix is parked.
 func (t Trivy) ParkDays() int {
@@ -779,12 +829,23 @@ type Semaphore struct {
 }
 
 // UpdateCoverage configures the "is this host reached by the automatic update
-// job" check. It reads the update template and its inventory from the
-// [semaphore] project with the read-only status token.
+// job" check. It has exactly one source. Semaphore: it reads the update
+// template and its inventory from the [semaphore] project with the read-only
+// status token (template_id). Git: it reads the inventory files from the
+// [playbook_repo] repository, read only, with no Semaphore connection
+// (git_inventories).
 type UpdateCoverage struct {
 	Enabled bool `toml:"enabled"`
-	// TemplateID is the id of the Semaphore template that runs the OS update.
+	// TemplateID is the id of the Semaphore template that runs the OS update
+	// (Semaphore source).
 	TemplateID int `toml:"template_id"`
+	// GitInventories are the inventory files in the [playbook_repo] repository
+	// (paths from the repository root; INI or YAML by the file name; several
+	// files are read as one inventory). Setting it selects the Git source.
+	GitInventories []string `toml:"git_inventories"`
+	// GitLimit is the host pattern the update playbook runs with (what
+	// "--limit" gives in ansible-playbook). Empty = every host of the inventories.
+	GitLimit string `toml:"git_limit"`
 	// FileURL is the URL template for inventories kept in a repository ("file"
 	// type); "{path}" is replaced by the inventory's path. Optional.
 	FileURL string `toml:"file_url"`
@@ -1147,6 +1208,9 @@ func (c *Config) validate() error {
 	if d := c.Trivy.ParkDays(); d < 0 || d > MaxParkNoFixDays {
 		return fmt.Errorf("config: trivy.park_no_fix_days must be between 0 (off) and %d", MaxParkNoFixDays)
 	}
+	if d := c.Trivy.StartDelay(); d < 0 || d > time.Hour {
+		return errors.New("config: trivy.scan_start_delay must be between 0s and 1h")
+	}
 	if c.Trivy.Enabled {
 		if c.Trivy.ScanInterval.Duration < time.Minute {
 			return errors.New("config: trivy.scan_interval must be >= 1m")
@@ -1208,7 +1272,7 @@ func (c *Config) validate() error {
 		if c.Semaphore.Enabled && t.HMACSecretFile == "" {
 			return fmt.Errorf("config: semaphore.templates.%s.hmac_secret_file is required", name)
 		}
-		if err := validateCatalog(name, t); err != nil {
+		if err := validateCatalog(name, t, c.Semaphore.URL == "" && c.PlaybookRepo.Enabled); err != nil {
 			return err
 		}
 	}
@@ -1216,14 +1280,17 @@ func (c *Config) validate() error {
 }
 
 // validateCatalog checks the playbook check fields of one template.
-func validateCatalog(name string, t Template) error {
+//
+// repoOnly: no Semaphore is configured and the playbook check reads the Git
+// repository, so a Semaphore template id is not needed.
+func validateCatalog(name string, t Template, repoOnly bool) error {
 	if t.Fixes == "" && t.SemaphoreTemplateID == 0 && t.Playbook == "" {
 		return nil // not a catalog entry
 	}
 	if !playbook.ValidFixes(t.Fixes) {
 		return fmt.Errorf("config: semaphore.templates.%s.fixes must be os_update, stack_update, disable_service, ip_limit, reboot or package_remove", name)
 	}
-	if t.SemaphoreTemplateID <= 0 {
+	if t.SemaphoreTemplateID <= 0 && !repoOnly {
 		return fmt.Errorf("config: semaphore.templates.%s.semaphore_template_id must be > 0", name)
 	}
 	if !semaphore.ValidPlaybook(t.Playbook) {
@@ -1409,23 +1476,50 @@ func (c *Config) validateUpdateCoverage() error {
 	if !u.Enabled {
 		return nil
 	}
-	if c.Semaphore.URL == "" || c.Semaphore.StatusTokenFile == "" || c.Semaphore.ProjectID <= 0 {
-		return errors.New("config: update_coverage needs semaphore.url, status_token_file and project_id")
+	gitSrc := len(u.GitInventories) > 0 || u.GitLimit != ""
+	if gitSrc && u.TemplateID > 0 {
+		return errors.New("config: update_coverage has two sources: use either template_id (Semaphore) or git_inventories (Git), not both")
 	}
-	if u.TemplateID <= 0 {
-		return errors.New("config: update_coverage.template_id must be > 0")
+	if gitSrc {
+		if len(u.GitInventories) == 0 {
+			return errors.New("config: update_coverage.git_limit needs update_coverage.git_inventories")
+		}
+		if !c.PlaybookRepo.Enabled {
+			return errors.New("config: update_coverage.git_inventories reads the repository of [playbook_repo]: set playbook_repo.enabled = true with api_url and repo")
+		}
+		if len(u.GitInventories) > 20 {
+			return errors.New("config: update_coverage.git_inventories has too many files (max 20)")
+		}
+		for _, p := range u.GitInventories {
+			if !updatecover.ValidRepoPath(p) {
+				return errors.New("config: update_coverage.git_inventories entries must be relative file paths in the repository")
+			}
+		}
+		if err := updatecover.ValidLimit(u.GitLimit); err != nil {
+			return fmt.Errorf("config: update_coverage.git_limit: %w", err)
+		}
+		if u.FileURL != "" || u.FileTokenFile != "" {
+			return errors.New("config: update_coverage.file_url and file_token_file belong to the Semaphore source; the Git source uses the [playbook_repo] token")
+		}
+	} else {
+		if u.TemplateID <= 0 {
+			return errors.New("config: update_coverage needs a source: template_id (Semaphore) or git_inventories (Git)")
+		}
+		if c.Semaphore.URL == "" || c.Semaphore.StatusTokenFile == "" || c.Semaphore.ProjectID <= 0 {
+			return errors.New("config: update_coverage with template_id needs semaphore.url, status_token_file and project_id")
+		}
 	}
 	if u.Refresh.Duration < 5*time.Minute || u.Refresh.Duration > 24*time.Hour {
 		return errors.New("config: update_coverage.refresh must be between 5m and 24h")
 	}
-	if u.FileURL != "" {
+	if u.FileURL != "" && !gitSrc {
 		if !strings.Contains(u.FileURL, "{path}") {
 			return errors.New("config: update_coverage.file_url must contain {path}")
 		}
 		if err := checkHTTPS("update_coverage.file", strings.ReplaceAll(u.FileURL, "{path}", "x"), u.AllowHTTP); err != nil {
 			return err
 		}
-	} else if u.FileTokenFile != "" {
+	} else if u.FileTokenFile != "" && !gitSrc {
 		return errors.New("config: update_coverage.file_token_file needs file_url")
 	}
 	for _, h := range u.Ignore {
@@ -1852,7 +1946,56 @@ func (m MCP) validate(c *Config) error {
 			return fmt.Errorf("config: mcp.allowed_origins entry %q must look like https://host[:port]", o)
 		}
 	}
+	return m.ResourceMetadata.validate()
+}
+
+// validate checks [mcp.resource_metadata] when it is set.
+func (m MCPResourceMetadata) validate() error {
+	if !m.Enabled() {
+		return nil
+	}
+	u, err := mcpHTTPSURL(m.Resource)
+	if err != nil {
+		return fmt.Errorf("config: mcp.resource_metadata.resource: %w", err)
+	}
+	if !mcpResourcePathRE.MatchString(u.Path) || strings.Contains(u.Path, "/./") || strings.Contains(u.Path, "/../") ||
+		strings.HasSuffix(u.Path, "/.") || strings.HasSuffix(u.Path, "/..") {
+		return errors.New("config: mcp.resource_metadata.resource path may only hold plain segments of [A-Za-z0-9._~-]")
+	}
+	if len(m.AuthorizationServers) == 0 || len(m.AuthorizationServers) > mcpMaxAuthServers {
+		return fmt.Errorf("config: mcp.resource_metadata.authorization_servers needs 1 to %d entries", mcpMaxAuthServers)
+	}
+	seen := map[string]bool{}
+	for _, a := range m.AuthorizationServers {
+		if _, err := mcpHTTPSURL(a); err != nil {
+			return fmt.Errorf("config: mcp.resource_metadata.authorization_servers entry %q: %w", a, err)
+		}
+		if seen[a] {
+			return fmt.Errorf("config: mcp.resource_metadata.authorization_servers entry %q is given twice", a)
+		}
+		seen[a] = true
+	}
+	if len(m.ScopesSupported) > mcpMaxScopes {
+		return fmt.Errorf("config: mcp.resource_metadata.scopes_supported has more than %d entries", mcpMaxScopes)
+	}
+	for _, sc := range m.ScopesSupported {
+		if !mcpScopeRE.MatchString(sc) {
+			return fmt.Errorf("config: mcp.resource_metadata.scopes_supported entry %q is not a valid scope", sc)
+		}
+	}
 	return nil
+}
+
+// mcpHTTPSURL parses an absolute https URL without user info, query or fragment.
+func mcpHTTPSURL(s string) (*url.URL, error) {
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
+		return nil, errors.New("must be an absolute https URL")
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(s, "#?%\"\\ ") {
+		return nil, errors.New("must have no user info, query, fragment, quote, space or percent escape")
+	}
+	return u, nil
 }
 
 func (c *Config) validateVEX() error {

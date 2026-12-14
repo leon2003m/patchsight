@@ -193,6 +193,7 @@ Why: only the path `/mcp` may reach the MCP proxy. Nothing else must be reachabl
 
 3. Point the router at the oauth2-proxy of step 3.
 4. Do not route the `/oauth2/*` paths of the proxy. The Keycloak client has no browser flow, so no session can start in any case.
+5. Optional: for OAuth discovery, also route the two metadata paths. See "OAuth discovery (RFC 9728)".
 
 ### Step 5: close the socket
 
@@ -259,6 +260,128 @@ For a quick test you can use one command in a terminal instead. It stores a toke
 claude mcp add --transport http PatchSight https://patchsight-mcp.example/mcp --header "Authorization: Bearer <token>"
 ```
 
+## OAuth discovery (RFC 9728)
+
+Why: an interactive MCP client (for example OpenCode) can find the login server by itself. On a 401 it reads the header `WWW-Authenticate: Bearer resource_metadata="<URL>"`. It gets that URL and reads the name of the authorization server from the JSON. This is "OAuth 2.0 Protected Resource Metadata" (RFC 9728). It is off by default.
+
+PatchSight does not verify tokens for this feature. The document is static data from the config. The bearer-only oauth2-proxy stays the only part that validates a token.
+
+### What the endpoint returns
+
+When the feature is on, the MCP listener serves `GET` and `HEAD` on two paths:
+
+- `/.well-known/oauth-protected-resource`
+- `/.well-known/oauth-protected-resource/mcp` (the RFC 9728 form: the path of `resource` is added at the end)
+
+Example response (`Content-Type: application/json`, `Cache-Control: public, max-age=300`):
+
+```json
+{
+  "resource": "https://patchsight-mcp.example/mcp",
+  "authorization_servers": ["https://keycloak.example/realms/patchsight"],
+  "scopes_supported": ["openid", "email", "groups"],
+  "bearer_methods_supported": ["header"]
+}
+```
+
+- `scopes_supported` is not in the document when the config has no scopes.
+- Other methods get `405`. Other paths below `/.well-known/` get `404`.
+- These paths need no identity. PatchSight does not read the identity headers or the database for them.
+- When the feature is off, the paths give `404` as before.
+
+When the feature is on, the `401` of PatchSight (no usable identity) also has this header:
+
+```
+WWW-Authenticate: Bearer resource_metadata="https://patchsight-mcp.example/.well-known/oauth-protected-resource/mcp"
+```
+
+The URL is the scheme and host of `resource`, then `/.well-known/oauth-protected-resource`, then the path of `resource`. A `403` has no such header.
+
+### Config keys
+
+Add this block below `[mcp]` in `config.toml`:
+
+```toml
+[mcp.resource_metadata]
+resource = "https://patchsight-mcp.example/mcp"
+authorization_servers = ["https://keycloak.example/realms/patchsight"]
+scopes_supported = ["openid", "email", "groups"]
+```
+
+| Key | Effect |
+| --- | --- |
+| `resource` | The public https URL of the MCP endpoint. Required. No user info, no query, no fragment, no percent escape. The path may only have the characters `A-Z a-z 0-9 . _ ~ -` and `/`. |
+| `authorization_servers` | The https issuer URLs of the authorization servers (for Keycloak: `https://<keycloak-host>/realms/<realm>`). 1 to 8 entries, no query, no fragment. |
+| `scopes_supported` | Optional. The scopes that a client can ask for (RFC 6749 scope tokens, at most 32). |
+
+When the block is missing, the feature is off. PatchSight checks the block only when `mcp.enabled = true`.
+
+### oauth2-proxy: let the metadata through without a token
+
+The bearer-only oauth2-proxy returns its own `401` before PatchSight gets the request. Add these options to the MCP proxy (step 3) so that only the two metadata paths, only with `GET` and `HEAD`, reach PatchSight without a token:
+
+```
+--skip-auth-route=GET=^/\.well-known/oauth-protected-resource(/mcp)?$
+--skip-auth-route=HEAD=^/\.well-known/oauth-protected-resource(/mcp)?$
+--skip-auth-strip-headers=true
+```
+
+- The regular expression is anchored at the two ends. Change `(/mcp)?` when the path of `resource` is not `/mcp`.
+- oauth2-proxy compares the path of the request only (not the query) and refuses paths with `//`, `;`, `\` or dot segments.
+- `--skip-auth-strip-headers=true` is the default. On a skipped path, the proxy removes the `X-Forwarded-*` headers that the client sent. The option makes this explicit.
+- In a Docker Compose file, type `$$` for each `$` (see `lab/auth/compose.yaml`).
+
+### Traefik: route the metadata and add the header to the 401
+
+1. Route the metadata paths to the MCP proxy, in addition to `/mcp` (step 4):
+
+   ```
+   Host(`patchsight-mcp.example`) && (PathPrefix(`/mcp`) || Path(`/.well-known/oauth-protected-resource`) || Path(`/.well-known/oauth-protected-resource/mcp`))
+   ```
+
+2. The `401` of oauth2-proxy has no `WWW-Authenticate` header. Add it with a headers middleware on the MCP router:
+
+   ```yaml
+   http:
+     middlewares:
+       pw-mcp-discovery:
+         headers:
+           customResponseHeaders:
+             WWW-Authenticate: 'Bearer resource_metadata="https://patchsight-mcp.example/.well-known/oauth-protected-resource/mcp"'
+     routers:
+       pw-mcp:
+         rule: "Host(`patchsight-mcp.example`) && (PathPrefix(`/mcp`) || Path(`/.well-known/oauth-protected-resource`) || Path(`/.well-known/oauth-protected-resource/mcp`))"
+         middlewares: [pw-mcp-discovery]
+         service: pw-mcp-proxy
+         tls: {}
+   ```
+
+   Traefik adds the header to all responses of the router, not only to the `401`. A client reads it only on a `401`, so this is not a problem. The value must be the same URL as the header of PatchSight.
+
+The lab has no Traefik route for the MCP proxy (the proxy listens on `127.0.0.1:18115`). For this reason, the lab tests only the oauth2-proxy part (`make -C lab/auth mcp-e2e`).
+
+### Keycloak: a client for an interactive MCP client
+
+An interactive client (a person logs in in a browser) needs its own Keycloak client. Do not change the resource client `patchsight-mcp` or the agent clients of step 2.
+
+1. Create a client, for example with the Client ID `pw-mcp-opencode`.
+   1. Client authentication: off (a "public" client, it has no secret).
+   2. Standard flow: on (authorization code).
+   3. Direct access grants: off. Service accounts roles: off.
+   4. Valid redirect URIs: the exact callback URL of the MCP client (see its documentation). Do not use `*`.
+   5. Open the Advanced tab. Set "Proof Key for Code Exchange Code Challenge Method" to `S256` (PKCE is then necessary).
+2. Add three mappers to the dedicated scope of this client.
+   1. Type Audience. Included client audience: `patchsight-mcp` (the client ID of the oauth2-proxy). Add to access token: on. Without this, the proxy refuses the token with `401`.
+   2. Type Group Membership. Token claim name: `groups`. Full group path: off. Add to access token: on.
+   3. The `email` claim: keep the default client scope `email`, or add a mapper of type User Property, property `email`, token claim name `email`. Add to access token: on. The user must have a verified email address.
+3. Put the users in a group that maps to viewer, the same as in step 2.
+4. In the MCP client, set the client ID `pw-mcp-opencode`. The client finds the authorization server from the metadata.
+
+Not used and not changed:
+
+- No dynamic client registration (RFC 7591). The client ID is set by hand in the MCP client.
+- The client credentials path of the agents (step 2 and "Client config") does not change.
+
 ## Tools
 
 Why: this is the list of what an agent can ask. All reads are scoped by the tenants of the caller, like the UI pages. A tenant sees only its own hosts.
@@ -318,7 +441,7 @@ The `fix` line comes from the same assessment as the `get_proposal` plan and the
 | --- | --- |
 | `upgrade N packages: a, b, ...` | Plain apt upgrades. |
 | `kernel: upgrade metapackage + reboot (N)` | Kernel ABI packages. Install the current kernel through its metapackage, reboot, then remove the old ABI with autoremove. |
-| `remove N obsolete packages: a, b, ...` | Packages left over from an older release. There is nothing to upgrade to. |
+| `remove N obsolete packages: a, b, ...` | Packages of another release line than the fix. `--only-upgrade` does not reach the fix. |
 | `N kernel packages without effect (container)` | The host is a container. Its kernel is the kernel of the host that runs it. |
 
 A list shows at most five names (then `and N more`). Without apt data for the host, the text is the plain `upgrade N packages: ...`.
@@ -634,10 +757,17 @@ PatchSight uses nothing else for the rank: not the playbook check, not feedback 
 
 ### Limits and special cases
 
-- Bound: PatchSight loads and ranks the newest 2000 open proposals of the caller's scope (`proprank.MaxOpen`). Why: this keeps each request fast. Beyond that limit the oldest open proposals are neither ranked nor listed.
-- Per request, PatchSight does one lookup of the KEV and EPSS rows for exactly the CVEs of those proposals (chunked `IN` queries). It does one lookup in the exposure file.
+- PatchSight stores the rank of each open proposal (tables `proposal_rank` and `proposal_rank_state`). In the main PatchSight process, a background job computes the ranks. A request (web or MCP) reads only the stored ranks. It never computes the ranking and never waits for a ranking run.
+- The background job runs:
+  - after an inventory refresh that changed ranking data;
+  - after a KEV or EPSS refresh;
+  - when the exposure file or the feed state changed (it checks every 15 seconds);
+  - when the last full ranking is older than 10 minutes.
+- Many triggers in a short time give one run. Only one run occurs at a time. The run writes the ranks in batches of 50 proposals, each batch in its own short transaction. Readers do not wait for it.
+- An open proposal with no stored rank yet (new, or its targets changed) has the state "ranking pending". The list shows it after the ranked proposals, newest first. Its `rank` is 0 and its `rank_reason` starts with "ranking pending". After the next background run it has its correct place.
 - The tier comes from the stored targets of the proposal. It does not know if a kernel build is inactive (not booted). So a proposal for an inactive kernel keeps the tier of its CVE attributes.
 - The `/proposals` page shows the state of the ranking data under the list. Example: "Ranking data: KEV ok (data of ...); EPSS feed off; exposure file of ...".
+- When the stored order is outdated, the note starts with the state of the background ranking. Example: "Ranking update running; order from 14:05 UTC."
 
 #### Containers
 
@@ -688,13 +818,13 @@ Why: the agent must know which command can fix each package. Each line of `fix.u
 | `upgrade` | `apt-get install --only-upgrade` can do it. The line is in `fix.command`. |
 | `kernel` | An ABI-named kernel package. The hint says how to fix it. |
 | `container_kernel` | A kernel package on a host that is a container. |
-| `remove` | A package left over from an older release. |
+| `remove` | A package of another release line than the fix. |
 
 Details for each action:
 
 - **`upgrade`**
   - `fix_clear` is true only when apt on the host offers a candidate version at least as new as the fixed version. The candidate data is the `upgradable` data of Zabbix.
-  - If apt offers no candidate (or an older one), the line stays an upgrade but `fix_clear` is false. The `note` says what to do: run `apt-get update` first. If there is still none, the repository does not carry the fix yet.
+  - If apt offers no candidate (or an older one), the line stays an upgrade but `fix_clear` is false. The `note` says what to do: run `apt-get update` first. If there is still none, the configured repositories offer no fixed version.
 - **`kernel`**
   - The package has a name with a kernel ABI. Names start with `linux-image-`, `linux-headers-`, `linux-modules-`, `linux-modules-extra-`, `linux-tools-`, `linux-cloud-tools-`, `proxmox-kernel-` or `pve-kernel-` (and the headers variants). They end with a version and an ABI number.
   - Another ABI is another package name. So `--only-upgrade` can never reach the fixed version.
@@ -704,9 +834,9 @@ Details for each action:
   - Findings of such builds are not dropped. They keep their tier and their place in the ranking.
 - **`container_kernel`**
   - The line has the note. It is never in `fix.command`. It has no reboot hint. `fix_clear` is false.
-  - The fix is to patch the host kernel on the hypervisor (the program that runs the containers).
+  - The fix is to patch the kernel of the host that runs the container.
 - **`remove`**
-  - The package is left over from an older release. Example: bookworm libraries on a trixie host, or bullseye libraries on a bookworm host. PatchSight matched it with a fixed version of another package line.
+  - The installed package is of another release line than the fixed version. Example: bookworm libraries on a trixie host, or bullseye libraries on a bookworm host. PatchSight matched it with a fixed version of another package line.
   - The rule uses data first. Apt offers no candidate at least as new as the fixed version. And the name says it is another line. This is true when one of these holds:
     - The package name carries a version (`libperl5.36`, `libssl1.1`, `libicu67`) that the installed version has and the fixed version has not.
     - Both versions carry a Debian release marker (`+deb12u`, `+deb13u`) with different release numbers.
@@ -800,7 +930,7 @@ Feedback is shown on the proposal page (escaped, with actor and time). It is cou
 Code locations:
 
 - Package `internal/mcpapi` (official Go SDK `github.com/modelcontextprotocol/go-sdk`, vendored).
-- Identity step `web.MCPIdentify`, wiring in `cmd/patchsight/mcp.go`. The MCP reads through the read pool. The two writes of the stored proposal ranking go to the writer (`mcpStore`).
+- Identity step `web.MCPIdentify`, wiring in `cmd/patchsight/mcp.go`. The MCP reads through the read pool. In the server, the background `proprank.Refresher` writes the stored proposal ranking (wiring in `cmd/patchsight/main.go`). Without it (tests), a proposal list runs `proprank.Ensure` itself, and its writes go to the writer (`mcpStore`).
 - `list_fix_actions`: `internal/mcpapi/fixactions.go` and `store.FixCandidatesCompact` (`internal/store/fixactions.go`, `internal/store/fixcompact.go`). `store.FixCandidatesScoped` is the full form that the tests use as the reference. The memory model is in docs/SCALE.md, section 13.
 - The identity code uses `identityFromHeaders` and `scopeOf` of the web UI.
 

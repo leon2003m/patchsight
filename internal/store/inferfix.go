@@ -151,9 +151,11 @@ func (s *Store) applyInferredFixes(ctx context.Context, tx *sql.Tx, hosts []stri
 	changed := map[string]bool{}
 	set := func(k key, v val) error {
 		changed[k.host] = true
-		_, err := tx.ExecContext(ctx, `UPDATE findings SET fixed_version=?, fix_inferred=? WHERE host=? AND pkg=? AND installed=? AND vuln_id=?`,
-			v.fixed, v.level, k.host, k.pkg, k.installed, k.vuln)
-		return err
+		if _, err := tx.ExecContext(ctx, `UPDATE findings SET fixed_version=?, fix_inferred=? WHERE host=? AND pkg=? AND installed=? AND vuln_id=?`,
+			v.fixed, v.level, k.host, k.pkg, k.installed, k.vuln); err != nil {
+			return err
+		}
+		return s.histInferredFix(ctx, tx, k.host, k.pkg, k.installed, k.vuln, v.fixed)
 	}
 	for k, old := range before {
 		if !known[k.host] {
@@ -196,4 +198,41 @@ func (s *Store) refreshInferredFixes(ctx context.Context, tx *sql.Tx, hosts []st
 		return err
 	}
 	return s.refreshRollups(ctx, tx, changed, partFind|partSplit|partPkg)
+}
+
+// histInferredFix records in the open finding life of a finding when its fix was inferred
+// (flag lifeFlagFixInferred): fix_at is the time of the inference, kept while the fix stays
+// inferred. Without a fixed version any inferred fix_at is withdrawn. A fix_at that a scan set
+// (flag clear) is never touched. The life is found by its open-life index (host, ecosystem, CVE,
+// source package).
+func (s *Store) histInferredFix(ctx context.Context, tx *sql.Tx, host, pkg, installed, vuln, fixed string) error {
+	const life = ` FROM finding_life WHERE host_id=(SELECT id FROM hist_hosts WHERE name=?1) AND ecosystem='deb' AND vuln_id=?4 AND closed_at IS NULL
+ AND gs=(SELECT COALESCE(NULLIF(source_name,''),pkg) FROM findings WHERE host=?1 AND pkg=?2 AND installed=?3 AND vuln_id=?4)`
+	if fixed == "" {
+		_, err := tx.ExecContext(ctx, `UPDATE finding_life SET fix_at=NULL, fixed_version='', flags=flags&~?5 WHERE id IN (SELECT id`+life+` AND flags&?5<>0)`,
+			host, pkg, installed, vuln, lifeFlagFixInferred)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE finding_life SET fixed_version=?6, fix_at=COALESCE(fix_at, ?7), flags=flags|?5
+ WHERE id IN (SELECT id`+life+` AND (fix_at IS NULL OR flags&?5<>0))`,
+		host, pkg, installed, vuln, lifeFlagFixInferred, fixed, s.now().Unix())
+	return err
+}
+
+// MarkInferredFixes sets FixInferred on the listed host rows whose fixed version is inferred
+// (finding_groups does not carry the column). It reads one row per listed finding through the
+// findings_pkg index, so the cost follows the page size, not the table size.
+func (s *Store) MarkInferredFixes(ctx context.Context, _ Scope, rows []ListedFinding) error {
+	for i := range rows {
+		r := &rows[i]
+		if r.FixedVersion == "" || r.Container != "" || r.Ecosystem != EcoDeb {
+			continue
+		}
+		err := s.q().QueryRowContext(ctx, `SELECT COALESCE(MAX(fix_inferred),0) FROM findings WHERE host=? AND ecosystem=? AND pkg=? AND vuln_id=? AND installed=?`,
+			r.Host, r.Ecosystem, r.Pkg, r.VulnID, r.Installed).Scan(&r.FixInferred)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+	}
+	return nil
 }

@@ -1421,11 +1421,96 @@ Load average (start of each run): before 1.9 to 3.7 for the search and 1.9 to 14
 - The sort by packages after a commit is at 180 ms (p95 208) in this run, and it ran at a high load. It was at 175 (188) in the "before" run. This section did not change its read.
 - The first request of a process is still 700 to 900 ms (it builds what is built on demand).
 
+## 28. The proposal ranking off the request path (branch fix/proposals-rank-bg)
+
+### The cause
+
+- Each `/proposals` request and each MCP proposal tool called `proprank.Ensure` under one global lock.
+- `Ensure` ranks all open proposals again when the fingerprint of the ranking data changed. The fingerprint contains the rank epoch, and almost each collector snapshot increases the epoch.
+- So the first request after an inventory refresh did the full ranking. It wrote the ranks through the single write connection and waited behind each ingest transaction. Other requests waited on the lock. In a deployment with 31 hosts, the page took 30 seconds or failed with 502.
+
+### The change
+
+- In `serve`, the background job `proprank.Refresher` is the only caller of `Ensure`. It runs:
+  - when a snapshot increased the epoch (`Store.SetRankChangedHook`);
+  - after a KEV or EPSS refresh (`exploit.Refresher.Changed`);
+  - every 15 seconds as a check of the fingerprint, which also finds a change of the exposure file;
+  - when the last full ranking is older than 10 minutes.
+- Triggers in a short time give one run (2 seconds of settle time). Only one run occurs at a time. The run commits each batch of 50 proposals in its own transaction, so readers and ingest do not wait for one long transaction.
+- Web and MCP requests read only the stored ranks. An open proposal with no stored rank is "ranking pending". It comes after the ranked proposals, newest first (the SQL order sorts `ord.pos IS NULL` last). The request asks the job for a run (`Kick`) and does not wait.
+- The note under the list tells when the order is outdated: "Ranking update pending" or "Ranking update running", with the time of the shown order.
+- CLI and test paths with no `Refresher` still call `Ensure` in the request, as before.
+
+### Results
+
+The scalebench case "/proposals after an epoch bump" (`PW_SCALE_ONLY`) increases the epoch before each request. A second row also holds the write connection for 1 second (as an ingest does). 7 runs, viewer, ms:
+
+| case | 60k before | 60k after | 300k before | 300k after |
+|---|---|---|---|---|
+| after an epoch bump, p50 | 58.0 | 1.4 | 425.8 | 2.5 |
+| after an epoch bump, p95 | 183.4 | 2.0 | 459.8 | 6.2 |
+| writer busy for 1 s, p50 | 1010.3 | 1.7 | 1228.6 | 3.0 |
+| writer busy for 1 s, p95 | 1087.8 | 1.8 | 1296.5 | 5.6 |
+
+The full ranking of the 100 proposals of the 300k fixture takes about 0.4 s. It now runs in the background.
+
+### Tests
+
+- `TestProposalsPageDoesNotWaitForRanking`: the ranking source blocks. The page and `list_proposals` answer in time, the note shows, the changed proposal is "ranking pending" and last. After the run, the order is the same as the order of a synchronous ranking.
+- `TestProposalsBackgroundRankingConcurrent` (also with `-race`): readers on the list and on a proposal page while snapshots, epoch increases and kicks occur.
+
+### Other pages
+
+The start page ("Patch now"), `/vulns` and the host page read only. They do no ranking and no write in the request. The only write in a read request that remains is the build of the history open-day list (section 20, see "Open items").
+
+## 29. The proposals area with history, and a slow Semaphore (branch perf/proposals-scale)
+
+Problem: in production the proposals area "loads forever". The earlier tests ran on a database with one open proposal for each host and a Semaphore that answers at once.
+
+### The generator now makes a proposal history
+
+`pw-scalegen` runs `-proposal-rounds` rounds (default 8, 0 = off) after the scans. A round moves the proposal of each host one step with the real functions (`SyncProposals`, `CreateProposalApproval`, `FinishApproval`, `SaveScan`, `AssessScoped`, `AddFeedbackScoped`). The clock of the store runs from about 90 days ago up to now. The steps are: approved, started and verified fixed; task failed; refused (rate limit); findings gone (superseded); targets changed while open. The last round leaves each host in a mix of states: open, approved, started, awaiting a re-scan, rescan stale, still vulnerable, failed. Then the generator adds 3 to 8 assessments for each host and MCP feedback on about 12 percent of the proposals. The findings of each host end as before the rounds. After the rounds the hosts get the apt candidates of the fixed packages, so the fix plan of a proposal has data. The 300k fixture then has about 600 proposals (up to 1660 targets each, 120 MB of targets in total), 537 approvals, 489 assessments and 74 feedback rows. The build takes about 4 minutes.
+
+### What blocked
+
+- **The approve request waited for Semaphore.** `POST /proposals/{id}/approve` called Semaphore in the request, with a 15 second timeout. The runner held its lock during that call, so a second approve waited for the first one. With a Semaphore that answers after 20 seconds, or not at all, the request took 15.3 seconds and ended with a 502. This is the cause of the page that "loads forever".
+- **The ranking read on the writer connection.** The background ranking read the proposals with their targets and the host data on the one writer connection. On a slow disk every other write (an approve, an assessment, a scan) waited for these reads.
+- The list and detail pages did not block. They read stored ranks, the playbook state and the repository state from memory, and the ranking data note reads small tables. No Semaphore, Zabbix, repository, VEX or LLM call is in a read request.
+
+### What changed
+
+- The approve request starts the Semaphore task in a goroutine that records the result itself (`started`, `refused` or `failed`). The request waits for it one second (`StartWait`). A fast Semaphore gives the same answers as before (redirect, 429, 502, 503). A slow one gives the redirect to the proposal page, which shows "approved" until the goroutine has recorded the result. A start that is lost on a restart is closed by `RecoverInterruptedApprovals` as before.
+- The runner counts a start under its lock and then calls Semaphore without the lock. The limits are the same. A slow start no longer holds the other starts.
+- The background ranking reads through the read pool. Only the two writes (`SaveProposalRanks`, `FinishRanking`) use the writer.
+
+### Numbers
+
+Docker with `--cpus=2 --memory=2g --memory-swap=2g -e GOMEMLIMIT=1400MiB`, user 65532, 300k fixture with history (about 600 proposals), Semaphore enabled against a fake that answers slowly, KEV, EPSS and the exposure file on, 15 requests for each path after one warm-up request, p95 in ms.
+
+| Path | Before | After |
+|---|---|---|
+| `/proposals` (default order) | 3 | 3 |
+| `/proposals?sort=state`, `host`, `fix`, `cves` | 34 to 41 | 36 to 40 |
+| `/proposals?sort=tier`, `template` | 2 to 13 | 3 to 16 |
+| `/proposals?per=100` | 44 | 48 |
+| `/proposals/461` (1660 targets) | 51 | 55 |
+| `/approvals`, `/confirmations` | 3, 1 | 3, 1 |
+| approve, Semaphore answers at once | 36 | 28 |
+| approve, Semaphore answers after 20 or 25 s | 15251 (502) | 1011 (303) |
+| approve, Semaphore does not answer | about 15000 (502) | 1010 (303) |
+| two approves at once, Semaphore does not answer | not measured (the second waits for the first by the lock) | 1015 and 1012 |
+
+`TestPerfProposals` (`PW_PERF=1 PW_SCALE_DB=<copy of the database>`) times the same pages in the process and fails when a list or detail page is slower than 1 second (p95) or an approve is slower than 2 seconds. It also runs a full ranking while it requests the list. The ranking takes 0.3 s and the slowest list request meanwhile is 78 ms.
+
+With the disk limited to 8 MB/s write and 150 write operations per second (`docker run --device-write-bps`), the first start of a new copy needs 3 to 4 minutes before the pages answer (catch-up work after a first start on a database that the generator built). This was not changed. In that state an approve can wait several seconds for the writer connection while the start-up jobs write. A start of the same database a second time does not show it.
+
 ## Open items
 
 - History open-day list (section 20): the first view after a change pays the build (0.3 to 0.7 s at 1.2 million lives) and blocks writers meanwhile. Section 23 times the 9 `/history/day` paths at 1.5M with history.
 - History fleet pages at 1.5M: the effect of the `dhc_actnow` index and the weekly rollup is not measured at 1.5M. The package table of the weekly page needs a new measurement on a quiet machine.
 - The search dictionary (section 11) has no automatic compaction policy.
+- Start-up on a slow disk (section 29): the pages answer only after the start-up work. The audit chain check and the catch-up jobs read and write the whole database. A measurement on the real disk is open.
+- A state change of a proposal rewrites its row with all targets (up to 660 KB for 1660 targets, about 1 MB of disk writes for an approve). A separate table for the targets would avoid it. This is not done.
 
 ## For developers
 
@@ -1433,3 +1518,660 @@ Load average (start of each run): before 1.9 to 3.7 for the search and 1.9 to 14
 - Before you time reads on a fresh database, wait until I/O pressure is low (`some avg10` of 2 or less). Disk load from other jobs makes the wall times wrong.
 - Delete the generated database, its WAL, SHM, metadata and snapshot files when you are done.
 - Run `make check` before you commit. If the default staticcheck cache is read-only on your machine, set `TMPDIR` and `STATICCHECK_CACHE` to a writable directory.
+
+## 29. Load test under resource limits (branch perf/status-under-load)
+
+Why: in production the status API (`GET /api/v1/status`) sometimes needed 5 to 10 seconds, and Zabbix cut the poll after 10 seconds. The container has 2 CPUs, 2 GB of memory, `GOMEMLIMIT=1400MiB` and a slow disk. The benchmarks in the sections before this one run on a fast machine without writes. They did not show the problem. The test in this section runs the real binary with the limits of the container and with inventory refreshes that write.
+
+This test is the standing check before a release. Run it, and fix every `FAIL` line before you tag.
+
+### How to run it
+
+Requirements: Docker, `curl`, a scale database with its `.snap.json` file (section 1: `pw-scalegen`, for example `300k.db`), and a free disk of about three times the size of the database.
+
+1. Open a terminal in the root of the PatchSight repository.
+2. Run the test with the default limits (2 CPUs, 2 GB, `GOMEMLIMIT=1400MiB`, a refresh every 30 seconds, 4 minutes):
+   ```
+   scripts/perf-limited.sh
+   ```
+3. To add the slow disk, name the block device that holds `~/.cache` and set the limits. This is the setting that shows the stalls best:
+   ```
+   PW_PERF_DEVICE=/dev/nvme0n1 PW_PERF_READ_BPS=40m PW_PERF_WRITE_BPS=20m \
+   PW_PERF_READ_IOPS=300 PW_PERF_WRITE_IOPS=150 PW_PERF_CHURN=100 PW_PERF_POLL=20s \
+   PW_PERF_SECONDS=300 scripts/perf-limited.sh
+   ```
+4. Read the table. The script exits with code 1 and prints `FAIL` after a line when:
+   - the status API has a p95 above 1 second;
+   - a UI page has a p95 above 2 seconds;
+   - a request failed (a code other than 200, or a time-out after 30 seconds).
+
+The script lists all variables in its first lines (`PW_PERF_DB`, `PW_PERF_SECONDS`, `PW_PERF_POLL`, `PW_PERF_CPUS`, `PW_PERF_MEM`, `PW_PERF_GOMEMLIMIT`, `PW_PERF_CHURN`, `PW_PERF_IMAGE`, `PW_PERF_DIR`, `PW_PERF_PORT`, `PW_PERF_BIN`, `PW_PERF_DOCKER_ARGS`). To compare two commits, build the old one and give it with `PW_PERF_BIN=/path/to/patchsight`.
+
+### What the script does
+
+- It builds a static `patchsight` and `pw-fakezabbix` (`CGO_ENABLED=0`). It copies the database to `~/.cache/pw-perf` (never to `/tmp`; the original is not changed) and deletes the copy at the end (`-k` keeps it).
+- `pw-fakezabbix` (`cmd/pw-fakezabbix`) is a fake Zabbix API. It serves the hosts, packages, pending updates and containers of the `.snap.json` file. With `PW_PERF_CHURN=N`, N hosts change one package version at each refresh. The refresh then really writes: it replaces the snapshot, the history and the ranking input.
+- `patchsight` runs in Docker with `--cpus`, `--memory`, `--memory-swap` (equal to the memory, so there is no swap), `GOMEMLIMIT` and the disk limits. `poll_interval` is short (default 30 seconds), so many refreshes happen in a short time. The history is on. The exploit feeds are on, but their address does not answer: a refresh of them fails and keeps the data, as it does after a network failure.
+- Two clients run at the same time for the whole time: one asks the status API every half second, the other walks through `/`, `/hosts`, `/hosts/{name}`, `/vulns`, `/fix`, `/fix/kev`, `/history/day`, `/hosts/{name}/report` and `/containers`. The script prints the count, p50, p95 and the maximum of each path, the number of refreshes, and the memory of the container.
+- It uses the ports `PW_PERF_PORT` (default 28770) and the two after it. Other labs use ports in the 18000 range.
+
+What the test does not cover: Trivy runs are not part of it (the image has no Trivy, so no scan runs). A scan makes more CPU, memory and write load in production. Real network feeds are off too. If the test passes and production is still slow, look at these first.
+
+### Findings of the first runs
+
+The test was run on the 300k database (100 hosts, 120,000 host findings, 163,000 image findings, 460 MB) on the machine of the developer, with a disk limit of 40 MB/s read, 20 MB/s write, 300 read and 150 write IO per second. Every host changed at every refresh (`PW_PERF_CHURN=100`), a refresh every 20 seconds, 5 minutes.
+
+- The status API did not slow down on this database, also not with the disk limit: p95 29 ms, maximum 53 ms. The queries of the status API are fast when the data is in memory. In production the database is bigger (about 1 GB). The memory of the container is probably also used by Trivy, so the pages of the database can leave the cache and a read goes to the slow disk. The test cannot show this. The first request after a commit pays most, because a commit makes the kept results invalid.
+- One page was slow in this test: `/history/day`. The first request after a refresh took up to 9 seconds in one run, and one request did not finish in 30 seconds. The stack dumps showed `EnsureHistOpen`: it builds the stored list of the open CVEs in a write transaction and waited for the one write connection, which the refresh held.
+- The start of the container takes 100 to 200 seconds on the limited disk (migrations, the first ranking of 35 seconds, the daily snapshot). The listeners open at the end of this. A restart is therefore a gap of minutes. This was not changed.
+- The ranking (`proposals ranked`) takes 5 to 35 seconds on the limited disk, with little CPU. It runs in the background and no request waits for it.
+
+### What changed
+
+| Change | Where |
+|---|---|
+| The status API serves a snapshot. A loop builds the answer of each endpoint every 15 seconds (`DefaultSnapshotEvery`) and a request copies the last answer. A request never waits for the database. If no answer could be built for 5 minutes, a request builds it, and an error is an error again. `generated_at` is the time of the build. | `internal/statusapi/statusapi.go` (`HandlerSnapshot`) |
+| The stored list of `/history/day` is built in the background. A request waits for it at most 1 second. Then it reads the list from the lives on the read connections. | `internal/web/history_break.go` (`histOpenBuilds`) |
+| The vendor verdict download backs off. A round of a per-CVE source that stops because the service is down or slow makes the next rounds wait 5, 10, 20, 40 minutes, up to 1 hour. The download timeout is an idle timeout: 30 seconds without data for one CVE, 60 seconds for the Debian file; at most 2 minutes or 1 hour in total. | `internal/vendor/refresh.go` |
+
+Tests: `TestSnapshotRequestsNeverWaitForTheDatabase`, `TestSnapshotFollowsTheDataAndKeepsTheLastGoodOne`, `TestSnapshotFirstRequestErrorAndTenantAndMethod`, `TestHistOpenBuildDoesNotHoldRequests`, `TestPerCVEDownServiceBacksOffRounds` and `TestGetIdleTimeoutNotTotal`.
+
+### Result
+
+Same database, same limits, same script. "Before" is the commit before this branch (`PW_PERF_BIN`). Times in seconds.
+
+| Path | Before p50 | Before p95 | Before max | After p50 | After p95 | After max |
+|---|---|---|---|---|---|---|
+| status API | 0.003 | 0.029 | 0.053 | 0.000 | 0.003 | 0.036 |
+| `/history/day` | 0.007 | 1.294 | 3.943 | 0.011 | 1.073 | 1.177 |
+| `/` | 0.021 | 0.034 | 0.087 | 0.032 | 0.060 | 0.081 |
+| `/hosts` | 0.008 | 0.012 | 0.017 | 0.012 | 0.018 | 0.030 |
+| `/hosts/{name}` | 0.032 | 0.051 | 0.065 | 0.052 | 0.079 | 0.463 |
+| `/hosts/{name}/report` | 0.068 | 0.085 | 0.099 | 0.102 | 0.134 | 0.179 |
+| `/vulns` | 0.016 | 0.027 | 0.036 | 0.028 | 0.042 | 0.057 |
+| `/fix` | 0.016 | 0.025 | 0.030 | 0.027 | 0.050 | 0.060 |
+| `/fix/kev` | 0.058 | 0.102 | 0.128 | 0.089 | 0.159 | 0.244 |
+| `/containers` | 0.004 | 0.006 | 0.007 | 0.006 | 0.010 | 0.020 |
+
+The `/history/day` p95 of about 1 second is the wait of at most 1 second for the first request after a refresh. Without the fix the same request took up to 9 seconds (one earlier run: 8.0 and 8.5 seconds, one request not finished after 30 seconds). The other paths are a little slower in the second run because the load of the machine was higher; they stay far below 2 seconds.
+
+### Not solved
+
+- The test does not show the status API slowness of production. The fix does not depend on the cause: a request does not touch the database. The cause is probably work in the first moments after a commit, on a slow disk and with a cache that is too small, as for `/history/day`. A slow build only delays the next snapshot. The endpoint stays fast, and the data is at most a few build times old.
+- The long start (100 to 200 seconds on the limited disk) is not changed.
+
+## 30. One slow page must not stop the app (branch fix/app-down-under-load)
+
+### What was reported
+
+A real install had 4 CPU cores and 4 GB of memory. The LLM was off and the use was read only. The page `/packages` took about 15 seconds. Then `/proposals` answered 502, and then `/` answered 502. The whole app was down. The pages "Trends" and "open on a day" in History were also very slow.
+
+### Root cause
+
+The cause was load without a limit. It was not one slow query.
+
+- Every request could run at the same time. Each large page held CPU, disk reads and one of the read connections of the database.
+- A page that the browser had left (reload, closed tab) kept running. A reload started a second copy of the same read.
+- The front page needed a read connection too. It waited behind the large pages. The reverse proxy gave up and showed 502.
+- The memory had no limit that fitted the container. The Go heap could grow up to the container limit, and then the kernel stopped the process.
+- The build of the in-memory finding copy ran under the request that started it. On a cold database it took longer than the request time limit. It was cut off at each limit and never finished. Every page that needed the copy waited for it.
+- The page "Trends" read the closed lives of the whole range for the kernel part (4.8 s cold, 0.4 s warm at 1.5M findings). The planner chose the wrong index.
+
+Evidence: the test `TestPerfHeavyPagesDoNotStarveTheFrontPage` (see below) runs the large pages from 6 patient clients and 3 clients that leave after 100 ms, and times the front page. On the 1.5M fleet the front page had p95 = 15.7 s before the fix and 0.04 s after it (first run of the work; see the note on the repeat below). The timings of the history reads are in the test `TestPerfHistoryPages`.
+
+### What changed
+
+- Every request has a time limit of 25 seconds (`PW_REQUEST_TIMEOUT`). It reaches the database queries. The answer is a 503 page, not a closed connection.
+- All pages except the front page, the static files and the display settings share 3 slots (`PW_HEAVY_SLOTS`). A waiting request leaves the queue when the browser goes away. After 8 seconds without a slot the answer is a 503 "busy" page.
+- A request slower than 2 seconds is logged as `slow request` with the path, the total time, the wait for a slot and the wait for a database connection.
+- `/history/trends` and the day view run one computation for all requests of a key. The answer is kept for 2 minutes. An answer up to 5 times older is served at once while one new read runs. A caller that leaves does not stop the read.
+- The front page numbers are kept for 10 seconds. They never queue behind the large reads.
+- The trends read for the kernel part goes through the package index (20 ms).
+- The refresh of the in-memory finding copy runs on its own context with a limit of 10 minutes. A request waits for it only until its own time limit.
+- `GOMEMLIMIT` is 70% of the container memory limit when it is not set.
+
+### The tests
+
+- `TestPerfHeavyPagesDoNotStarveTheFrontPage` (`internal/web/perf_heavy_test.go`). The front page p95 must stay under 1 second. No answer may be a server error other than 503. Run: `PW_PERF=1 PW_SCALE_DB=<copy of a database with history> PW_PERF_SECONDS=60 go test ./internal/web -run TestPerfHeavy -v`.
+- `TestPerfHistoryPages` (`internal/store/perf_history_test.go`) times the history reads.
+- Unit tests in `internal/store/pagememo_test.go` and `internal/web` cover the memo, the slots and the time limit. They run in `make check`.
+- `scripts/perf-limited.sh` has the new switch `PW_PERF_HEAVY=1`. It runs 3 loops of large pages at the same time (a part of the requests is left after 1 second). It samples the memory of the container and prints the OOM state. Its pages now include `/packages`, `/proposals` and `/history/trends` in 3 ranges.
+
+### Numbers: Docker, 4 CPUs, 4 GB
+
+`PW_PERF_CPUS=4 PW_PERF_MEM=4g PW_PERF_HEAVY=1`, fixture `300k.db` (300k findings), refresh every 15 s that writes, 150 s run, p95 in seconds. "Before" is the code of `main` without this branch with `GOMEMLIMIT` unset, as in the install. "After" has `GOMEMLIMIT=2800MiB` (the new default for 4 GB). "Cold" means a read limit of 60 MB/s and a write limit of 60 MB/s on the disk of the database.
+
+| page | before warm p50 | before warm p95 | after warm p50 | after warm p95 | before cold p95 | after cold p95 |
+|---|---|---|---|---|---|---|
+| status API | 0.000 | 0.007 | 0.002 | 0.024 | 0.029 | 0.028 |
+| `/` | 0.036 | 0.307 | 0.006 | 0.049 | 0.928 | 0.087 |
+| `/hosts` | 0.024 | 0.250 | 0.456 | 0.772 | 0.588 | 0.704 |
+| `/vulns` | 0.024 | 0.060 | 0.151 | 0.252 | 0.213 | 0.291 |
+| `/packages` | 0.014 | 0.267 | 0.038 | 0.495 | 0.081 | 0.590 |
+| `/proposals` | 0.003 | 0.008 | 0.046 | 0.142 | 0.023 | 0.194 |
+| `/history/day` | 0.008 | 1.164 | 0.270 | 0.511 | 1.366 | 0.593 |
+| `/history/trends` 30d | 0.002 | 0.031 | 0.026 | 0.169 | 0.081 | 0.228 |
+| `/history/trends` 365d | 0.003 | 0.025 | 0.011 | 0.184 | 0.104 | 0.186 |
+| peak memory (sampled) | 1321 MiB | | 1229 MiB | | 1123 MiB | 1193 MiB |
+
+No request failed (no 502, no 503, no timeout) and no container was stopped by the kernel (OOM state false, 0 restarts) in any of the 4 runs.
+
+How to read this table:
+
+- The 300k fixture does **not** reproduce the outage, also with the old code. All pages are fast. The fixture has few history rows and it fits in the page cache.
+- The "after" runs were made while the host had a load average of 55 to 80 (other jobs). The "before" warm run was made at a lower load. So the "after" columns are slower for pages that the change did not touch (`/hosts`, `/vulns`). Do not read this as a regression of the change. Both runs under the same load would be needed for that.
+- The visible gain is on the front page under a read limit (p95 0.928 to 0.087 s) and on `/history/day` (1.366 to 0.593 s cold).
+- The real proof is the 1.5M test below.
+
+### Numbers: 1.5M fleet with history (Go test)
+
+The test `TestPerfHeavyPagesDoNotStarveTheFrontPage` ran on a copy of `pw-scalegen -scale 1500k` with history. The first run of the earlier work gave a front page p95 of 15.7 s with the old limits (no slots, no time limit, no kept answer) and 0.04 s with the limits of this section. That is the number that shows the root cause.
+
+A repeat for this report did **not** finish. The `Open` of the old copy of the 1.5M database ran a rebuild of the container-seen table (`rebuildContainerSeen`) and was still reading pages after 40 minutes. The host had a load average of 100 and the disk was shared. So the 15.7 s and 0.04 s figures are not confirmed again here. Repeat the test on a quiet host after a first start that has done the rebuild.
+
+### Not solved
+
+- On the 6.4 GB fixture with history (`hist1500k.db`) the start in a 4 CPU / 4 GB container did not finish in 15 minutes with the old code and with the new code, while the host load average was 50 to 80. The container used about 3% of a CPU, so the disk was the limit. The migrations took 15 seconds and what follows the migrations was slow. The start time on a large database is not changed by this branch.
+- The Docker numbers above come from a busy host. Repeat them on a quiet host before you quote them.
+
+## 31. The status API on the wire, and /packages without a count over all packages (branch perf/status-packages)
+
+### The status API: the handler is not slow
+
+In production the reverse proxy logged 334 to 737 ms for `GET /api/v1/status` (p50 437 ms, 60 requests, one poll every 5 minutes). The deployed build already had the snapshot of section 29.
+
+Proof that the handler is not the cause:
+
+- `TestPerfStatusSnapshotScale` (`internal/statusapi/perf_snapshot_test.go`) runs the real `HandlerSnapshot` on a read pool over the 300k database, while a writer commits scans all the time. A request takes p50 30 microseconds, p95 60 microseconds, maximum 64 microseconds. The first request, which builds the snapshot, takes 129 ms.
+- `TestStatusRequestDoesNoPerRequestWork` (`internal/statusapi/snapshot_noio_test.go`) sets the snapshot loop to one hour. It sends 200 requests over a real HTTP server. After the first request, no request may read the host list or the fleet numbers, or call one of the health callbacks (trivy DB, refresh state, audit, check, assets, crypto). The test fails when a request does database work again. The slowest of the 200 requests takes 69 microseconds.
+- The status listener has no authentication, no queue and no heavy slot. The heavy slots of `internal/web/limits.go` belong to the web handler only.
+
+The proxy time is also very even (minimum 334 ms). So the time is spent in front of the handler. The proxy checks HTTP Basic Auth against a bcrypt hash on every request. Measured here, one bcrypt check takes 1.2 ms at cost 5, 38 ms at cost 10, 150 ms at cost 12 and 300 ms at cost 13. A hash with cost 12 to 13 on a slower virtual machine gives the 334 to 737 ms of production. The install script makes the hash with `htpasswd -B`, which uses cost 5, so a hash with a higher cost was made by hand. Check it: the text `$2y$NN$` at the start of the hash in the `status_htpasswd` secret shows the cost NN. If NN is above 8, make a new hash with `htpasswd -niB` (cost 5; the password is a long random value). This change is in the secret of the install, not in the code, so the infra session does it. No code change is needed for the status API.
+
+### /packages: what was slow
+
+The page `/packages` read all package rows for every request in these cases:
+
+- A sort by vulnerability (the default sort, "Open CVEs", "Worst severity"): the count of open CVEs of every package was made from the findings (0.8 to 1.0 s at 1.5M findings and 74,000 packages after each commit), and the rows were sorted in Go.
+- Every other sort: the rows of the page came from an index, but the vulnerability numbers of the page rows were counted from the findings (about 200 ms at 1.5M).
+- A tenant viewer: the grouped scan over all package rows of the tenant (about 200 ms at 1.5M findings, with 2 tenants).
+
+The same read ran again after each commit, because a commit made the kept answer invalid. On a host with 4 CPUs, 4 GB and a busy disk these reads were slower than in the test: this is the cause that the load test of section 30 could not show.
+
+### What changed
+
+- New table `package_vuln` (migration 0182): per scope (all hosts, or one tenant) and package, the number of open CVEs and the worst severity. A package without an open CVE has no row.
+- The table follows the findings inside the write transaction, and only for the names that changed:
+  - A Trivy scan of a host compares the set of (ecosystem, package, CVE, severity) of the host before and after. It marks only the packages that differ. A scan that changes nothing marks nothing.
+  - An assessment that is added, changed or removed marks the packages of its findings (a trigger on `assessments`).
+  - An inventory refresh marks the packages of the hosts that were added, removed, moved to another tenant, or changed between "system container" and "not". A refresh that changes none of this marks nothing.
+  - A "not affected" assessment that expires marks the packages of its findings (`pv_until`, `pv_at` in `summary_state`).
+  - The marked names are counted again (up to 300 at a time) and only the rows that differ are written. If nothing is marked, a refresh reads two small values and writes nothing to `package_vuln`.
+- A full rebuild runs only when the table is missing (a migrated database), when the set of tenants changed (only the new scope), or when `CheckPackageVuln(ctx, true)` finds a difference.
+- A read uses the table only when it is current: it was built, no name is marked, and no assessment in force has expired. Otherwise it counts from the findings as before. So the page is never wrong, it is only slower for a short time.
+- For the scope "all hosts" and no search text, the sorts by vulnerability read only the rows of the page: the packages with an open CVE come from `package_vuln` in the sort order, the others from `package_stats` by host count. The page output is the same as before.
+- For every other case (a search text, a tenant), the numbers of the page rows or of all rows come from `package_vuln`, not from the findings.
+
+Tests: `TestPackageVulnPagesEqualTheCount` (the same pages as the count from the findings, for every sort and direction, a search, a kind, several pages, all hosts and two tenants, after scans, an assessment and a tenant move), `TestPackageVulnUnchangedRefreshWritesNothing` (3 refreshes and scans that change nothing write 0 rows to `package_vuln`; one new CVE writes only the 2 rows of its package), `TestPackageVulnStaysEqualToFullCountAfterRandomChanges` (120 random scans, assessments, expiries and tenant moves; the table equals a full count after each step) and `TestCheckPackageVulnRepairs`.
+
+### How to measure
+
+`PW_PERF_SCALE_DB=<private copy of a pw-scalegen database> [PW_PERF_TENANTS=1] go test ./internal/store -run TestPerfPackagesMatrix -v`. It times every sort column in both directions, the page sizes 5 to 500, a later page, a search and a kind filter, for all hosts and for the biggest tenant. It runs each case with the counts from the findings ("before") and with the stored counts ("after"). With `PW_PERF_TENANTS=1` it assigns tenants to the hosts of the copy, so use a copy.
+
+### Numbers: 1.5M findings, 73,896 packages, 4 CPUs (GOMAXPROCS=4), median of 3 runs, in ms
+
+| case (all hosts) | before | after |
+|---|---|---|
+| default sort, first request after a commit | 814 | 39 |
+| default sort, kept | 66 | 39 |
+| sort by name or kind | 190 to 240 | 10 |
+| sort by hosts or versions, descending | 226 to 254 | 10 |
+| sort by hosts or versions, ascending | 47 | 9 |
+| sort by CVEs or worst, both directions | 62 to 68 | 18 to 33 |
+| items per page 5 to 500 (default sort) | 62 to 66 | 32 to 39 |
+| search "lib" (matches 73,882 packages) | 90 | 106 |
+
+For a tenant (60,565 packages): the first request after a commit 778 to 251 ms; sorts by name, kind and hosts 340 to 396 to 199 to 215 ms; sorts by vulnerability about 205 to about 222 ms (the same).
+
+### Not solved
+
+- A tenant viewer still reads the grouped scan over the packages of the tenant (about 200 ms at 1.5M findings). Versions and hosts per package are only stored for all hosts (`package_stats`). To page a tenant from SQL, `package_stats` needs a scope column and a refresh by changed host. This is a larger change.
+- A search text with a sort by vulnerability still lists every match and sorts it in Go. With a search that matches most packages ("lib") this takes about 100 ms at 1.5M.
+- The load that made `/packages` take 15 seconds in production was not reproduced. These reads cost 0.2 to 1 s on a quiet machine with 4 CPUs. The gain is that a page read no longer depends on the number of packages for all hosts. The 25-second request limit and the 3 heavy slots of section 30 stay.
+
+## 32. /packages search with a sort by vulnerability, and the write cost of package_vuln (branch perf/packages-sort-all)
+
+### Search with a sort by vulnerability
+
+A search text (no comma) with the sort "Open CVEs" or "Worst severity" now reads only the rows of the page, for the scope "all hosts". The packages with an open CVE come from `package_vuln` in the sort order. The others come from `package_stats` by host count. Each row is tested with `instr` on the name and the source names. This is the same test as in the grouped scan, so the pages are equal.
+
+The full-text index is not used here. Inside the join with `package_vuln` it ran for minutes at 1.5M findings. A test of every row costs about 40 ms for 73,896 packages.
+
+Numbers (1.5M findings, 4 CPUs, median of 3, in ms, all hosts):
+
+| case | before | after |
+|---|---|---|
+| search "lib" (73,882 matches), sort worst | 86 | 43 |
+| search "ssl" (2 matches) | 60 | 63 |
+| search "a" | 94 | 60 |
+
+Test: `TestPackageVulnPagesEqualTheCount` (it checks that the search takes the stored path and compares every sort, search, kind and page with the count from the findings).
+
+### Write cost of the upkeep of package_vuln
+
+`TestPerfPackageVulnWrite` (`PW_PERF_SCALE_DB=<private copy> go test ./internal/store -run TestPerfPackageVulnWrite -v`) times `SaveScan` of the biggest host and `ReplaceSnapshot` of all hosts with and without the upkeep. The runs alternate between the two modes. The database is not valid after the run, so use a copy.
+
+First measurement (upkeep counted each scope with its own read of the findings):
+
+- scan unchanged: 3 percent
+- 10 percent of the findings with another severity: 72 percent (3.6 s against 2.1 s)
+- snapshot of all hosts, unchanged: 0.6 percent
+
+The cost was one read of the findings for each scope (all hosts and each tenant) and each chunk of 300 names. Now one read gives the distinct (kind, package, tenant, CVE) with the worst severity for all scopes. The numbers of all hosts and of each tenant are made from it in memory. The result is the same: `CheckPackageVuln` and the random-change test compare it with a full count.
+
+After the change (median, ms):
+
+| case | with upkeep | without | overhead |
+|---|---|---|---|
+| scan unchanged | 184 | 179 | 2.5 percent |
+| 1 percent of the findings with another severity | 1959 | 1843 | 6.3 percent |
+| 10 percent of the findings with another severity | 2690 | 2092 | 28.6 percent |
+| snapshot of all hosts, unchanged | 3291 | 3311 | no difference |
+
+The 10 percent case is above the aim of 10 percent. The rest is the read of the findings for about 3,000 changed package names (about 0.6 s). It is one probe for each host, ecosystem and name, because no index on the findings starts with the package name (an index was tried before and made every scan write 30 percent slower). A further cut needs stored counts for each CVE of a package, so a change can be applied without a read. That is a larger change and is not part of this branch.
+
+### Not done in this branch
+
+- Tenant viewers (`sc.All == false`) still read the grouped scan over the packages of the tenant. A stored overview per tenant needs a scope column on `package_stats` and a refresh by changed host.
+- The wider list of sorts that are done in Go or without an index is in the report of the branch (inventory of every list).
+
+## 33. /packages for a tenant viewer reads stored rows per tenant (branch perf/lists-sql)
+
+### What was slow
+
+A tenant viewer (`sc.All == false`) of `/packages` took the grouped scan over the package rows of the tenant on every request. At 1.5M findings and 60,565 packages in the biggest tenant this took 215 to 280 ms for every sort and every search. `package_stats` only holds the rows for all hosts, so a tenant could not page in SQL.
+
+### What changed
+
+- New tables (migration 0185):
+  - `package_scope_stats`: per tenant, kind and package, the distinct versions and hosts of the hosts of that tenant whose lists count. The key `""` is the bucket of the hosts without a tenant.
+  - `package_scope_meta`: per tenant, the dpkg and language host lists the rows were built from, and the kinds.
+  - `package_scope_host`: per host, its tenant and a digest of its package lists.
+- `ReplaceSnapshot` is the only writer of the package lists. It makes the digest of each host in memory and compares it with `package_scope_host`. A tenant is counted again only when one of its hosts is new, gone, moved to another tenant or has another digest, or when its own host lists differ from the ones in `package_scope_meta` (a list aged into stale). Only the rows that differ are written. A snapshot that changes nothing writes nothing to the three tables.
+- A tenant that has no host any more loses its rows.
+- A request of a viewer of one tenant compares its own host lists with `package_scope_meta`. When they are the same, the page comes from `package_scope_stats`: all sort keys, both directions, kind filter and search, with one index for each sort key. The sorts by vulnerability join `package_vuln` of the same tenant, in the same way as for all hosts (section 32). Without a fresh `package_vuln`, or with a different host list, the request takes the grouped scan as before. So the page is never wrong, only slower for a short time.
+- A tenant search is tested with `instr` on the name and the source names (the full-text index is for all hosts only).
+- A viewer of two or more tenants, and a search text with a comma, still take the grouped scan. The distinct versions and the distinct CVEs of two tenants are not the sum of the two tenants, so the stored rows cannot be added.
+- `CheckPackageScopeStats(ctx, repair)` compares the tables with a count from the packages and rebuilds them on request.
+
+### Numbers: 1.5M findings, 73,896 packages, 4 CPUs (GOMAXPROCS=4), biggest tenant (60,565 packages), median of 3, in ms
+
+Command: `PW_PERF_SCALE_DB=<private copy> PW_PERF_TENANTS=1 go test ./internal/store -run TestPerfPackagesMatrix -v`. "before" is the grouped scan (`usePackageScopeStats` off), "after" the stored rows.
+
+| case (one tenant) | before | after |
+|---|---|---|
+| default sort (worst severity), per 5 to 500 | 240 to 280 | 34 to 41 |
+| sort by CVEs or worst, both directions | 238 to 282 | 22 to 35 |
+| sort by name, kind, versions or hosts, both directions | 214 to 236 | 11 to 12 |
+| hosts descending, 500 per page, page 3 | 218 | 14 |
+| search "lib" (most packages), sort worst | 316 | 49 |
+| search "ssl", sort CVEs descending | 97 | 84 |
+| search "a", sort worst | 100 | 86 |
+
+Not at the aim of 60 ms: a search with a sort by vulnerability costs 84 to 86 ms. The test of every row with `instr` over 60,565 rows runs three times (count, count with vulnerability, page). A trigram index per tenant would cut it, but it costs more writes.
+
+### Write cost
+
+`PW_PERF_SCALE_DB=<private copy> go test ./internal/store -run TestPerfPackageScopeWrite -v` times `ReplaceSnapshot` of all 500 hosts with and without the upkeep. The runs alternate between the two modes. All hosts of this fleet have no tenant, so one bucket holds all of them and is the worst case: every change counts the whole bucket again.
+
+| case | with upkeep | without | overhead |
+|---|---|---|---|
+| snapshot unchanged | 3536 ms | 3450 ms | 2.5 percent |
+| 1 of 20 hosts has another package list | 3478 ms | 3438 ms | 1.2 percent |
+
+The aim of 10 percent is met.
+
+### Tests
+
+- `TestPackageScopeStatsPagesEqualTheGroupedScan` compares the stored page with the grouped scan for every sort key and direction, five search texts (also a comma), four kind filters and four pages, for all hosts, tenant a, tenant b, a tenant without hosts and two tenants. It runs after the scans, an assessment, a tenant move, a change of packages, expiry and stale lists, and removed hosts. Hosts without a tenant are in the fixture.
+- `TestPackageScopeStatsRefreshTouchesOnlyChangedTenants`: an unchanged snapshot writes no row; a change of a host of tenant a writes only rows of tenant a.
+- `TestPackageScopeStatsStayEqualAfterRandomChanges` (60 random snapshots with moves, removals and aging) and `TestCheckPackageScopeStatsRepairs`.
+
+### Status of the other lists of the task
+
+- `/proposals` and `list_proposals`: the page already reads stored ranks and pages in SQL. The only work for each request is the window function that gives the position among the open proposals. There is at most one open proposal for each host (unique index). `TestPerfProposalsPage` (20,000 open proposals, all hosts): 59 to 80 ms for every sort; one tenant with 334 proposals: 4 to 6 ms. The 500 proposals of the 1.5M fleet cost about 2 ms. No change was made.
+- The history lists (`/package/history`, `/history/day`, `/history/changes`, `/hosts/{name}/history`), `/unmanaged`, `/sources`, `/firmware`, `/containers`, `/cryptography` and the timeline of `/cves/{id}` were not changed in this branch. The 1.5M fleet of the task has no history lives, no unmanaged rows and no crypto or firmware rows, so no honest before and after numbers exist for them. They need a fleet from `pw-scalegen` with history first.
+## 34. List pages that sort and cut in SQL (branch perf/list-paging)
+
+### What was wrong
+
+- The table "Affected here" on `/cves/{id}` read the first 1000 rows of the CVE in the urgency order and sorted them in Go. Rows after the 1000th row could not be reached with any sort. The biggest CVE of the 1.5M fleet has 2,172 rows.
+- The two tables of `/fix` (package updates, image updates) were sorted in Go over the cut list (500 updates, 100 images). A sort by host or package showed the sorted part of the cut list, not the right rows. The fleet has 53,448 update units and 1,250 image units.
+
+### What changed
+
+- `Store.CVEAffectedPage` (`internal/store/cve_affected.go`) returns one sorted page of the table and the exact row count. The sorts "host", "seen" and "fixed" come from `ListCombinedPage` (ORDER BY with LIMIT and OFFSET). The assessed rows (few) are merged into the window in Go. The sort "status" has four parts (open, reboot pending, parked, assessed). Each part is read as a page of its own. The sorts "package", "location" and "installed" have no key in the SQL list. They still read every row of the one CVE and sort in Go. The same is true when a CVE has an assessment "under investigation". The result equals the slow path: `TestCVEAffectedPageEqualsSlowPath` compares every sort, direction and page for all hosts and tenants, after a host change, an assessment and an expiry.
+- `CVESpec.Funnel` asks for sorted pages of the two lists of `/fix`. The update list is cut in SQL for every sort that is a stored column of `funnel_units` (host, package, CVEs, worst, and the urgency order). The units that hold an exception group (few) are merged into the window: they move the rows after them by at most their number. The sorts "installed" and "fixed" are not stored columns. They read all units and sort in Go. The image list reads the reference of every image unit and sorts it in Go (1,250 units). `Funnel.UpdateCVEs` and `Funnel.ImageCVEs` are the exact sums for the text above the tables. Tests: `TestFunnelUpdatesPageEqualsSortedList` and `TestFunnelImagesPageEqualsSortedList`.
+- No new table and no migration. The existing stored rows (`funnel_units`, `finding_groups`, `cve_agg`) already follow the changed hosts only.
+
+### How to measure
+
+`PW_PERF_SCALE_DB=<private copy> go test ./internal/store -run 'TestPerfCVEAffected|TestPerfFunnelPages|TestPerfVulnsMatrix' -v`. `TestPerfVulnsMatrix` times `ListCVEPage` for every sort and several filters, for all hosts and one tenant.
+
+### Numbers: 1.5M findings, GOMAXPROCS=4, median of 5, in ms
+
+The table "Affected here", biggest CVE (2,172 rows), page of 10:
+
+| sort | slow path | paged |
+|---|---|---|
+| host, seen | 420 | 35 to 42 |
+| fixed (offset 0 / 1500) | 420 | 41 / 152 |
+| status | 440 | 68 to 74 |
+| default order | 450 | 416 (read as before) |
+| package, location, installed | 420 to 440 | 420 to 510 (read as before) |
+
+The `/fix` request (`ListCVEPage` with `Limit: 1` and the funnel pages). The time is the whole request, so it includes the header of the page (funnel levels, host count, CVE headline), which this change does not touch:
+
+| case | all hosts | one tenant |
+|---|---|---|
+| old default (cut list) | 205 | 84 |
+| update sort host, package, CVEs, worst, urgent (offset 0 and 20,000) | 202 to 209 | 76 to 89 |
+| update sort installed, fixed | 280 to 300 | 93 to 98 |
+| image sorts | 205 to 242 | 77 to 85 |
+
+So the page of the table costs about nothing next to the header. The paged read removes the wrong rows, not the 200 ms.
+
+### Not solved
+
+- `/vulns` (CVE view, list 1): not changed. The profile of an unfiltered request for all hosts (220 to 270 ms for every sort) shows that the rows of the page are not the main cost. `overlay` and `baseRowCounts` (the exception rows) take about 22%, the funnel 16%, the act-now host count 13%. A request with a filter, host, search text or tenant is 30 to 190 ms. The per-tenant stored sort rows need a design of the exception overlay first.
+- `/fix/kev` (list 2): not changed. It still reads the first 2,000 CVEs of the "why now" order and sorts them in Go. This is right while the catalogue has fewer than 2,000 CVEs in scope.
+- MCP `list_fix_actions` (list 4): not changed.
+- The header read of `/cves/{id}` still reads the first 1000 rows (for the title, the host count and the assessments list). For the biggest CVE it costs about 370 ms.
+
+## 35. Lists that page in SQL (branch perf/list-paging)
+
+### The rule
+
+No list page may load all rows and sort or cut them in Go. This section lists what was changed, what was not, and the numbers. "Old" is the code of `main` before the branch, "new" is the branch. Both ran on a copy of the 1.5M database (500 hosts, 600,553 host findings, 827,474 image findings), 4 CPUs (`GOMAXPROCS=4`), median of 5 runs, in ms. The host was busy with other jobs, so the numbers have noise of about 20 percent.
+
+Every changed list keeps its old code path as a fallback and as the oracle of its test. A switch in the code (a package variable such as `useImageDetailSQL`) turns the new path off. The tests compare the new pages with the old pages for every sort key and direction, several pages, every scope and after changes.
+
+### Tenants
+
+The new stored data is an index, not a table. An index has one entry for each row of `finding_groups`, and each row belongs to one host. A scan of one host writes only the entries of its own rows, so a changed host never touches the rows of another tenant. A tenant viewer reads the same index and the condition on the host (`hostScopeSQL`) keeps only the hosts of its tenants. A host with no tenant is only in the scope "all hosts". The tests run all hosts, one tenant, two tenants, a tenant with no host, and hosts with no tenant.
+
+No new stored table was added, so no new per-tenant table was needed. The existing stored data that the lists now read (`digest_act`, `digest_counts`, `rollups`) is per digest or per host, and so it is also split by tenant by the host.
+
+### What changed
+
+| list | before | after |
+|---|---|---|
+| `list_vulns` (MCP), no host | A top-N over `finding_groups`, but the order had no index. Every page scanned and sorted all groups. | Migration 0184 adds the index `finding_groups_list(sevrank, remote_unauth DESC, impact_rank, hasfix, host, pkg, vuln_id, installed, ecosystem)`. The page walks the index and stops. The severity filter is a range of `sevrank`, and the cursor is a lower bound on the first column. |
+| `list_vulns` (MCP), with a host | All groups of the host were built in Go and sorted. | The same SQL as without a host, with a condition on the host. The total is one count. |
+| `/images/{digest}` | All findings of the digest were read, sorted and cut in Go. | One grouped read for the counts (total, severities, act now, assessed, language), one ordered read for the language findings, and one page read with `ORDER BY` and `LIMIT`/`OFFSET`. Every sort key ends in the primary key (CVE, package, installed version), so the order is total. The language findings had a tie (two findings of one package and path with another installed version) that Go ordered by chance. The installed version is now in the key. |
+| `/hosts/{name}/vulns` and `/software` | The CTE of the findings was evaluated twice for a page (the count and the page), and a third time for the summary. | The page reads the CTE once (`MATERIALIZED`, read for the total and for the page). The software page uses a window count. The summary is still its own read. |
+| `list_hosts` (MCP) | The summaries of all hosts were built and cut in Go. | `ListHostsPageScoped` reads the names of the page in SQL, and the rollups, IPs and image counts only for those hosts (`Scope.names`). |
+| `/containers`, sort "Act now" | The act-now count was made from all findings of all digests of all groups. | The count comes from `digest_act` (stored, kept with every scan and every KEV or EPSS write). It is read only when the aggregates are built (`summary_state` key `funnel` is `ok`). |
+
+### Numbers
+
+| case | old | new |
+|---|---|---|
+| `list_vulns`, no host, first 50 | 480 | 1 |
+| `list_vulns`, severity CRITICAL, first 50 | 363 | 0 |
+| `list_vulns`, severity LOW, first 50 | 375 | 0 |
+| `list_vulns`, page at offset 100 | 479 | 1 |
+| `list_vulns`, after a cursor at row 20,000 | 483 | 3 |
+| `list_vulns`, one host, first 50 | 22 | 2 |
+| image with the most findings (about 40,000), any sort | 38 to 76 | 30 to 41 |
+| image of median size, any sort | 5 to 6 | 11 to 12 |
+| `/hosts/{name}/vulns`, host with 40,000 rows, any sort | 65 to 71 | 56 to 60 |
+| `/hosts/{name}/software`, big host | 48 to 50 | 24 to 27 |
+| `/hosts/{name}/software`, typical host | 20 | 11 |
+| `list_hosts`, page of 50 | 55 | 4 |
+| `/containers`, sort "Act now" ascending | 723 | 25 |
+| `/containers`, sort "Act now" descending | 962 | 362 |
+
+The page of an image of median size is slower than before (6 to 11 ms). It now makes three reads, and each read evaluates the act-now set. It is still far below 60 ms.
+
+### Write cost
+
+The new index is written when a scan changes the groups of a host. `TestPerfPackageVulnWrite` times `SaveScan` of the biggest host on a database with the index and on a database without it. Two rounds ran one after the other. Mean of the two rounds, with the index and without: unchanged scan 216 and 232 ms, 1 percent of the findings changed 2205 and 2245 ms, 10 percent changed 3135 and 3130 ms. The rounds differ from each other by up to 20 percent (the host was busy), and the difference between the two databases is smaller than that. So the extra index costs less than the noise, and so less than the aim of 10 percent.
+
+### Not done
+
+- `/hosts` (the web page). It still builds the rows of all hosts. At 500 hosts it takes 13 ms. The page has filters that run in Go (state, update coverage, network, name list) and a chart over all hosts. A SQL page needs stored per-host sort columns and a decision on the page filters. This is the largest open part.
+- `/hosts/{name}/report`. It still reads up to 20,000 findings and 20,000 packages. The findings now come from one evaluation of the CTE, but the report is not streamed.
+- `/containers`: the number of image groups is still cut at 20,000 container rows (`Truncated`). Only the sort "Act now" uses a stored count. The sorts by name, hosts and containers still group the container rows in Go. The findings counts of the groups on the page are still counted from the findings of their digests (up to 40,000 rows for a big image).
+- The act-now count of `/images/{digest}` is still evaluated per row, because it has to leave out the assessed CVEs.
+- Host assessments and `/app-updates` were not changed. Both lists are as long as the number of assessments or applications, not as long as the number of findings.
+- The summary of the host findings page (the tab numbers) is a separate read of the CTE. It is 40 ms for a host with 40,000 rows.
+
+### How to measure
+
+`PW_PERF_SCALE_DB=<private copy> [PW_PERF_TENANTS=1] [PW_PERF_MODE=old] [PW_PERF_LISTS=findings,image,host,hosts,containers] go test ./internal/store -run TestPerfListsMatrix -v`. `PW_PERF_MODE=old` turns the new paths off and drops the new index. `PW_PERF_TENANTS=1` gives the hosts of the copy three tenants and a bucket without tenant, so use a copy.
+
+## 36. Follow-up of section 34: what is open (branch perf/list-paging-2)
+
+### What changed
+
+- The table "Affected here" on `/cves/{id}` with no sort (the order of the findings list) is now cut in SQL. The assessed rows follow the open rows. The test `TestCVEAffectedPageEqualsSlowPath` covers it.
+- The test of the image list of `/fix` now has seven image units, with different sizes, severities and container counts. Before it had one.
+
+### Still open (not done in this branch)
+
+- The sorts "package", "location" and "installed" of the table "Affected here". The findings list has no SQL key for them. "package" is the display name (the source package name for some rows), not the stored column.
+- The header read of `/cves/{id}` (first 1000 rows, about 370 ms on the biggest CVE).
+- The sorts "installed" and "fixed" of the update table of `/fix`. The versions come from the members of a unit and are picked with the version order of the host. A stored column needs the same pick at write time, per host.
+- The image list of `/fix` (sort in Go over 1,250 units) and `/fix/kev`.
+- The header values of `/vulns` and `/fix` (exception overlay, funnel, act-now host count, about 200 ms for all hosts at 1.5M findings). They need stored values per tenant with dirty marks, as `package_vuln` has. The exception overlay depends on the assessment, kernel, orphan and third-party state of each row. Design it first, then store it.
+- MCP `list_fix_actions`: it needs a stored count of actions per host and tenant.
+
+## 37. /packages for a viewer of several tenants, and the search with a sort by vulnerability (branch perf/lists-sql-2)
+
+### Sets of tenants
+
+The distinct versions and the distinct CVEs of two tenants are not the sum of the two tenants. So a viewer of two or more tenants needs rows of its own. Migration 0186 adds `package_combo`: the sets of tenants that a viewer asked for. The rows of a set live in the tables of section 33 and in `package_vuln`, under a scope key (the tenant ids, sorted, joined with the character 0x1f).
+
+- The read pool cannot write. The first request for a new set takes the grouped scan and gives the set to the writer in a goroutine (once for each set at a time). The writer records the set and counts its rows. The next requests read the rows.
+- A snapshot counts a set again when one of its tenants is counted again, or when the host lists of the set differ from the ones it was built from. A scan or an assessment counts the packages of a set like those of a tenant (the one read of the findings gives the numbers of all scopes).
+- Sets are never removed. A set costs one recount of its tenants for each change of a host of these tenants.
+
+### Search with a sort by vulnerability
+
+Most of the 84 to 86 ms was one walk. The packages without an open CVE were read along the index by host count. A search tests `srcs`, which is not in that index, so the walk went back to the table for every row of the tenant. Now a search with few matches (3,000 or less) reads the matches and sorts them. A search with many matches walks the index, because a page is full after a few rows. The two counts (all matches, matches with an open CVE) read the matches once when there are few.
+
+### Numbers: 1.5M findings, 4 CPUs (GOMAXPROCS=4), the two tenants of the test fleet together (73,882 packages), median of 3, ms
+
+The host had a load average of 8 to 10 for these runs. The numbers are on the high side; the same page varied by 30 percent between runs.
+
+| case (two tenants) | before | after |
+|---|---|---|
+| default sort (worst severity), per 5 to 500 | 299 to 440 | 47 to 58 |
+| sort by CVEs or worst, both directions | 293 to 305 | 29 to 54 |
+| sort by name, kind, versions or hosts | 325 to 551 | 14 to 18 |
+| hosts descending, 500 per page, page 3 | 378 | 16 |
+| search "lib" (most packages) | 301 to 491 | 61 to 96 |
+| search "ssl" or "a" (few matches), sort by CVEs | 219 to 249 | 56 to 59 |
+
+One tenant, search with a sort by vulnerability, in a quiet moment: "ssl" 37 ms, "a" 38 ms (before this change 84 to 86 ms). "lib" (60,551 matches) is 55 to 62 ms. Under load it is above 60 ms.
+
+### Tests
+
+`TestPackageScopeStatsPagesEqualTheGroupedScan` now also covers three sets of tenants (in two orders, with a tenant that has no host) and checks `package_vuln` of every scope with `CheckPackageVuln`. `TestPackageScopeStatsStayEqualAfterRandomChanges` keeps three sets. `TestPackageComboIsRecordedByTheFirstRequest` checks the hand-over to the writer.
+
+### Known difference found on the way
+
+The count of the open CVEs for every host reads the findings of hosts that left the inventory. The upkeep of `package_vuln` does not. In a real install the findings of a removed host are deleted, so the two agree. The test deletes them before the comparison.
+
+### Other lists (measured on `pw-scalegen -scale 300k -history 12mo`: 100 hosts, 471,598 finding lives)
+
+Median of 3, ms, page of 25, every sort key in both directions. The worst key of each list:
+
+| list | worst | note |
+|---|---|---|
+| package history lives (`/package/history`, 9,367 lives of one package) | 9.9 | paged in SQL: ORDER BY and LIMIT |
+| host findings, package changes, events (`/hosts/{name}/history`) | 9.7, 1.9, 0.2 | paged in SQL |
+| weekly changes packages table (`/history/changes`) | 6.8 | paged in SQL |
+| CVE host lives (`/cves/{id}` timeline) | 0.5 | paged in SQL |
+| `/sources` | 0.8 | paged in SQL |
+| open CVEs on a day, from the stored list | 1.3 | one page of 16,859 rows |
+| open CVEs on a day, computed from the lives | 66 to 83 | the first request after a change of a life |
+| build of the stored list of the latest state | 70 | each change of a life deletes it |
+
+`PW_PERF_SCALE_DB=<private copy> go test ./internal/store -run TestPerfListsPaged -v` prints all of them.
+
+None of these lists loads all rows and sorts them in Go. All of them sort in SQL, and the sort of the lives list reads every life that matches (9,367 here, up to 10^5 on a big fleet). The open item is the stored list "open CVEs on a day": a change of any life deletes the whole entry, so the next request builds it again (70 ms here, 0.3 to 0.7 s at 1.2 million lives, section 20). A per-CVE upkeep like `package_vuln` would remove that. It is not done. The fleet of 300k findings has no unmanaged files, firmware or cryptography rows, so those lists have no numbers. `/unmanaged`, `/firmware` and the crypto lists page with `LIMIT` in SQL by the code; `CryptoLibrariesScoped` and `CryptoLibraryUsersScoped` sort in Go (`internal/store/crypto_libs.go`).
+## 38. The header of /vulns and /fix is stored (branch perf/header-store)
+
+### What was slow
+
+The numbers above the tables took 100 to 200 ms for every request. They are the headline (act-now CVEs and findings), the number of hosts with an act-now finding, the funnel (updates, images, severities) and the CVE count. Each request made them again. The exception rows (assessments, kernel builds, orphans, third-party packages) were the largest part: 25,227 rows for all hosts of the bench database.
+
+### What changed
+
+- New tables (migration 0187):
+  - `header_store`: one row for each scope. A scope is all hosts, or one set of tenants. The row holds the numbers of the default view (no filter) and the default lists of the funnel.
+  - `header_gen`: one counter for each tenant and one for all hosts. This is the dirty flag.
+- `refreshRollups` counts the tenants of the hosts it refreshes. It does this in the same transaction as the write. Every write path that changes findings, assessments, kernel builds, origins, KEV or EPSS already refreshes the rollup of its hosts. So no write path was changed. A write that touches only tenant a does not change the row of tenant b.
+- A row is read only while it is fresh:
+  - the counters of its tenants are the same as at the build;
+  - the counters of the host table and of the KEV and EPSS tables in `memo_ver` are the same (a host that is new, gone or moved);
+  - the configuration is the same (park days, third-party switch, EPSS floor, VEX switch);
+  - the clock is before `until`. This is the first expiry of an assessment, the first rollup that turns by the clock, and with the real clock the next step of the park cutoff (one hour).
+- A page without a fresh row computes the numbers as before. It asks for a build in the background (one at a time for each scope). The build runs the same computation. It writes the row in a transaction of the writer, which checks the counters again. If a write came in meanwhile, no row is written.
+- A multi-tenant viewer has its own row for each set of tenants. The distinct CVEs and hosts of two tenants are not the sum of the two tenants, so the rows are not added.
+- Only the default view uses the row: no host, subnet, severity, vector, impact, search, kernel, orphan, third-party, location, priority, fix or CVE filter. Any filter takes the computation.
+- `/fix` asks for the header only (`CVESpec.HeaderOnly`) and leaves out the list that it does not show (`FunnelPage.NoList`). With a fresh row it reads one row. A page of the update list is cut from the stored list when the list is complete, or when the sort is the urgency order and the page is inside the first 500 rows. The image list is cut from the stored list when it is complete. Other pages take the computation.
+- `/vulns` keeps the exception pass for each row. The first request of a state makes the page counts and the exception rows. The next requests read them from memory (at most 4 scopes). The overlay of the exception CVEs is kept the same way, for a request of one scope. The pages of one state differ only in sort and offset, so they share both. A request for two tenants still reads the overlay of the exception CVEs from the cells of the tenants.
+- The program switches the background build on at start (`SetHeaderStore`). The read of a fresh row needs no switch.
+
+### How to measure
+
+`PW_PERF_SCALE_DB=<private copy> go test ./internal/store -run TestPerfVulnsHeader -v`. The test runs each case with the store off ("before") and then builds the rows and runs it again ("after"). The bench database has the tenants tenant-a to tenant-d with 100 hosts each and 100 hosts without a tenant.
+
+### Numbers: 1.5M findings, 4 CPUs (GOMAXPROCS=4), median of 15, in ms
+
+| request | before | after |
+|---|---|---|
+| `/vulns`, all hosts | 201 | 25 |
+| `/vulns`, one tenant (100 hosts) | 81 | 22 |
+| `/vulns`, two tenants | 169 | 108 |
+| `/fix`, all hosts | 209 | under 1 |
+| `/fix`, one tenant | 73 | under 1 |
+| `/fix`, two tenants | 168 | under 1 |
+
+The first request of a state (no kept exception pass) takes 41 to 148 ms. The build of a row takes 86 ms (one tenant), 207 ms (all hosts) and 180 ms (two tenants). It runs in the background.
+
+### Tests
+
+- `TestHeaderStoreEqualsSlowPath` compares the pages with the row against the computation for all hosts, tenant a, tenant b and two tenants. It does this after a build, after an assessment on a host of tenant a, a scan of a host of tenant b, a change of the reboot flag (kernel builds), a KEV load, a move of a host to another tenant, a host that is gone, and an assessment that expires. After each write it checks which rows are stale: an assessment on tenant a leaves the row of tenant b fresh. The pages are the CVE view (three sorts), the findings view and the `/fix` pages.
+- `TestHeaderStoreRaceWritesNothing`: a write between the start of a build and its end leaves no row.
+- `TestHeaderStoreOnlyDefaultView`: a filter takes the computation.
+
+### Not solved
+
+- A request for two tenants still takes about 108 ms for `/vulns`: the aggregates of the two tenants are built from the cells in Go on every request. The header numbers of this request come from the row.
+- A host scan changes the counter of its tenant. The next request of this tenant takes the computation until the background build ends (80 to 200 ms for one tenant). With one scan a minute, most requests of that tenant read the row.
+- An image scan counts the tenants of the hosts that run the image (through the rollup of the image part). A feed write (KEV, EPSS) counts all rows.
+- Orphan and third-party packages are not in the test fixture. They reach the row through the same rollup refresh as the kernel builds.
+
+## 39. Stored sort values for the tables of /fix and the CVE page (branch perf/list-sort-keys)
+
+### What was slow
+
+- The table "Affected here" on `/cves/{id}` sorted by package, location and installed in Go over every row of the CVE (420 to 520 ms for the biggest CVE, 2,172 rows). The default sort "status" took 70 to 85 ms.
+- The header of the CVE page read the 1000 most urgent rows (265 to 370 ms) only to count and to find a title.
+- The sorts "installed" and "fixed" of the package table of `/fix` read all units and sorted in Go. The picked version depends on the OS of the host, so SQL could not sort it.
+- The KEV tab of `/fix` read 2,000 CVEs of the "why now" order and sorted them in Go (250 ms and more).
+
+### What changed
+
+- Migration 0188 adds the columns `inst`, `fixd` and `ordk` to `funnel_units`, with four indexes. `inst` and `fixd` hold the picked installed and fixed version of the unit. `ordk` names the version order of the host (dpkg, rpm, apk, pacman). The picks are written together with the unit, in the same transaction (`insertFunnelUnits`). A snapshot that changes the OS of a host makes the picks again for this host (`refreshFunnelPickOrders`). `VerifyAggregates` compares the stored picks with the picks made from the members of the units. The page sorts by these columns in SQL, in both directions.
+- The sorts package, location, installed and status of the table "Affected here" are keyed reads of the findings list (`dpkg`, `loc`, `inst`, `affstatus`, see `combined_keyed.go`). The key is computed in SQL for the rows of one CVE only. The display name of a package is the source name when the group has one. The status key uses the parking cutoff as a bound parameter. For the rows of one CVE the keyed read is one pass over the few rows, not class by class.
+- `CVEHeadScoped` reads 20 rows, the counts of the list and one grouped read of the stored rows of the CVE. A CVE that has an assessment keeps the old read of 1000 rows, because its assessments table is built from the rows. The vendor data of the 1000 rows is no longer read (the page does not show it).
+- `CVESpec.KEVOnly` pages and sorts the KEV tab in SQL (`cve_agg.kev`). `CVESpec.Lean` skips the headline, the funnel and the act-now host count, which the tab does not show. Rows of equal key now follow the ranking of `/vulns`. The sort "Packages" now orders by the first package, then the number of packages.
+
+### How to measure
+
+`PW_PERF_SCALE_DB=<private copy> go test ./internal/store -run 'TestPerfFixTables|TestPerfCVEAffectedBoth|TestPerfCVEHeader|TestPerfKEVTab|TestPerfFunnelPickWrite' -v`
+
+### Numbers: 1.5M findings, GOMAXPROCS=4, 20 runs, in ms (machine busy: load 5 to 12)
+
+Table "Affected here", biggest CVE (2,172 rows), page of 10, offset 0 and 1500, both directions:
+
+| sort | before (median) | after median | after p95 |
+|---|---|---|---|
+| package, location, installed (all hosts) | 415 to 435 | 36 to 43 | 39 to 48 |
+| status (all hosts) | 70 to 85 | 37 to 43 | 40 to 62 |
+| fixed (all hosts, deep page or descending) | 91 to 170 | 35 to 42 | 40 to 47 |
+| host (all hosts, descending, offset 1500) | 72 | 70 | 75 |
+| all sorts, biggest CVE of the biggest tenant (235 rows) | 11 to 146 | 11 to 27 | 13 to 30 |
+
+Header of the CVE page: 265 ms (all hosts) and 101 ms (tenant) before; 28 ms and 21 ms after.
+
+Package table of `/fix` (the funnel read, without the headline of the page), page of 25:
+
+| sort | before (median) | after median | after p95 |
+|---|---|---|---|
+| installed, fixed (all hosts) | 143 to 165 | 76 to 78 | 86 to 92 |
+| installed, fixed (tenant) | 37 to 73 | 23 | 26 to 27 |
+| other stored sorts (all hosts) | 65 to 77 | 72 to 74 | 81 |
+
+KEV tab, page of 25 (385 KEV CVEs, tenant 376): before 271 ms (all hosts) and 126 ms (tenant); after 89 to 105 ms and 36 to 50 ms.
+
+### Write cost
+
+`TestPerfFunnelPickWrite` (rolled back runs, alternating modes): the rewrite of the units of one host (the 40 hosts with the most units) costs 9.5 ms with the picks and 8.5 ms without (12 percent). The rewrite of all 53,448 units costs 2.7 s with and 2.4 s without (12 to 14 percent). The check for hosts with another OS takes 1 ms. A scan writes much more than the units, so the share of the total write is small. The keyed reads and the header store nothing.
+
+### Not solved
+
+- The floor of the `/fix` request. The funnel read costs 70 to 80 ms for all hosts, whatever the sort. About half of it is the read of the exception rows of the host side (`hostSide`), which every list page needs. The whole `/fix` request adds the headline (about 150 ms). So the aim of 60 ms is met for single tenants and for the CVE page tables, not for all hosts on `/fix` and the KEV tab (89 to 105 ms).
+- The image sorts still sort the reference of each image unit in Go (1,250 units, a few ms). They are at the floor above. The reference and the container count depend on the scope of the viewer, so a stored value for every viewer is not possible without a table for each tenant.
+- MCP `list_fix_actions`: not changed. A cold first page costs 2.1 s (85,510 actions, 3 GB allocated), a follow-up page 8 ms. The rows depend on the findings, the apt data, the packages, the proposals, the assessments, the containers and the KEV and EPSS feeds. Only some of these have a version stamp, so a stored count per host cannot be proven fresh. It needs a hook in every one of these writers first.
+- The default order of the table without a sort key (`""`) still reads all rows. The page always sends a sort key.
+
+## 40. More lists that sort and page in SQL (branch perf/lists-sql-3)
+
+### What was open
+
+Section 37 and section 35 left five lists: the crypto library lists, the stored list "open CVEs on a day", the `/hosts` page, the image view of `/containers`, and the `/packages` search. All five are now cut in SQL. One migration (0189) holds the new SQL parts.
+
+### What changed
+
+- Crypto libraries (`CryptoLibraryUsersScoped`, `CryptoLibrariesScoped`). The users of one library version (hosts and images) are one `UNION ALL` query with `ORDER BY`, `LIMIT` and `OFFSET`, and two counts. A library on 100,000 hosts is never loaded as a whole. The library list has one row for each library version, not for each host. The grouping stays in the aggregate query. The page is now sorted and cut by SQLite (collation `debver` for the versions). `TestCryptoPagesEqualTheGoSort` compares both lists with the old sort for every key and direction, several pages, and four scopes.
+- Open CVEs on a day (`hist_open_cache`). A change of a life used to delete the meta row of every entry that it could touch, so the next read built the whole list again. Now the triggers write one mark for the CVE of the life (`hist_open_dirty`: CVE, sequence number, earliest time). An entry is wrong for a CVE only when a mark is newer than the entry (`applied_seq`) and covers its day. `EnsureHistOpen` deletes the rows of the marked CVEs and counts them again with a seek on the index of each CVE. It builds the whole entry only when it has none, when more than a quarter of its CVEs are marked, or when a host moved, left or came back. The triggers write nothing while no entry exists. Marks that every entry has seen are removed. `TestHistOpenRepairTouchesOnlyMarkedCVEs` checks that 30 single changes make no full build and that every page equals the oracle. The old random test (`TestHistOpenCacheEquivalence`) runs over the repair path too.
+- `/hosts`. The page has the shared sort headers, a page size selector and a pager (default 50). `Store.HostsOrderPage` returns the names of one page: the sort and the cut are SQL over `hosts`, `host_rollup` and `host_ips`. Five sort numbers of the rollup (open critical, open high, upgradable, packages, containers) are generated columns of `host_rollup`, read from the stored JSON; no Go code writes them. The default order is the old one (worst first, then name). The filters (state, auto-update, subnet) are still tested in Go; they give the set of names that SQL keeps. Four keys depend on the clock, the image scans or the update file (CVEs, data, auto-update, last report). The handler gives their numbers for each host with the request, and SQL sorts by them. The store says "no" when a host has no valid stored rollup; the handler then orders the hosts itself with the same keys (`orderHostsInGo`, tested against the SQL order). The overview charts still read all hosts: the page costs the same as before for the data, but the table shows one page.
+- `/containers`. The image groups are grouped, sorted and cut in SQL. `containers.image_repo` is the image reference without tag and digest, written with every container row and filled by the migration (`TestImageRepoColumnEqualsImageRepo` compares the migration SQL with `ImageRepo`). All eight sort keys have a SQL form, both directions. Only the containers of the groups on the page are read, so the cut at 20,000 container rows no longer applies to the order. The numbers of an image reference that no active assessment touches come from stored data (`digest_counts`, `digest_act`, a partial index of the language rows `image_findings_lang`, and `image_summary` for the sort by findings). A reference with an assessment still reads its findings. The tests compare the page with the old path for every key, direction, page, scope and a search text (`TestContainerRepoPageEqualsTheGoSort`).
+- `/packages` search. A search with many matches got the vulnerable count in a second pass with `instr` over all matches. The count now comes with the page (a window count). The name is tested with `LIKE` (no copy of the name for each row). The read of kernel findings of system containers is skipped when no host of the scope is a system container.
+
+### Numbers: 1.5M findings, 500 hosts, GOMAXPROCS=4, median of 5 (3 for /packages), ms, quiet host
+
+| list and case | before | after |
+|---|---|---|
+| open CVEs on a day, repair after a change of 1 / 10 / 100 lives (1.2M lives, synthetic) | 212 (full build) | 0.6 / 1.9 / 13 |
+| open CVEs on a day, repair after 1 / 10 / 100 lives, one tenant | 209 | 0.5 / 0.9 / 4.4 |
+| `/hosts` order and page, any key, both directions, all hosts | n/a (all rows, client sort) | 1 to 3 |
+| `/hosts` order and page, one tenant, two tenants | n/a | 1 to 3 |
+| `/containers`, sort name, hosts, containers, digests, scan, digest | 53 to 178 | 10 to 17 |
+| `/containers`, sort scanned | 51 to 173 | 14 to 19 |
+| `/containers`, sort findings | 44 to 385 | 11 to 20 |
+| `/containers`, sort act now | 585 to 960 | 13 to 22 |
+| `/containers`, one tenant and two tenants, every sort | not measured | 10 to 21 |
+| `/packages`, search "lib", all hosts / one tenant / two tenants | 47 / 47 / 56 | 34 / 35 / 39 |
+| `/packages`, search "ssl" (few matches), two tenants | 52 | 35 |
+| `/packages`, sort by CVEs, worst, two tenants | 17 to 32 | 17 to 31 |
+
+Command: `PW_PERF_SCALE_DB=<private copy> [PW_PERF_TENANTS=1] [PW_PERF_MODE=old] PW_PERF_LISTS=hosts,containers go test ./internal/store -run TestPerfListsMatrix -v`, `PW_PERF_TENANTS=1 PW_PERF_MODE=after go test ./internal/store -run TestPerfPackagesMatrix -v` and `PW_PERF_SYNTH=1200000 go test ./internal/store -run TestPerfHistOpenRepair -v`. `PW_PERF_MODE=old` of the lists matrix turns the new `/containers` paths off. The crypto library lists have no rows in this fleet. With 2,500 hosts and 1.5M package rows (`TestCryptoLibrariesAtScale`) the worst call takes 15 ms with the change and 13 ms before; the gain is for a library on very many hosts.
+
+### Write cost
+
+- `finding_life` triggers: while an entry of the open-CVEs list exists, each life change writes two small rows (the sequence number and the mark of the CVE). The old trigger deleted meta rows.
+- `containers.image_repo` and its index: one more column and index on a table of about 2,000 rows (500 hosts). `image_findings_lang` holds only the language rows.
+- The generated columns of `host_rollup` are computed when a rollup row is written.
+
+### Not done or not fully done
+
+- `/hosts`: four sort keys (CVEs, data, auto-update, last report) use numbers that the handler computes for each request, because they depend on the clock, the image scans and an update file. They are not stored. The overview charts and the list of Zabbix hosts without items still read all hosts. The hosts filters are still evaluated in Go (they give the set of names). The sort keys of stored values have no index: the table has one row for each host, so SQLite sorts it in 1 to 3 ms.
+- Crypto library list: the aggregate of the library versions of all hosts is still read for each request (the match of the family and the version test run in Go); only the sort and the cut moved to SQL. There is no stored table for the library list.
+- `/containers`: a reference that an active assessment touches still reads the findings of its digest.

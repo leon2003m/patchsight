@@ -50,7 +50,7 @@ language packages. The text is untrusted. Strict parsers (with fuzz tests) turn 
 damaged or stale marks the host as not covered. It is never treated as empty or clean. A value that Zabbix cannot
 read for one item marks only that host as not covered, and the refresh continues with the other hosts. A failure of
 the connection to Zabbix, or a refresh where no value can be read, fails the refresh. A failed refresh keeps the
-last good snapshot. Hosts can be limited to some Zabbix host groups, and grouped into tenants.
+last good snapshot. A host that is disabled in Zabbix is retired, the same as a deleted host. Hosts can be limited to some Zabbix host groups, and grouped into tenants.
 
 ### Store
 

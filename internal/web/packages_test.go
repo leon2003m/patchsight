@@ -20,11 +20,11 @@ func TestPackagesPageSearchKindAndCoverage(t *testing.T) {
 	e := setup(t, false)
 	gen := time.Now().UTC()
 	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{
-		{Name: "web1", ZabbixID: "1", Packages: []inventory.Package{pk("libssl3", "3.0.1", "openssl")},
+		{Name: "web1", ZabbixID: "1", PackagesAt: time.Now(), Packages: []inventory.Package{pk("libssl3", "3.0.1", "openssl")},
 			Lang: &inventory.LangScan{GeneratedAt: gen, Packages: []inventory.LangPackage{{Ecosystem: "npm", Name: "lodash", Version: "4.17.20", Path: "/a", Count: 1}}}},
-		{Name: "web2", ZabbixID: "2", Packages: []inventory.Package{pk("libssl3", "3.0.2", "openssl")}},
-		{Name: "old1", ZabbixID: "3", Stale: []string{"patchsight.dpkg"}, Packages: []inventory.Package{pk("hidden-pkg", "1", "hidden-pkg")}},
-		{Name: "cut1", ZabbixID: "4", Truncated: []string{"patchsight.dpkg"}},
+		{Name: "web2", ZabbixID: "2", PackagesAt: time.Now(), Packages: []inventory.Package{pk("libssl3", "3.0.2", "openssl")}},
+		{Name: "old1", ZabbixID: "3", PackagesAt: time.Now(), Stale: []string{"patchsight.dpkg"}, Packages: []inventory.Package{pk("hidden-pkg", "1", "hidden-pkg")}},
+		{Name: "cut1", ZabbixID: "4", PackagesAt: time.Now(), Truncated: []string{"patchsight.dpkg"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +76,7 @@ func TestPackagesPageEscapesHostileNames(t *testing.T) {
 	e := setup(t, false)
 	evil := `<img src=x onerror=alert(1)>"'&`
 	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{
-		{Name: "web1", ZabbixID: "1", Packages: []inventory.Package{pk(evil, `1"><b>`, evil)},
+		{Name: "web1", ZabbixID: "1", PackagesAt: time.Now(), Packages: []inventory.Package{pk(evil, `1"><b>`, evil)},
 			Lang: &inventory.LangScan{GeneratedAt: time.Now().UTC(), Packages: []inventory.LangPackage{{Ecosystem: "x<i>", Name: evil, Version: "1", Path: "/a", Count: 1}}}},
 	})
 	if err != nil {
@@ -102,7 +102,7 @@ func TestPackagesPagePagingAndBounds(t *testing.T) {
 	for i := 0; i < 250; i++ {
 		ps = append(ps, pk(fmt.Sprintf("pkg%04d", i), "1", "s"))
 	}
-	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "web1", ZabbixID: "1", Packages: ps}}); err != nil {
+	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "web1", ZabbixID: "1", PackagesAt: time.Now(), Packages: ps}}); err != nil {
 		t.Fatal(err)
 	}
 	p1 := do(e, "GET", "/packages?per=100", viewer, nil).Body.String()
@@ -129,7 +129,7 @@ func TestPackagesPageSpeed(t *testing.T) {
 		for j := 0; j < 3000; j++ {
 			ps = append(ps, pk(fmt.Sprintf("pkg%04d", j), fmt.Sprintf("1.%d", (i+j)%3), "s"))
 		}
-		snaps = append(snaps, store.HostSnapshot{Name: fmt.Sprintf("host%02d", i), ZabbixID: fmt.Sprint(i + 1), Packages: ps})
+		snaps = append(snaps, store.HostSnapshot{Name: fmt.Sprintf("host%02d", i), ZabbixID: fmt.Sprint(i + 1), PackagesAt: time.Now(), Packages: ps})
 	}
 	if err := e.st.ReplaceSnapshot(context.Background(), snaps); err != nil {
 		t.Fatal(err)
@@ -143,5 +143,23 @@ func TestPackagesPageSpeed(t *testing.T) {
 		if d := time.Since(start); !raceEnabled && d > time.Second {
 			t.Errorf("%s took %s", p, d)
 		}
+	}
+}
+
+// A search that finds several packages opens the first group only; the others stay folded.
+func TestPackagesSearchOpensFirstGroupOnly(t *testing.T) {
+	e := setup(t, false)
+	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{
+		{Name: "web1", ZabbixID: "1", PackagesAt: time.Now(), Packages: []inventory.Package{pk("libaa1", "1", "aa"), pk("libbb1", "1", "bb"), pk("libcc1", "1", "cc")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := do(e, "GET", "/packages?q=lib", viewer, nil).Body.String()
+	if got := strings.Count(b, `class="card fold pkggroup" open`); got != 1 {
+		t.Errorf("%d groups are open, want 1", got)
+	}
+	if got := strings.Count(b, `class="card fold pkggroup"`); got != 3 {
+		t.Errorf("%d groups, want 3", got)
 	}
 }

@@ -78,7 +78,10 @@ type Snapshot struct {
 	// LastAttempt is the time of the last try.
 	LastAttempt time.Time
 	// Err is the fixed-text reason the last try failed ("" = it succeeded).
-	Err     string
+	Err string
+	// Repo: the verdicts come from the playbook files of the Git repository, not
+	// from Semaphore.
+	Repo    bool
 	Results []Result // sorted by name; all NotChecked when Err != ""
 }
 
@@ -98,12 +101,20 @@ type Lister interface {
 	ListTemplates(ctx context.Context) ([]semaphore.RemoteTemplate, error)
 }
 
+// RepoLister lists the playbook files of the read-only Git repository from
+// memory (*playbookrepo.Checker). ok is false when the repository has not been
+// read successfully yet; errText then says why. It never does I/O.
+type RepoLister interface {
+	PlaybookPaths() (paths []string, ok bool, errText string)
+}
+
 // Checker holds the catalog and the in-memory result of the last check. The
 // zero value is not usable; use New. It is safe for concurrent use.
 type Checker struct {
 	entries []Entry
-	lister  Lister // nil = no token: every verdict is "not checked"
-	baseURL string // Semaphore url without trailing slash ("" = no links)
+	lister  Lister     // nil = no token: every verdict is "not checked"
+	repo    RepoLister // used only when lister is nil: the playbook files stand in for the Semaphore template list
+	baseURL string     // Semaphore url without trailing slash ("" = no links)
 	project int
 	log     *slog.Logger
 	now     func() time.Time
@@ -114,8 +125,12 @@ type Checker struct {
 
 // Options configures New.
 type Options struct {
-	Entries   []Entry
-	Lister    Lister // nil when no status token is configured
+	Entries []Entry
+	Lister  Lister // nil when no status token is configured
+	// Repo (optional) is used only when Lister is nil: an entry is "ok" when its
+	// playbook file is in the Git repository, "missing" when it is not. No
+	// Semaphore connection is needed.
+	Repo      RepoLister
 	BaseURL   string
 	ProjectID int
 	Log       *slog.Logger     // nil = slog.Default()
@@ -124,7 +139,7 @@ type Options struct {
 
 // New returns a Checker. Before the first check every verdict is "not checked".
 func New(o Options) *Checker {
-	c := &Checker{entries: append([]Entry(nil), o.Entries...), lister: o.Lister,
+	c := &Checker{entries: append([]Entry(nil), o.Entries...), lister: o.Lister, repo: o.Repo,
 		baseURL: strings.TrimRight(o.BaseURL, "/"), project: o.ProjectID, log: o.Log, now: o.Now}
 	if c.log == nil {
 		c.log = slog.Default()
@@ -149,6 +164,9 @@ func (c *Checker) unchecked() []Result {
 func (c *Checker) Run(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = DefaultInterval
+	}
+	if c.RepoMode() && interval > time.Minute {
+		interval = time.Minute // memory only, and the repository read may land after the first check
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -175,7 +193,7 @@ func (c *Checker) CheckOnce(ctx context.Context) {
 	res, errText := c.evaluate(ctx)
 	c.mu.Lock()
 	prev := c.snap
-	next := Snapshot{Attempted: true, LastOK: prev.LastOK, LastAttempt: now, Err: errText}
+	next := Snapshot{Attempted: true, LastOK: prev.LastOK, LastAttempt: now, Err: errText, Repo: c.RepoMode()}
 	if errText == "" {
 		next.LastOK, next.Results = now, res
 	} else {
@@ -187,8 +205,11 @@ func (c *Checker) CheckOnce(ctx context.Context) {
 }
 
 func (c *Checker) evaluate(ctx context.Context) ([]Result, string) {
+	if c.lister == nil && c.repo != nil {
+		return c.evaluateRepo()
+	}
 	if c.lister == nil {
-		return nil, "no status token configured"
+		return nil, "no status token configured and no playbook repository configured"
 	}
 	ctx, cancel := context.WithTimeout(ctx, semaphoreTimeout)
 	defer cancel()
@@ -218,6 +239,40 @@ func (c *Checker) evaluate(ctx context.Context) ([]Result, string) {
 	}
 	return out, ""
 }
+
+// evaluateRepo checks the catalog against the playbook files of the Git
+// repository. A repository that was not read gives "not checked", never "ok".
+func (c *Checker) evaluateRepo() ([]Result, string) {
+	paths, ok, why := c.repo.PlaybookPaths()
+	if !ok {
+		if why == "" {
+			why = "the playbook repository has not been read yet"
+		}
+		return nil, why
+	}
+	out := make([]Result, 0, len(c.entries))
+	for _, e := range c.entries {
+		r := Result{Entry: e, Verdict: Missing}
+		for _, p := range paths {
+			if SamePlaybook(e.Playbook, p) {
+				r.Verdict = OK
+				break
+			}
+		}
+		out = append(out, r)
+	}
+	return out, ""
+}
+
+// SamePlaybook compares the playbook field of a template with a repository
+// path: equal, or one is the tail of the other at a "/" boundary.
+func SamePlaybook(tpl, repoPath string) bool {
+	tpl = strings.TrimPrefix(tpl, "./")
+	return tpl != "" && (tpl == repoPath || strings.HasSuffix(repoPath, "/"+tpl) || strings.HasSuffix(tpl, "/"+repoPath))
+}
+
+// RepoMode reports whether the check reads the Git repository instead of Semaphore.
+func (c *Checker) RepoMode() bool { return c.lister == nil && c.repo != nil }
 
 func (c *Checker) logChanges(prev, next Snapshot) {
 	if next.Err != "" && prev.Err != next.Err {

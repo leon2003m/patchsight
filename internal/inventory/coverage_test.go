@@ -144,3 +144,37 @@ func TestParseUnmanagedFilesUnreadable(t *testing.T) {
 		t.Errorf("cap: %d %v %v", len(b.Unreadable), b.Truncated, err)
 	}
 }
+
+// The "@truncated" line says why and after how many paths. A bare line (old agent) means "cap, count unknown".
+func TestParseUnmanagedTruncatedReason(t *testing.T) {
+	for name, tc := range map[string]struct {
+		line   string
+		reason string
+		listed int
+		rej    int
+	}{
+		"old agent":    {"@truncated", CutCap, 0, 0},
+		"cap":          {"@truncated cap 200", CutCap, 200, 0},
+		"time":         {"@truncated time 37", CutTime, 37, 0},
+		"unreadable":   {"@truncated unreadable 200", CutUnreadable, 200, 0},
+		"unknown kind": {"@truncated bogus 5", "", 0, 1},
+		"no count":     {"@truncated cap", "", 0, 1},
+		"bad count":    {"@truncated cap x", "", 0, 1},
+		"glued":        {"@truncatedcap 5", "", 0, 1},
+	} {
+		r, err := ParseUnmanagedFiles("#pw-v1 unmanaged-files\n/opt/a\n" + tc.line + "\n")
+		if err != nil || r.CutReason != tc.reason || r.CutListed != tc.listed || r.Rejected != tc.rej || r.Truncated != (tc.reason != "") {
+			t.Errorf("%s: %+v %v", name, r, err)
+		}
+	}
+	// the agent cap wins over a later or earlier softer reason
+	r, _ := ParseUnmanagedFiles("#pw-v1 unmanaged-files\n/opt/a\n@truncated time 9\n@truncated cap 100\n")
+	if r.CutReason != CutCap || r.CutListed != 100 {
+		t.Errorf("%+v", r)
+	}
+	// too many "@unreadable" lines of an old agent: reason unreadable
+	b, _ := ParseUnmanagedFiles("#pw-v1 unmanaged-files\n" + strings.Repeat("@unreadable /a\n", MaxUnreadable+1))
+	if b.CutReason != CutUnreadable || b.CutListed != MaxUnreadable {
+		t.Errorf("%+v", b)
+	}
+}

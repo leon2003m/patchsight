@@ -1,5 +1,5 @@
 {{/* Generic partials of a server-side sorted and paged table; the data is a *ListView. */}}
-{{define "sorthead"}}{{range .Heads}}{{if not .BarOnly}}<th{{if .NoSort}} class="nosort"{{else if .Num}} class="num"{{end}}{{if .Aria}} aria-sort="{{.Aria}}"{{end}}>{{if .URL}}<a class="sortlink" href="{{.URL}}">{{.Label}}{{if .Arrow}} <span class="arrow" aria-hidden="true">{{.Arrow}}</span>{{end}}</a>{{else}}{{.Label}}{{end}}</th>{{end}}{{end}}{{end}}
+{{define "sorthead"}}{{range .Heads}}{{if not .BarOnly}}<th{{if .NoSort}} class="nosort"{{else if .Num}} class="num"{{end}}{{if .Aria}} aria-sort="{{.Aria}}"{{end}}{{if .Title}} title="{{.Title}}"{{end}}>{{if .URL}}<a class="sortlink" href="{{.URL}}">{{.Label}}{{if .Arrow}} <span class="arrow" aria-hidden="true">{{.Arrow}}</span>{{end}}</a>{{else}}{{.Label}}{{end}}</th>{{end}}{{end}}{{end}}
 
 {{define "sortbar"}}<div class="kindbar"><span>Sort by</span><span class="seg" role="group" aria-label="Sort">{{range .Heads}}{{if .URL}}<a href="{{.URL}}"{{if .Aria}} class="on" aria-current="true"{{end}}>{{.Label}}{{if .Arrow}} <span class="arrow" aria-hidden="true">{{.Arrow}}</span>{{end}}</a>{{end}}{{end}}</span></div>{{end}}
 

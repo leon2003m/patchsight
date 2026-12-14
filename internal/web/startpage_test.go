@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"patchsight/internal/inventory"
 	"patchsight/internal/store"
@@ -23,10 +24,10 @@ func startEnv(t *testing.T) *env {
 	}
 	os12 := inventory.OS{ID: "debian", Version: "12", Pretty: "Debian GNU/Linux 12 (bookworm)"}
 	err := e.st.ReplaceSnapshot(ctx, []store.HostSnapshot{
-		{Name: "ok1", ZabbixID: "11", OS: os12, Packages: pk("libx"), Upgradable: []inventory.Upgradable{{Name: "libx", Current: "1.0", Candidate: "1.1"}}},
-		{Name: "ok2", ZabbixID: "12", OS: os12, Packages: pk("liby")},
-		{Name: "old1", ZabbixID: "13", OS: inventory.OS{ID: "ubuntu", Version: "24.04", Pretty: "Ubuntu 24.04 LTS"}, Packages: pk("libz"), Stale: []string{"patchsight.dpkg"}},
-		{Name: "new1", ZabbixID: "14", Packages: pk("libn")},
+		{Name: "ok1", ZabbixID: "11", PackagesAt: time.Now(), OS: os12, Packages: pk("libx"), Upgradable: []inventory.Upgradable{{Name: "libx", Current: "1.0", Candidate: "1.1"}}},
+		{Name: "ok2", ZabbixID: "12", PackagesAt: time.Now(), OS: os12, Packages: pk("liby")},
+		{Name: "old1", ZabbixID: "13", PackagesAt: time.Now(), OS: inventory.OS{ID: "ubuntu", Version: "24.04", Pretty: "Ubuntu 24.04 LTS"}, Packages: pk("libz"), Stale: []string{"patchsight.dpkg"}},
+		{Name: "new1", ZabbixID: "14", PackagesAt: time.Now(), Packages: pk("libn")},
 	})
 	if err != nil {
 		t.Fatal(err)

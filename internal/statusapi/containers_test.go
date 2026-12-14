@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"patchsight/internal/inventory"
 	"patchsight/internal/store"
@@ -23,7 +24,7 @@ func TestContainersInStatus(t *testing.T) {
 	ctx := context.Background()
 	d := "sha256:" + strings.Repeat("c", 64)
 	base := func(name string) store.HostSnapshot {
-		return store.HostSnapshot{Name: name, ZabbixID: name, ContainersKnown: true, Lang: &inventory.LangScan{},
+		return store.HostSnapshot{Name: name, ZabbixID: name, PackagesAt: time.Now(), ContainersKnown: true, Lang: &inventory.LangScan{},
 			Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{}}
 	}
 	web1, nodocker := base("web1"), base("nodocker")

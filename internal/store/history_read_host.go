@@ -378,8 +378,12 @@ type HistCVELife struct {
 	ClosedAfter, ClosedAt, FixedTo      *int64
 	Reason                              int
 	Backfilled, Reopened                bool
-	ApprovalID, TaskID                  int64
-	Change                              *HistChangeRef
+	// FixAt is when a fix first existed (nil = none); FixInferred: that time is when PatchSight
+	// inferred the fix from the apt candidates, no scan has confirmed it.
+	FixAt              *int64
+	FixInferred        bool
+	ApprovalID, TaskID int64
+	Change             *HistChangeRef
 }
 
 // HistHostCVE is the Host x CVE answer.
@@ -411,7 +415,7 @@ func (s *Store) HistoryHostCVE(ctx context.Context, sc Scope, host, vuln string)
 		cGap                     int
 	}
 	rows, err := queryAll(ctx, s.db, `SELECT l.id, l.ecosystem, l.gs, l.pkg, l.installed, l.fixed_version, l.opened_after, l.opened_at, l.present_since,
- l.closed_after, l.closed_at, l.fixed_to, COALESCE(l.reason,0), l.flags,
+ l.closed_after, l.closed_at, l.fixed_to, COALESCE(l.reason,0), l.flags, l.fix_at,
  COALESCE(NULLIF(l.approval_id,0), c.approval_id, 0), COALESCE(a.task_id,0),
  COALESCE(c.id,0), COALESCE(c.kind,''), COALESCE(c.name,''), COALESCE(c.old_version,''), COALESCE(c.new_version,''),
  COALESCE(c.window_from,0), COALESCE(c.window_to,0), c.exact_at, COALESCE(c.link,0), COALESCE(c.after_gap,0)
@@ -419,15 +423,16 @@ func (s *Store) HistoryHostCVE(ctx context.Context, sc Scope, host, vuln string)
  LEFT JOIN approvals a ON a.id=COALESCE(NULLIF(l.approval_id,0), c.approval_id, 0)
  WHERE l.vuln_id=?1 AND l.host_id=?2 ORDER BY l.opened_at DESC, l.id DESC`,
 		func(r *sql.Rows, v *row) error {
-			var after, closed, fixedTo sql.NullInt64
+			var after, closed, fixedTo, fixAt sql.NullInt64
 			var flags int
 			if err := r.Scan(&v.LifeID, &v.Ecosystem, &v.Source, &v.Pkg, &v.Installed, &v.FixedVersion, &v.OpenedAfter, &v.OpenedAt, &v.PresentSince,
-				&after, &closed, &fixedTo, &v.Reason, &flags, &v.ApprovalID, &v.TaskID,
+				&after, &closed, &fixedTo, &v.Reason, &flags, &fixAt, &v.ApprovalID, &v.TaskID,
 				&v.chgID, &v.cKind, &v.cName, &v.cOld, &v.cNew, &v.cFrom, &v.cTo, &v.cExact, &v.cLink, &v.cGap); err != nil {
 				return err
 			}
 			v.ClosedAfter, v.ClosedAt, v.FixedTo = nullPtr(after), nullPtr(closed), nullPtr(fixedTo)
 			v.Backfilled, v.Reopened = flags&1 != 0, flags&2 != 0
+			v.FixAt, v.FixInferred = nullPtr(fixAt), flags&lifeFlagFixInferred != 0
 			return nil
 		}, vuln, h.ID)
 	if err != nil {

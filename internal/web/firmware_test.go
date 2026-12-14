@@ -169,10 +169,21 @@ func TestHostPageFirmwareCard(t *testing.T) {
 	}
 	seedFirmware(t, e.st)
 	a := card("host-a")
-	for _, want := range []string{"2.18.1", "7.00", "2.17.1 &rarr; 2.18.1", "PowerEdge R740", `href="/firmware?host=host-a"`} {
+	for _, want := range []string{"2.18.1", "7.00", "recent firmware change", "PowerEdge R740", `href="/firmware?host=host-a"`, `href="/firmware?host=host-a#changes"`} {
 		if !strings.Contains(a, want) && !strings.Contains(a, strings.ReplaceAll(want, "&rarr;", "→")) {
 			t.Errorf("host-a card lacks %q", want)
 		}
+	}
+	// the change history is on the firmware page of the host, not on the overview card
+	if strings.Contains(a, "2.17.1") {
+		t.Error("the overview card lists the change history")
+	}
+	if w := do(e, "GET", "/firmware?host=host-a", hdr("a@x", "patchsight-viewer"), nil); !strings.Contains(w.Body.String(), "2.17.1 &rarr; 2.18.1") {
+		t.Error("the firmware page of the host lacks the change")
+	}
+	// a host filter never shows the changes of another host
+	if w := do(e, "GET", "/firmware?host=host-zz", hdr("a@x", "patchsight-viewer"), nil); strings.Contains(w.Body.String(), "2.17.1 &rarr; 2.18.1") {
+		t.Error("the firmware page of another host shows the changes of host-a")
 	}
 	if c := card("host-c"); !strings.Contains(c, "virtual machine") || strings.Contains(c, "not up to date") {
 		t.Errorf("virtual host card: %s", c)
@@ -203,4 +214,39 @@ func seedFirmwareShots(t testing.TB, st *store.Store, host string) {
 		fwSeedItem("nic", "eno1", "NIC eno1", "pci:14e4", "bnxt_en", "214.0.253.1", ""),
 		fwSeedItem("disk", "nvme0", "NVMe nvme0", "pci:144d", "Dell Express Flash", "1.2.3", ""))
 	rec("host-b.example.test", firmwareSeedAt, fwSeedItem("bios", "bios", "System BIOS/UEFI", "HPE", "ProLiant DL380 Gen10", "U30 v2.50", "2022-01-02"))
+}
+
+// The small, unpaged tables of /firmware (changes, hosts not covered) are sorted by
+// the script: a header row of <th> only, no data-serversort. The time column sorts
+// by the stored time, not by the display text.
+func TestFirmwareSmallTablesSortable(t *testing.T) {
+	t.Parallel()
+	e := setup(t, false)
+	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "host-a", ZabbixID: "1"}, {Name: "host-d", ZabbixID: "4"}}); err != nil {
+		t.Fatal(err)
+	}
+	seedFirmware(t, e.st)
+	body := do(e, "GET", "/firmware", hdr("a@x", "patchsight-viewer"), nil).Body.String()
+	found := map[string]bool{}
+	for _, card := range []string{`id="changes"`, `id="notcovered"`} {
+		i := strings.Index(body, card)
+		if i < 0 {
+			t.Fatalf("%s missing", card)
+		}
+		tb := renderedTable.FindStringSubmatch(body[i:])
+		if tb == nil || strings.Contains(tb[1], "data-serversort") {
+			t.Fatalf("%s: no script-sorted table", card)
+		}
+		row := renderedRow.FindStringSubmatch(tb[2])
+		if row == nil || strings.Contains(row[1], "<td") || len(renderedTH.FindAllStringSubmatch(row[1], -1)) < 2 {
+			t.Errorf("%s: header row is not <th> only", card)
+		}
+		found[card] = true
+	}
+	if i := strings.Index(body, `id="changes"`); !strings.Contains(body[i:], `data-label="Time" data-sort="2026-`) {
+		t.Error("time cell has no data-sort key")
+	}
+	if len(found) != 2 {
+		t.Error("tables not checked")
+	}
 }

@@ -125,6 +125,26 @@ A fact is a short statement about a host, for example `gitlab.public_repos = fal
 | source | `human`. The value `system` exists for later (no checker is built yet). |
 | confirmed by, date, expiry | Set when an admin records the fact. |
 
+- The fact form on the host page has a key list in three groups. Each known key has a plain question as label and the
+  key itself, for example "Is this host reachable from the internet?" (`host.internet_reachable`). The last choice,
+  "Custom key", uses the text field. A custom key follows the key rule above.
+  - Exposure: `host.internet_reachable`, `host.web_ui_public`, `host.internal_only`, `host.behind_proxy`.
+  - Access: `ssh.present`, `ssh.password_login`, `host.untrusted_local_users`.
+  - Applications: `gitlab.public_repos`, `gitlab.public_signup`.
+- The part of a key before the first dot is a product name. The AI hint uses a fact only when that product is a package
+  of the finding. A `host.` key is about the whole host, so it does not match a package. The Go list `store.KnownFacts` holds the known keys. The form and the
+  check of the value both use it.
+- A known key can allow only some values. Today the known keys take `true` or `false`. The form shows them as
+  "Yes" and "No". The form rejects any other
+  value for a known key. A custom key takes any value. The assessment and precondition logic reads any key, so
+  this check is for the form only.
+- A small script (`static/factform.js`) shows only the fields that fit the chosen key: the custom key field for a
+  custom key, and the value list for a known key. It also turns off the days field when "Never expires" is checked.
+- The form works without JavaScript. All fields are visible then. Choose a value in the value list, or leave it and
+  type a value in the text field.
+- "Never expires" records a fact with no expiry. It is valid until an admin revokes or changes it. The table shows
+  "never". The expiry sweep, the check "relies on a fact" and the precondition match treat a missing expiry as
+  not expired. The host report shows an empty `expires_at`.
 - An admin records facts while making an assessment. An admin can revoke or change them later.
 - When a fact changes, is revoked or expires, every assessment that relies on it goes back to
   `under_investigation`. The reason is "fact X changed". A chat alert goes out.

@@ -119,7 +119,7 @@ func startExtraction(ctx context.Context, cfg *config.Config, st, readPool *stor
 		return false, err
 	}
 	timeout := cfg.LLM.Timeout.Duration
-	go func() {
+	goJob(ctx, "precondition-extraction", func(ctx context.Context) {
 		t := time.NewTimer(extractFirstDelay)
 		defer t.Stop()
 		for {
@@ -133,7 +133,7 @@ func startExtraction(ctx context.Context, cfg *config.Config, st, readPool *stor
 			}
 			t.Reset(extractInterval)
 		}
-	}()
+	})
 	log.Info("AI precondition extraction on", "per_pass", extractPerPass, "interval", extractInterval)
 	return true, nil
 }

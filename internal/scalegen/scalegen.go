@@ -33,6 +33,9 @@ type Spec struct {
 	// HostShare is the part of Findings that are host package findings.
 	HostShare float64
 	Seed      int64
+	// ProposalRounds is how many rounds of proposal history SeedProposals runs
+	// (0 = none: every host keeps the one open proposal that SyncProposals made).
+	ProposalRounds int
 }
 
 // ForFindings derives the standard shape: 1.5M findings = 500 hosts, 100k
@@ -333,6 +336,7 @@ func Build(ctx context.Context, st *store.Store, sp Spec, logf func(string, ...a
 	// 4. Snapshot: packages, containers (popular images run on many hosts).
 	imgPop := rand.NewZipf(r, 1.05, 2, zmax(len(imgs)))
 	var snaps []store.HostSnapshot
+	var upgOf [][]inventory.Upgradable // set after the proposal history: apt candidates change what a scan infers
 	used := map[int]bool{}
 	for i, hp := range plans {
 		var ps []inventory.Package
@@ -345,9 +349,23 @@ func Build(ctx context.Context, st *store.Store, sp Spec, logf func(string, ...a
 			ps = append(ps, inventory.Package{Name: pkgName(p), Version: v, Arch: "amd64", SourceName: srcName(p), SourceVersion: v})
 		}
 		m.Packages += len(ps)
+		// apt offers the fixed version of every package that has a fixable CVE at an older build: the fix
+		// plan of a proposal needs these candidates to count a package as installable
+		var upg []inventory.Upgradable
+		for _, p := range hp.pkgs {
+			if v := hp.vers[p]; v < 2 {
+				for _, c := range pkgCVEs[p] {
+					if c.fixed {
+						upg = append(upg, inventory.Upgradable{Name: pkgName(p), Current: ver(p, v), Candidate: ver(p, 2), OriginSuite: "stable-security"})
+						break
+					}
+				}
+			}
+		}
 		sn := store.HostSnapshot{Name: hp.name, ZabbixID: fmt.Sprint(1000 + i), IPs: []string{fmt.Sprintf("10.%d.%d.%d", i%4, i/250, i%250+1)},
 			OS: inventory.OS{ID: "debian", Version: "12", Pretty: "Debian GNU/Linux 12"}, Packages: ps, PackagesAt: time.Now().Add(-time.Hour),
 			Origin: &inventory.Origins{Known: true, Packages: ood}, TenantID: tenantOf(i)}
+		upgOf = append(upgOf, upg)
 		if r.Float64() < 0.7 {
 			sn.ContainersKnown = true
 			for j, nc := 0, 1+r.Intn(7); j < nc; j++ {
@@ -387,6 +405,7 @@ func Build(ctx context.Context, st *store.Store, sp Spec, logf func(string, ...a
 	// 5. Findings per host through SaveScan, proposals through SyncProposals.
 	var scanT, syncT time.Duration
 	scanCPU0 := cpuTime()
+	var seeded []hostPlanFindings
 	for i, hp := range plans {
 		var fs []store.Finding
 		for _, p := range hp.pkgs {
@@ -408,6 +427,9 @@ func Build(ctx context.Context, st *store.Store, sp Spec, logf func(string, ...a
 			return m, err
 		}
 		syncT += time.Since(t)
+		if sp.ProposalRounds > 0 {
+			seeded = append(seeded, hostPlanFindings{name: hp.name, fs: fs})
+		}
 		m.HostFindings += len(fs)
 		if len(fs) > 0 && i == len(plans)/2 {
 			m.TypicalHostScan, m.TypicalHostPkgs = fs, len(hp.pkgs)
@@ -420,6 +442,17 @@ func Build(ctx context.Context, st *store.Store, sp Spec, logf func(string, ...a
 	tm["SaveScan CPU incl. SyncProposals"] = cpuTime() - scanCPU0
 	tm["SyncProposals (sum over hosts)"] = syncT
 	logf("host findings: %d (SaveScan %v, SyncProposals %v)", m.HostFindings, scanT.Round(time.Millisecond), syncT.Round(time.Millisecond))
+	if _, err := SeedProposals(ctx, st, seeded, sp.ProposalRounds, sp.Seed, logf); err != nil {
+		return m, err
+	}
+	if sp.ProposalRounds > 0 {
+		for i := range snaps {
+			snaps[i].Upgradable = upgOf[i]
+		}
+		if err := st.ReplaceSnapshot(ctx, snaps); err != nil {
+			return m, err
+		}
+	}
 	// The stored proposal ranks, which the server's background Refresher keeps in production.
 	t = time.Now()
 	if err := proprank.Ensure(ctx, st, nil, 0); err != nil {

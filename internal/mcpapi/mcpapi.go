@@ -14,12 +14,14 @@ package mcpapi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -70,10 +72,10 @@ type Store interface {
 	ListNonOpenProposalsPageScoped(ctx context.Context, sc store.Scope, limit, offset int) ([]store.Proposal, int, error)
 	GetProposalScoped(ctx context.Context, sc store.Scope, id int64) (store.Proposal, []store.ProposalEvent, bool, error)
 	HostTenantScoped(ctx context.Context, sc store.Scope, host string) (string, bool, error)
-	ListHostsScoped(ctx context.Context, sc store.Scope) ([]store.HostSummary, error)
+	ListHostsPageScoped(ctx context.Context, sc store.Scope, offset, limit int) ([]store.HostSummary, int, error)
 	ListHostNamesScoped(ctx context.Context, sc store.Scope) ([]store.HostSummary, error)
 	InstalledPackagesScoped(ctx context.Context, sc store.Scope, names ...string) ([]store.HostPackage, error)
-	ListFindingsScoped(ctx context.Context, sc store.Scope, host, severity string, limit int) ([]store.Finding, int, error)
+	ListFindingsPageScoped(ctx context.Context, sc store.Scope, host, severity string, limit int) ([]store.Finding, int, error)
 	ListFindingsAfterScoped(ctx context.Context, sc store.Scope, host, severity string, after *store.FindingCursor, limit int) ([]store.Finding, int, error)
 	FixCandidatesScoped(ctx context.Context, sc store.Scope, q store.FixCandidatesQuery) (store.FixCandidates, error)
 	FixHostBatches(ctx context.Context, sc store.Scope, q store.FixCandidatesQuery, yield func(store.FixCandidates) error) error
@@ -115,9 +117,31 @@ type Options struct {
 	AISuggest bool
 	// Rank supplies KEV, EPSS and exposure data to the proposal ranking (nil = none).
 	Rank proprank.Source
+	// RankBackground is the background ranking of the server: with it the tools
+	// read the stored ranks only and never rank in a request (nil = rank now if
+	// needed, as in tests).
+	RankBackground *proprank.Refresher
 	// Now is the clock (nil = time.Now); tests set it.
 	Now func() time.Time
+	// ResourceMetadata, when set, makes the listener serve the OAuth protected
+	// resource metadata (RFC 9728) and name it in the WWW-Authenticate header of
+	// its 401 (nil = off: no well-known path, no header).
+	ResourceMetadata *ResourceMetadata
 }
+
+// ResourceMetadata is the static content of the RFC 9728 document. The values
+// come from the validated config ([mcp.resource_metadata]).
+type ResourceMetadata struct {
+	Resource             string
+	AuthorizationServers []string
+	ScopesSupported      []string
+}
+
+// WellKnownPath is the RFC 9728 well-known path prefix.
+const WellKnownPath = "/.well-known/oauth-protected-resource"
+
+// metadataCacheControl lets a client cache the static document for a short time.
+const metadataCacheControl = "public, max-age=300"
 
 type server struct {
 	o       Options
@@ -163,6 +187,18 @@ func Handler(o Options) (http.Handler, error) {
 		MaxRequestBodyBytes: MaxBodyBytes,
 	})
 	mux := http.NewServeMux()
+	var challenge string // the WWW-Authenticate value of a 401, empty = none
+	if rm := o.ResourceMetadata; rm != nil {
+		doc, paths, metaURL, err := resourceMetadataDoc(rm)
+		if err != nil {
+			return nil, err
+		}
+		challenge = `Bearer resource_metadata="` + metaURL + `"`
+		h := serveResourceMetadata(doc)
+		for _, p := range paths {
+			mux.Handle(p, h)
+		}
+	}
 	mux.HandleFunc(Path, func(w http.ResponseWriter, r *http.Request) {
 		if !s.originOK(r) {
 			s.o.Log.Warn("mcp: origin refused", "origin", r.Header.Get("Origin"))
@@ -172,6 +208,9 @@ func Handler(o Options) (http.Handler, error) {
 		c, status := o.Identify(r)
 		if status != 0 {
 			if status == http.StatusUnauthorized {
+				if challenge != "" {
+					w.Header().Set("WWW-Authenticate", challenge)
+				}
 				http.Error(w, "authentication required", status)
 			} else {
 				http.Error(w, "forbidden", status)
@@ -202,6 +241,58 @@ func Handler(o Options) (http.Handler, error) {
 		sdk.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, c)))
 	})
 	return mux, nil
+}
+
+// resourceMetadataDoc builds the JSON document, the well-known paths to serve
+// it on and its URL. The paths are the bare well-known path and the RFC 9728
+// form with the resource path appended (/.well-known/oauth-protected-resource/mcp
+// for https://host/mcp); the URL uses the second form.
+func resourceMetadataDoc(rm *ResourceMetadata) (doc []byte, paths []string, metaURL string, err error) {
+	u, err := url.Parse(rm.Resource)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" ||
+		strings.ContainsAny(rm.Resource, "\"{}% \\") || len(rm.AuthorizationServers) == 0 {
+		return nil, nil, "", errors.New("mcpapi: invalid resource metadata (want an https resource URL and an authorization server)")
+	}
+	suffix := strings.TrimSuffix(u.Path, "/")
+	paths = []string{WellKnownPath}
+	if suffix != "" {
+		paths = append(paths, WellKnownPath+suffix)
+	}
+	metaURL = u.Scheme + "://" + u.Host + WellKnownPath + suffix
+	v := struct {
+		Resource               string   `json:"resource"`
+		AuthorizationServers   []string `json:"authorization_servers"`
+		ScopesSupported        []string `json:"scopes_supported,omitempty"`
+		BearerMethodsSupported []string `json:"bearer_methods_supported"`
+	}{rm.Resource, rm.AuthorizationServers, rm.ScopesSupported, []string{"header"}}
+	doc, err = json.Marshal(v)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return doc, paths, metaURL, nil
+}
+
+// serveResourceMetadata serves the static document on GET and HEAD. It reads
+// nothing from the request: no identity, no store, no origin check, since the
+// document is public by design (RFC 9728).
+func serveResourceMetadata(doc []byte) http.Handler {
+	length := strconv.Itoa(len(doc))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		h := w.Header()
+		h.Set("Content-Type", "application/json")
+		h.Set("Cache-Control", metadataCacheControl)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Content-Length", length)
+		if r.Method == http.MethodHead {
+			return
+		}
+		_, _ = w.Write(doc)
+	})
 }
 
 // originOK: no Origin header (every MCP client that is not a browser) is fine;

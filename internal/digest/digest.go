@@ -319,7 +319,7 @@ func (d Data) renderOverdue(p func(string, ...any), base string) {
 			}
 		}
 		if o.Total > len(o.Items) {
-			p("  ... and %d more findings: %s", o.Total-len(o.Items), notify.JoinLink(base, "/overdue"))
+			p("  ... and %d more findings: %s", o.Total-len(o.Items), notify.JoinLink(base, "/fix/overdue"))
 		}
 	}
 	p("")
@@ -339,7 +339,7 @@ func (d Data) renderOverdue(p func(string, ...any), base string) {
 		}
 	}
 	if io.Total > len(d.ImageItems) {
-		p("  ... and %d more image findings: %s", io.Total-len(d.ImageItems), notify.JoinLink(base, "/overdue?source=images"))
+		p("  ... and %d more image findings: %s", io.Total-len(d.ImageItems), notify.JoinLink(base, "/fix/overdue?source=images"))
 	}
 }
 
@@ -371,17 +371,51 @@ type Job struct {
 	Log *slog.Logger
 	Now func() time.Time // injectable clock
 
-	mailTries, chatTries int // failed sends in week
-	triesWeek            int64
-	prev                 int // the total of the last digest, kept for the week so that a retry shows the same change
-	prevWeek             int64
+	mem      map[string]store.DigestTry // retry state per channel, when the source cannot keep it
+	pending  map[string]pendingSave     // sent, but the state save failed
+	lost     map[string]int64           // last week reported as lost, per channel
+	prev     int                        // the total of the last digest, kept for the week so that a retry shows the same change
+	prevWeek int64
 }
 
-// maxTries is how often a failing send is repeated in one week.
-const maxTries = 4
+// pendingSave is a sent digest whose state is not saved yet.
+type pendingSave struct {
+	week int64
+	act  int
+}
+
+// TryState keeps the retry state across a restart. *store.Store implements it (through the
+// Source). Without it the state lives in memory only.
+type TryState interface {
+	DigestTry(ctx context.Context, channel string) (store.DigestTry, error)
+	SetDigestTry(ctx context.Context, channel string, t store.DigestTry) error
+	SetDigestLost(ctx context.Context, channel string, week int64) error
+}
+
+// mailChannel is the name of the mail channel in the retry state.
+const mailChannel = "email"
+
+// The wait after a failed send doubles from retryBase up to retryMax. It gives about 6 tries in
+// the first 10 hours and one try every 6 hours after that, until the week ends.
+const (
+	retryBase = 10 * time.Minute
+	retryMax  = 6 * time.Hour
+)
+
+// retryDelay is the wait after the given number of failed sends.
+func retryDelay(tries int) time.Duration {
+	d := retryBase
+	for i := 1; i < tries && d < retryMax; i++ {
+		d *= 2
+	}
+	return min(d, retryMax)
+}
 
 // Week is the number of the UTC week (Monday to Sunday) of t, as in the integrity job.
 func Week(t time.Time) int64 { return (t.UTC().Unix()/86400+3)/7 + 1 }
+
+// WeekStart is the Monday 00:00 UTC of a week number (see Week).
+func WeekStart(w int64) time.Time { return time.Unix(((w-1)*7-3)*86400, 0).UTC() }
 
 // due reports whether the send time of the week of now has come.
 func (j *Job) due(now time.Time) bool {
@@ -393,12 +427,14 @@ func (j *Job) due(now time.Time) bool {
 
 // Tick sends the digest to every channel that is due and has none yet in this week. It
 // reports whether it sent to at least one channel.
+//
+// A failed send is repeated with a growing wait (retryDelay) until the week ends. The failure
+// count is saved (TryState), so a restart does not start again at once. When the week ends with
+// no digest sent, the channel is marked as lost: an error in the log and in the doctor.
 func (j *Job) Tick(ctx context.Context) bool {
 	now := j.Now().UTC()
 	wk := Week(now)
-	if !j.due(now) {
-		return false
-	}
+	j.retrySaves(ctx)
 	mailLast, prev, err := j.Src.DigestState(ctx)
 	if err != nil {
 		j.Log.Error("digest: cannot read the state", "err", err)
@@ -416,24 +452,30 @@ func (j *Job) Tick(ctx context.Context) bool {
 			return false
 		}
 	}
-	if j.triesWeek != wk {
-		j.mailTries, j.chatTries, j.triesWeek = 0, 0, wk
+	if j.Send != nil {
+		j.expire(ctx, mailChannel, mailLast, wk)
+	}
+	if j.Chat != nil {
+		j.expire(ctx, chatChannel, chatLast, wk)
+	}
+	if !j.due(now) {
+		return false
 	}
 	if j.prevWeek != wk {
 		j.prev, j.prevWeek = prev, wk
 	}
 	prev = j.prev
-	mailDue := j.Send != nil && mailLast < wk && j.mailTries < maxTries
-	chatDue := j.Chat != nil && chatLast < wk && j.chatTries < maxTries
+	mailDue := j.Send != nil && mailLast < wk && j.retryDue(ctx, mailChannel, wk, now)
+	chatDue := j.Chat != nil && chatLast < wk && j.retryDue(ctx, chatChannel, wk, now)
 	if !mailDue && !chatDue {
 		return false
 	}
 	failAll := func() {
 		if mailDue {
-			j.mailTries++
+			j.failed(ctx, mailChannel, wk, now)
 		}
 		if chatDue {
-			j.chatTries++
+			j.failed(ctx, chatChannel, wk, now)
 		}
 	}
 	d, err := Build(ctx, j.Src, now, prev, j.Top)
@@ -445,8 +487,8 @@ func (j *Job) Tick(ctx context.Context) bool {
 	if j.SLA != nil {
 		osrc, ok := j.Src.(OverdueSource)
 		if !ok {
-			j.mailTries, j.chatTries = maxTries, maxTries
 			j.Log.Error("digest: the source cannot read overdue findings")
+			failAll()
 			return false
 		}
 		if err := d.AddOverdue(ctx, osrc, *j.SLA, j.Top); err != nil {
@@ -459,24 +501,18 @@ func (j *Job) Tick(ctx context.Context) bool {
 	if mailDue {
 		subject, body := d.Render(j.PublicURL)
 		if err := j.Send.SendText(ctx, subject, body); err != nil {
-			j.mailTries++
-			j.Log.Error("digest: send failed", "channel", "email", "err", err, "attempt", j.mailTries)
+			j.failed(ctx, mailChannel, wk, now)
+			j.Log.Error("digest: send failed", "channel", "email", "err", err, "attempt", j.tries(ctx, mailChannel).Tries)
 		} else {
 			sent = true
-			if err := j.Src.SetDigestState(ctx, wk, d.ActNow); err != nil {
-				// The mail is out. Do not send it again in this process.
-				j.mailTries = maxTries
-				j.Log.Error("digest: sent, but the state could not be saved", "channel", "email", "err", err)
-			} else {
-				j.Log.Info("weekly digest sent", "channel", "email", "week", wk, "act_now", d.ActNow)
-			}
+			j.saved(ctx, mailChannel, wk, d.ActNow, d.ActNow)
 		}
 	}
 	if chatDue {
 		title, text, link := d.RenderChat(j.PublicURL)
 		if err := j.Chat.Send(ctx, notify.Message{Title: title, Text: text, Link: link, Severity: notify.SevInfo}); err != nil {
-			j.chatTries++
-			j.Log.Error("digest: send failed", "channel", "matrix", "err", err, "attempt", j.chatTries)
+			j.failed(ctx, chatChannel, wk, now)
+			j.Log.Error("digest: send failed", "channel", "matrix", "err", err, "attempt", j.tries(ctx, chatChannel).Tries)
 		} else {
 			sent = true
 			// The mail channel saves the act-now total. Without it the chat channel does.
@@ -484,15 +520,117 @@ func (j *Job) Tick(ctx context.Context) bool {
 			if j.Send == nil {
 				act = d.ActNow
 			}
-			if err := j.Src.(ChannelState).SetDigestChannelWeek(ctx, chatChannel, wk, act); err != nil {
-				j.chatTries = maxTries
-				j.Log.Error("digest: sent, but the state could not be saved", "channel", "matrix", "err", err)
-			} else {
-				j.Log.Info("weekly digest sent", "channel", "matrix", "week", wk, "act_now", d.ActNow)
-			}
+			j.saved(ctx, chatChannel, wk, act, d.ActNow)
 		}
 	}
 	return sent
+}
+
+// saved records a sent digest. The message is out, so a failed save must never lead to a second
+// send in this process: the save is kept as pending and repeated at every tick (retrySaves).
+// Only a restart before the save works can send the week again; that duplicate is accepted
+// because a lost digest is worse.
+func (j *Job) saved(ctx context.Context, ch string, wk int64, act, shown int) {
+	if j.tries(ctx, ch).Tries > 0 {
+		j.setTries(ctx, ch, store.DigestTry{}) // the failures are over
+	}
+	if err := j.saveState(ctx, ch, wk, act); err != nil {
+		if j.pending == nil {
+			j.pending = map[string]pendingSave{}
+		}
+		j.pending[ch] = pendingSave{week: wk, act: act}
+		j.Log.Error("digest: sent, but the state could not be saved; the save is repeated", "channel", ch, "err", err)
+		return
+	}
+	j.Log.Info("weekly digest sent", "channel", ch, "week", wk, "act_now", shown)
+}
+
+// saveState writes the sent week of one channel.
+func (j *Job) saveState(ctx context.Context, ch string, wk int64, act int) error {
+	if ch == mailChannel {
+		return j.Src.SetDigestState(ctx, wk, act)
+	}
+	return j.Src.(ChannelState).SetDigestChannelWeek(ctx, chatChannel, wk, act)
+}
+
+// retrySaves repeats the state saves that failed after a successful send.
+func (j *Job) retrySaves(ctx context.Context) {
+	for ch, p := range j.pending {
+		if err := j.saveState(ctx, ch, p.week, p.act); err != nil {
+			j.Log.Warn("digest: the state save is still failing", "channel", ch, "err", err)
+			continue
+		}
+		delete(j.pending, ch)
+		j.Log.Info("digest: the state was saved after a retry", "channel", ch, "week", p.week)
+	}
+}
+
+// tries returns the retry state of a channel: the saved one, or the one in memory when it is
+// newer (a save may have failed).
+func (j *Job) tries(ctx context.Context, ch string) store.DigestTry {
+	t := j.mem[ch]
+	if ts, ok := j.Src.(TryState); ok {
+		p, err := ts.DigestTry(ctx, ch)
+		if err != nil {
+			j.Log.Warn("digest: cannot read the retry state", "channel", ch, "err", err)
+		} else if p.Week > t.Week || p.Week == t.Week && p.Tries >= t.Tries {
+			t = p
+		}
+	}
+	return t
+}
+
+func (j *Job) setTries(ctx context.Context, ch string, t store.DigestTry) {
+	if j.mem == nil {
+		j.mem = map[string]store.DigestTry{}
+	}
+	j.mem[ch] = t
+	if ts, ok := j.Src.(TryState); ok {
+		if err := ts.SetDigestTry(ctx, ch, t); err != nil {
+			j.Log.Warn("digest: cannot save the retry state", "channel", ch, "err", err)
+		}
+	}
+}
+
+// retryDue reports whether a send to the channel may be tried now: it never failed in this week,
+// or the wait after the last failure is over.
+func (j *Job) retryDue(ctx context.Context, ch string, wk int64, now time.Time) bool {
+	if _, waiting := j.pending[ch]; waiting {
+		return false // sent already, only the save is open
+	}
+	t := j.tries(ctx, ch)
+	return t.Week != wk || t.Tries == 0 || !now.Before(t.Last.Add(retryDelay(t.Tries)))
+}
+
+// failed counts one failed send of the week and saves it.
+func (j *Job) failed(ctx context.Context, ch string, wk int64, now time.Time) {
+	t := j.tries(ctx, ch)
+	if t.Week != wk {
+		t = store.DigestTry{Week: wk}
+	}
+	t.Tries++
+	t.Last = now
+	j.setTries(ctx, ch, t)
+}
+
+// expire marks the digest of an earlier week as lost when it failed to the end of that week
+// and was never sent. It logs this once.
+func (j *Job) expire(ctx context.Context, ch string, sentWeek, wk int64) {
+	t := j.tries(ctx, ch)
+	if t.Week == 0 || t.Week >= wk || sentWeek >= t.Week || j.lost[ch] >= t.Week {
+		return
+	}
+	if j.lost == nil {
+		j.lost = map[string]int64{}
+	}
+	j.lost[ch] = t.Week
+	j.Log.Error("digest: gave up, the digest of the week was never sent", "channel", ch, "week", t.Week, "failed_tries", t.Tries)
+	if ts, ok := j.Src.(TryState); ok {
+		if err := ts.SetDigestLost(ctx, ch, t.Week); err != nil {
+			j.Log.Warn("digest: cannot save the lost week", "channel", ch, "err", err)
+		}
+	}
+	j.setTries(ctx, ch, store.DigestTry{})
 }
 
 // Run ticks every interval until ctx ends. The first tick is after one minute.

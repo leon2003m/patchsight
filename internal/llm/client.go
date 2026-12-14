@@ -177,3 +177,6 @@ func (c *Client) Chat(ctx context.Context, system, user, schemaName string, sche
 	}
 	return ch.Message.Content, nil
 }
+
+// Model returns the model name that the client sends (for the record of an analysis).
+func (c *Client) Model() string { return c.model }

@@ -258,6 +258,8 @@ The host page shows the reason. The status API has `scan_state: failed`.
 
 - A host is rescanned when its package set or the database changed. PatchSight checks this every minute.
 - A host is also rescanned at least every `scan_interval`.
+- After a start, the first scan pass waits `scan_start_delay`. The default is `3m`. The value `0s` starts at once.
+- Only one Trivy process runs at a time. Host scans and image scans take turns.
 - One failing host does not stop the other hosts.
 
 ### The `/vulns` page
@@ -545,7 +547,7 @@ An old report that lists no finding is no evidence. The image shows as **not in 
 
 In all other cases the image stays "not scanned / scan failing", with the reason and the original pull error. It is never clean. Reasons: scan not finished, no report (404), empty, wrong digest, network error, HTTP 5xx, access refused. These real failures log at ERROR.
 
-One reason has its own state. If Harbor answers 404 for the artifact of the digest, the digest is not in the registry any more. Typically it left the proxy cache. Before PatchSight decides this, it looks in the artifact list for an index that lists the digest as a platform child. It uses the report of that index (an old report is marked, see above). The same is true for the report of the platform child of an index. A stale or empty result for one of these digests never hides a 404 for the scanned digest. If the index has more than one platform, Harbor reports the platforms together, so the report can include findings of other platforms. A false alarm is better than a missed vulnerability, so the report is used, and the source text of the image says so. Harbor can never scan a digest without an artifact or index. The image shows as **not in registry**, with the hint "Image not in the registry (built locally, or removed from the registry): push it to a scanned registry or redeploy the container on a registry image". The container is not covered and never clean. These old images are often the most vulnerable ones. The coverage note on `/vulns` counts them apart. PatchSight tries such a digest again after 24 hours. A 404 for the report of an artifact that exists is not this state: it stays a scan failure.
+One reason has its own state. If Harbor answers 404 for the artifact of the digest, the digest is not in the registry any more. Typically it left the proxy cache. Before PatchSight decides this, it looks in the artifact list for an index that lists the digest as a platform child. It uses the report of that index (an old report is marked, see above). The same is true for the report of the platform child of an index. A stale or empty result for one of these digests never hides a 404 for the scanned digest. If the index has more than one platform, Harbor reports the platforms together, so the report can include findings of other platforms. A false alarm is better than a missed vulnerability, so the report is used, and the source text of the image says so. Harbor can never scan a digest without an artifact or index. The image shows as **not in registry**, with the hint "Image not in the registry: push it to a scanned registry or redeploy the container on a registry image". The container is not covered and never clean. These old images are often the most vulnerable ones. The coverage note on `/vulns` counts them apart. PatchSight tries such a digest again after 24 hours. A 404 for the report of an artifact that exists is not this state: it stays a scan failure.
 
 If Harbor's own scan of the artifact (or of a child or index hop) ended with the status `Error`, `Failed` or `Stopped`, the image stays not scanned and never clean. It is not the "not in registry" state, because the artifact exists. The reason reads "Harbor's own scan of <digest> failed (status Error): not scanned". PatchSight logs WARN, not ERROR, asks Harbor to scan the artifact again, and writes the result in one INFO line. A scan that is still pending or running keeps the old behavior.
 
@@ -578,17 +580,18 @@ to a host, never pulls such an image and never copies files out of a container. 
 container is **not covered**. It is never clean.
 
 - Without a registry digest, the container shows "not scanned" with the reason "no registry digest: image not in a
-  registry (built locally or never pulled), so it is not scanned".
+  registry, so it is not scanned".
 - Docker with the containerd image store gives a local image a digest that looks like the digest of a pulled image.
   The registry then answers "not found". The container shows **not in registry** with the hint "Image not in the
-  registry (built locally, or removed from the registry): push it to a scanned registry or redeploy the container on
+  registry: push it to a scanned registry or redeploy the container on
   a registry image".
 
 To cover such a container, push its image to a registry that PatchSight scans (`[images] registries`), and run the
 container from that image.
 
-Versions before this change read the OS packages of local images with the item `patchsight.docker.image.pkgs`. The
-agent no longer sends this item. Old values expire, and the containers then show the reasons above.
+Older versions read the OS packages of local images with the item `patchsight.docker.image.pkgs`. The agent does
+not send this item, and PatchSight does not read it. After the next inventory refresh, the containers show the
+reasons above.
 
 ### Limits
 
@@ -628,6 +631,33 @@ The server cannot see the `#anchor` part of a link, so an old bookmark such as `
 ### A new host with an old name
 
 Assessments, host facts, fix proposals and confirmations of a host are stored with the Zabbix host id of the host. When a Zabbix host is deleted and a new one gets the same name, the new host is a different machine. It gets none of these decisions: its findings are open again, its facts are unknown, and an open proposal of the old host is dismissed ("host was replaced by a different Zabbix host"). This also applies when the new host is in another tenant. PatchSight keeps the old rows for the audit trail under the retired name `name#z<old id>` (`name#unbound` when the old id is not known). The confirmation list of the old tenant shows them with this name. The audit log has one `host_replaced` entry with the counts. A host that keeps its Zabbix id keeps its decisions, also when it was missing from some snapshots. Migration 0176 adds the column `zabbix_id` and fills it from the current host or from the patch history of the name.
+
+### Retiring and purging hosts
+
+PatchSight reads only the monitored hosts of Zabbix. A host that you disable in Zabbix is retired, the same as a host that you delete in Zabbix. Its live data (packages, findings, containers, proposals) goes at the next inventory. Its patch history stays, and the history page shows "This host is missing from the inventory since" with the date. To get the host back, enable it in Zabbix again.
+
+The patch history of a retired host stays until the history retention deletes it. To delete all data of a retired host at once, use the purge:
+
+1. Open the history page of the host (`/hosts/{name}/history`).
+2. Open "Purge this host". The section shows only to an admin of the tenant of the host, and only when the host is missing from the Zabbix inventory.
+3. Type the host name and click "Purge all data of this host".
+
+The request is `POST /hosts/{name}/purge` with the field `confirm_name`. The rules are:
+
+- Only an admin of the tenant of the host can purge. Another user gets "403 forbidden". A host outside the scope of the user gives "404 not found".
+- A host that is still in the Zabbix inventory (by name or by Zabbix id) is refused with "409 conflict". Delete or disable it in Zabbix first.
+- When the typed name is not the host name, nothing is deleted ("400 bad request").
+
+The purge deletes every row of the host in every table: the patch history (package changes, finding lifecycle, host events, container deployments, daily and weekly activity, daily counts of the host), the live tables, assessments, host facts, proposals with their feedback and approvals, confirmations, firmware, kernel modules and crypto data. It also deletes the rows that a host replacement kept under the retired name `name#z<id>`. A current host with the same name and another Zabbix id keeps its data. The large history tables are deleted in batches of 5000 rows, each in its own transaction, so the database is not locked for a long time. The last transaction deletes the rest and writes one `host_purged` entry in the audit log. The entry has the user, the host name, the Zabbix id, the tenant and the number of deleted rows for each table.
+
+The purge keeps these data:
+
+- The audit log. The entries of the host stay, because the audit chain must stay complete.
+- Shared rows: container image digests that another host also used, and the CVE data. A digest that no other host uses is retired.
+- The fleet totals of past days (`daily_counts`) stay, but the purge subtracts the counts of the host. So the totals stay equal to the sum of the remaining hosts. The trend charts of past days change by the share of the host.
+- The number of the host in `host_ids` is never used again.
+
+The purge refreshes the derived data in the same transaction: the sort keys and the crypto roll-up directly, the CVE totals and the proposal list through their SQL triggers. The purge finds the host through the table `hist_hosts`. PatchSight fills this table also when `[history]` is off, so the purge works in both cases.
 
 ## Not covered by the CVE scan
 
@@ -840,10 +870,67 @@ This check proves only that the repository claims the name. The owner of the rep
 
 With `update_check = true`, PatchSight reads for each mapped repository (from config or confirmed) the latest release. The release must be neither a draft nor a prerelease. PatchSight takes the highest such version. Without releases, it takes the highest stable version-like tag.
 
-- The "Software" tab of the host page shows "Update available: X (installed Y)" with a link to the release page. If the version is `unknown`, it shows only "latest: X".
-- One chat line goes out for each application and new version, with the number of hosts behind it. It goes to the global targets. It also goes to each tenant's targets, counted from their own hosts only. PatchSight sends it once (it stores the state).
+- Each update has one category:
+  - **Security release**: a release after the installed version fixes a known advisory of the application. The CVE scanner owns the alert. The notice only labels the release.
+  - **Feature release**: the major or minor part of the version goes up. A calendar version such as `2024.10` counts by its first two parts.
+  - **Bug-fix release**: only the patch part goes up.
+  - If PatchSight cannot compare the versions, the update has no category.
+- The "Software" tab of the host page shows a chip with the category and "Update available: X (installed Y)" with a link to the release page for a feature or security release. A bug-fix release is only a collapsed line. If the version is `unknown`, it shows only "latest: X".
+- The page "Application updates" (`/app-updates`) lists the applications with a feature or security release. You can sort each column. Applications that are only behind by bug-fix releases are in a collapsed block.
+- These notices cover applications only. They do not cover operating-system packages or language libraries. The main software of a host (next section) uses the same categories and the same filter.
+- One chat line goes out for each application and new version, with the number of hosts behind it. It is sent only for a feature or a security release. A bug-fix release is never announced. If a release of the same major and minor version was announced before, a later bug-fix release is silent. It goes to the global targets. It also goes to each tenant's targets, counted from their own hosts only. PatchSight sends it once (it stores the state).
 - **Update notices are not security findings.** They are shown apart from findings and coverage. They change neither.
+
+#### Labels from the release notes
+
+The version number is not a good guide. Authors write release notes in their own way. So PatchSight reads the real release notes with the local AI. The local AI is the `[llm]` endpoint. Without `[llm]`, PatchSight uses the version number only.
+
+- A release has **labels** (flags), not one category: *security*, *feature*, *bug fix* and *breaking*. A release can have several labels. A release can be *security* and *feature* at the same time.
+- PatchSight reads the notes of **every** release between the installed version and the latest one. It takes them from the GitHub releases list. This is the same request as the release check. A tag without a release has no notes. The page then says "No release notes".
+- For each label the AI gives 1 to 3 quotes. PatchSight checks that each quote is in the notes. Case and spaces do not count. A label **without a verified quote is dropped**. The only exception is *security*. A *security* label without a verified quote stays and is marked "unverified". A false alarm is better than a missed vulnerability.
+- Advisory data is a hard signal. If an advisory fix version is between the installed version and the latest one, the label *security* is always set. The AI can add labels. It can never remove this one.
+- The notes are untrusted text. PatchSight cuts them to 12000 characters and gives them to the AI as data only. The AI cannot do anything: its text is only shown, and PatchSight escapes it. The AI uses the same budget as all other AI uses (`max_requests_per_hour`, `quiet_hours`).
+- PatchSight analyses each release **once**. It stores the labels, the summary, the quotes, the model, the time and a hash of the notes (table `release_notes`, migration `0181`). It analyses the release again only when the hash of the notes changes. New releases wait in a queue. PatchSight works through the queue inside the AI budget.
+- While a release is not analysed yet, or when the AI is off or fails, PatchSight shows the old result from the version number. The page says "by version number, notes not analysed yet". The page never shows an empty or "clean" state. If the AI budget is used up, the chat notice waits for the analysis. If the analysis fails, the notice uses the version number.
+- The Software tab and the page "Application updates" show a chip for each label, a summary of at most 2 lines about the new features, and a closed block "Why". The block shows the quotes and where each label comes from: advisory data, AI (release notes) or version number.
+- The announce rule did not change: PatchSight announces when *security* **or** *feature* is set. A release with only *bug fix* (with or without *breaking*) is quiet. It is shown on the host page only. *Breaking* is shown as a chip and in the notice. The chat notice has the labels in the title and the summary in the text.
+- The code uses a small interface (`llm.NotesAnalyzer`: notes text in, labels, quotes and summary out). Only the LLM backend exists now. Another backend, for example a small local classifier, can replace it later.
 - Each check is bounded. There is a cap for each round. GitHub rate limits pause the round. A token raises the limit.
+
+### Main software of a host
+
+The update notices above cover PHP applications. The same notices also cover the **main software** of a host: the application that the host is for. An admin decides what the main software is. PatchSight only suggests candidates. These notices need `update_check = true`.
+
+Five cases exist. All cases use the same categories (security, feature, bug-fix release) and the same filter. Only a feature or a security release is announced.
+
+| Case | Candidate found from | Installed version | Release source |
+|------|----------------------|-------------------|----------------|
+| PHP application (composer) | the PHP inventory | the composer version | the confirmed GitHub repository (see above) |
+| Git checkout (for example `/opt/mailcow-dockerized`) | the Zabbix item `patchsight.git.checkouts` | the tag from `git describe --tags` | the GitHub repository of the remote, after an admin confirms it |
+| Container image | the container list (`patchsight.docker.containers`) | the image tag, if it is a version | a GitHub repository. PatchSight only suggests it |
+| Vendor package (for example `graylog-server`) | the packages that do not come from the distribution archive | the package version, without epoch and distribution revision | the candidate of the package manager. An admin can add a GitHub repository |
+| Binary or archive (for example AdGuardHome in `/opt`) | none: no detection | the version that the admin types | the GitHub repository that the admin types |
+
+How an admin works with it:
+
+- Open the "Software" tab of the host page. The section "Main software of this host and its new releases" lists the detected candidates. It also lists the confirmed entries.
+- A candidate counts for nothing until a global admin presses "This is the main software". The admin can change the suggested repository before. The entry and the confirmation are audited.
+- Only a confirmed entry is checked and announced. PatchSight reads one repository with one request, and it spreads the checks over time, as for the PHP applications. Without a token, GitHub allows 60 requests an hour.
+- The decision is global like the repository mappings. So a tenant admin cannot confirm. A tenant user sees only the entries of their own hosts.
+- The page "Application updates" (`/app-updates`) lists all cases in one table. The column "Type" tells the case.
+
+Rules for each case:
+
+- **Git checkout.** The agent script `pw-git-checkouts.sh` searches only the directories that the admin set (default `/opt` and `/srv`, at most 3 levels deep, at most 50 results). The remote URL has no user name and no password: the script removes them and PatchSight removes them again. If HEAD is after the tag, the page says so. A tag that is not a version number (for example `2024-12`) is shown, but PatchSight cannot compare it. It gives no notice.
+- **Container image.** A tag counts as a version only if it has a major and a minor part (`1.119.0`, `v26.0`). `latest`, `stable`, a branch name, a major-only tag (`16`) and a digest reference do not count. A build suffix such as `-alpine` or `-bookworm-slim` is removed. A suggested repository comes from the image label `org.opencontainers.image.source`, or from the image name (`ghcr.io/<owner>/<repo>`, `docker.io/<org>/<name>`). A suggestion from the name is a guess. An official image without an organisation gets no suggestion.
+- **Vendor package.** The category is *security* if the package has an open finding that a version up to the candidate fixes. Without a repository, PatchSight sets the category from the version number only (major or minor part up = feature, later part up = bug-fix). The page and the notice say "by version number only". With a repository, the latest release of the repository is the base.
+- **Binary or archive.** PatchSight does not run the file and does not collect anything for it. The page shows the date on which the admin confirmed the version. Change the version after you update the software.
+
+Limits:
+
+- For a git checkout, a container image and a manual entry, no advisory data exists: the advisory data of a repository is read for PHP applications only. The label *security* for these entries can only come from the release notes (see "Labels from the release notes").
+- PatchSight cannot compare a calendar tag with letters (for example `2025-01a`). It shows the entry and gives no notice.
+- The read-only rule stays: no button on these pages updates or patches a host.
 
 ## Fleet-wide package and container inventory (`/packages`, `/containers`)
 
@@ -1141,7 +1228,7 @@ Type `patchsight chatbot -config config.toml`, or use `deploy/compose.chatbot.ya
 
 The bot is physically unable to change anything. So text that it reads cannot make it change anything.
 
-1. It is a **separate process** (its own container). It is not part of `patchsight serve`. No web UI, collector, notifier, rollout or approval code runs in it.
+1. It is a **separate process** (its own container). It is not part of the main PatchSight process. No web UI, collector, notifier, rollout or approval code runs in it.
 2. It opens the SQLite database **read-only** (`mode=ro` plus `PRAGMA query_only`). It never migrates the database and never opens a write handle. In the compose file the data volume is mounted `:ro`. Its own state (sync position, NVD cache and article cache) is a separate file in `chatbot.state_dir`.
 3. It reads **only three secrets**: the Matrix bot token, the optional LLM API key and the optional NVD key. It never loads the Semaphore, audit, Zabbix, registry or webhook secrets, even if they are in the shared config file (tests check this). The compose file mounts none of them.
 4. Article fetching follows strict rules:
@@ -1259,6 +1346,24 @@ Rules:
 - If a CVE is left, the proposal becomes `still_vulnerable` with the CVEs named. PatchSight does not retry silently. A new proposal appears only for different fixable CVEs.
 - Every state change is written to the proposal history and the audit log.
 - `proposals.ai_summary` is a nullable, display-only column. "Nullable" means it can be empty. PatchSight renders it escaped.
+
+## What is new in PatchSight (`/whats-new`)
+
+The page `/whats-new` shows the change log of the PatchSight build that runs now. Each user with the viewer role can open it. The footer has a link to it.
+
+- The text is `CHANGELOG.md`. The build embeds it, so the page always matches the running binary. The file `changelog.go` in the repository root does this (`go:embed` cannot read a parent folder, so the package next to the file embeds it).
+- Newest version first. "In this build" is the `[Unreleased]` part. A long entry shows a fold for the rest. Old versions are folded.
+- The page knows a small part of Markdown: headings, list items, `code`, **bold** and links. All other text is escaped. Raw HTML does not pass. A link works only with `http://`, `https://` or a path on the same site.
+
+### The update bar
+
+After an update, a user sees one bar: "PatchSight was updated. See what's new (N changes)".
+
+- N counts the entries "Added" and "Changed" that this browser has not seen. Entries "Fixed" do not show the bar. The page still lists them.
+- PatchSight compares a fingerprint of each entry text, not a version number. A new build shows the bar when an entry is new or its text changed. This also works for commit builds.
+- The bar goes away when the user opens `/whats-new` or presses "Dismiss". Dismiss is a POST with the CSRF token.
+- PatchSight keeps what the browser has seen in the cookie `pw_wn_seen`. There is no per-user table. A new browser, or a browser without the cookie, gets no bar on its first page. Another browser of the same user shows the bar again.
+- The bar is only in the HTML pages of the web UI. The API, MCP and Zabbix status requests never get it.
 
 ## Security notes
 

@@ -18,7 +18,7 @@ func TestVerifyCopyIsPrivate(t *testing.T) {
 	s, err := Open(filepath.Join(dir, "v.db"))
 	must(t, err)
 	defer s.Close()
-	path, cleanup, err := s.vacuumCopy(context.Background(), dir)
+	path, cleanup, err := s.vacuumCopy(context.Background(), dir, VerifyCopyPrefix)
 	must(t, err)
 	fi, err := os.Stat(path)
 	must(t, err)

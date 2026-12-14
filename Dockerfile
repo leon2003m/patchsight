@@ -24,6 +24,7 @@ FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY vendor ./vendor
+COPY changelog.go CHANGELOG.md ./
 COPY cmd ./cmd
 COPY internal ./internal
 # VERSION (release or commit) is shown as app_version in the diagnostics log.

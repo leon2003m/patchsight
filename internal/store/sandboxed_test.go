@@ -3,13 +3,14 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"patchsight/internal/inventory"
 )
 
 // fullHost is a snapshot with every older source delivered and empty: coverage is clean without the sandboxed source.
 func fullHost(name, id string) HostSnapshot {
-	return HostSnapshot{Name: name, ZabbixID: id, Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{},
+	return HostSnapshot{Name: name, ZabbixID: id, PackagesAt: time.Now(), Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{},
 		Procs: &inventory.Result[string]{}, ContainersKnown: true, Lang: &inventory.LangScan{}}
 }
 

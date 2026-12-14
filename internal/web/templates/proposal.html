@@ -1,11 +1,11 @@
 {{define "playbook"}}{{if .}}<div class="playbook playbook-{{.Kind}}">
-{{if eq .Kind "fits"}}{{range .Entries}}<p>{{if $.Mitigation}}Mitigation via{{else}}Roll out via{{end}} Semaphore template <code>{{.Name}}</code> (#{{.ID}}, playbook <code>{{.Playbook}}</code>), checked {{$.Age}}.{{if .Link}} <a href="{{.Link}}" rel="noreferrer noopener">Open in Semaphore</a>{{end}}</p>
+{{if eq .Kind "fits"}}{{range .Entries}}<p>{{if $.Repo}}{{if $.Mitigation}}Mitigation playbook{{else}}Playbook{{end}} <code>{{.Playbook}}</code> (catalog entry <code>{{.Name}}</code>) is in the Git repository, checked {{$.Age}}. PatchSight does not start it.{{else}}{{if $.Mitigation}}Mitigation via{{else}}Roll out via{{end}} Semaphore template <code>{{.Name}}</code> (#{{.ID}}, playbook <code>{{.Playbook}}</code>), checked {{$.Age}}.{{end}}{{if .Link}} <a href="{{.Link}}" rel="noreferrer noopener">Open in Semaphore</a>{{end}}</p>
 {{end}}
 {{else if eq .Kind "none"}}{{if .Mitigation}}<p>No mitigation playbook in the Semaphore project. A playbook must be written, reviewed and merged into the playbook repo first.</p>
 {{else}}<p>No fitting playbook: roll out by hand.</p>{{end}}
-{{else if eq .Kind "unchecked"}}<p>Not checked since {{if .Age}}{{.Age}}{{else}}start{{end}}: whether a Semaphore playbook fits is unknown{{if .Err}} ({{.Err}}){{end}}.</p>
+{{else if eq .Kind "unchecked"}}<p>Not checked since {{if .Age}}{{.Age}}{{else}}start{{end}}: whether a {{if .Repo}}repository{{else}}Semaphore{{end}} playbook fits is unknown{{if .Err}} ({{.Err}}){{end}}.</p>
 {{else}}<p>No fitting playbook: roll out by hand.</p>
-<ul>{{range .Entries}}<li>Template <code>{{.Name}}</code> (#{{.ID}}): {{if .Actual}}runs <code>{{.Actual}}</code> instead of the configured <code>{{.Playbook}}</code>, not suggested{{else}}configured template is missing in Semaphore{{end}}.</li>{{end}}</ul>
+<ul>{{range .Entries}}<li>{{if $.Repo}}Catalog entry <code>{{.Name}}</code>: playbook <code>{{.Playbook}}</code> is not in the Git repository.{{else}}Template <code>{{.Name}}</code> (#{{.ID}}): {{if .Actual}}runs <code>{{.Actual}}</code> instead of the configured <code>{{.Playbook}}</code>, not suggested{{else}}configured template is missing in Semaphore{{end}}.{{end}}</li>{{end}}</ul>
 {{end}}</div>{{end}}{{end}}
 
 {{define "content"}}

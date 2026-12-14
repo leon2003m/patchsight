@@ -1,0 +1,22 @@
+{{define "content"}}{{with .Unmanaged}}
+<div class="note warn"><strong>These files and programs are NOT scanned for CVEs.</strong> They were found outside the package manager, so PatchSight has no package name or version to match against vulnerability data. They are <strong>not covered</strong>: a list here means unknown, and an empty list never means clean. Check them by hand or bring them under the package manager.</div>
+<form method="get" action="/unmanaged" class="filter">
+<label>File or program <input name="q" value="{{.Query}}" maxlength="100" size="30" placeholder="/opt/app"></label>
+{{if .Kind}}<input type="hidden" name="kind" value="{{.Kind}}">{{end}}
+{{range .List.Sticky}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+<button type="submit">Search</button>
+</form>
+<div class="kindbar"><span>Kind</span><div class="seg" role="group" aria-label="Kind filter"><a href="{{.All}}"{{if not .Kind}} class="on" aria-current="true"{{end}}>All <span class="tb">{{add .Page.Files .Page.Procs}}</span></a><a href="{{.Files}}"{{if eq .Kind "file"}} class="on" aria-current="true"{{end}}>Files <span class="tb">{{.Page.Files}}</span></a><a href="{{.Procs}}"{{if eq .Kind "process"}} class="on" aria-current="true"{{end}}>Programs <span class="tb">{{.Page.Procs}}</span></a></div></div>
+{{if .HostsUnknown}}<div class="note warn"><strong>{{.HostsUnknown}} host{{if ne .HostsUnknown 1}}s{{end}} delivered neither the list of files nor the list of programs</strong>, so nothing is known about them. They are not in the numbers below. {{.HostsKnown}} host{{if ne .HostsKnown 1}}s{{end}} delivered at least one list.</div>{{end}}
+<section class="card"><div class="ch"><h2>Found outside the package manager</h2><span class="cnt">{{.Page.Total}} item{{if ne .Page.Total 1}}s{{end}}{{if or .Query .Kind}} match{{end}}</span></div>
+{{if .Rows}}<div class="pagebar">{{template "pagesize" .List}}{{template "pager" .List}}</div>
+<div class="tw"><table class="compact" data-serversort>
+<tr>{{template "sorthead" .List}}</tr>
+{{range .Rows}}<tr><td class="lead wr mono" data-label="File or program">{{.Path}}</td><td data-label="Kind">{{.KindLabel}}</td><td class="num" data-label="Hosts">{{.NHosts}}</td>
+<td class="hostlist wr" data-label="Where">{{range $i, $h := .Hosts}}{{if $i}}, {{end}}<a href="{{$h.URL}}" title="Open the Software tab of {{$h.Name}} with this item">{{$h.Name}}</a>{{end}}{{if .More}} <a href="{{.MoreURL}}">+{{.More}} more</a>{{end}}</td></tr>
+{{end}}</table></div>
+<div class="pagebar end">{{template "pagesize" .List}}{{template "pager" .List}}</div>
+{{else}}<p class="cb">{{if or .Query .Kind}}Nothing matches. {{end}}No file or program outside the package manager is known on the hosts you can see{{if .HostsUnknown}}. {{.HostsUnknown}} host{{if ne .HostsUnknown 1}}s have{{else}} has{{end}} not delivered a list, so this is unknown, not clean{{end}}.</p>{{end}}
+<div class="cardnote"><p>The lists come from the Zabbix items <code>patchsight.unmanaged.files</code> and <code>patchsight.unmanaged.procs</code>. The agent cuts a list at its cap. A host refresh rewrites the list of a host, so there is no first or last seen.</p></div>
+</section>
+{{end}}{{end}}

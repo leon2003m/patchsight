@@ -176,6 +176,9 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 	return nil
 }
 
+// hostMonitored is the Zabbix host status of a monitored host; 1 is disabled.
+const hostMonitored = "0"
+
 // ItemSource is the read side of the Zabbix client that the collector and the asset version reader
 // need (*Client implements it). Tests give them a fake.
 type ItemSource interface {
@@ -184,7 +187,9 @@ type ItemSource interface {
 	LatestValue(ctx context.Context, it Item) (string, time.Time, bool, error)
 }
 
-// Hosts returns all hosts visible to the token, with their host-group names.
+// Hosts returns the monitored hosts visible to the token, with their host-group
+// names. A host that is disabled in Zabbix (status 1) is not returned: it counts
+// as retired, the same as a host deleted in Zabbix.
 func (c *Client) Hosts(ctx context.Context) ([]Host, error) {
 	var raw []struct {
 		Host
@@ -197,6 +202,7 @@ func (c *Client) Hosts(ctx context.Context) ([]Host, error) {
 		"output":           []string{"hostid", "host"},
 		"selectHostGroups": []string{"name"},
 		"selectInterfaces": []string{"ip", "useip", "main"},
+		"filter":           map[string]any{"status": hostMonitored},
 	}
 	if err := c.call(ctx, "host.get", params, &raw); err != nil {
 		return nil, err

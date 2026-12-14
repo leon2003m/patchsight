@@ -277,13 +277,13 @@ func (m Match) Probable() bool {
 }
 
 // MatchPreconditions is the deterministic matching, plain Go and no AI: a
-// precondition is satisfied only if the host has a current fact (its expiry is
-// after now, both in the layout of Store.nowStr) with that key whose value
+// precondition is satisfied only if the host has a current fact (it has no
+// expiry, or its expiry is after now, both in the layout of Store.nowStr) with that key whose value
 // equals the safe value, trimmed and case-insensitive.
 func MatchPreconditions(ps []Precondition, facts []Fact, now string) Match {
 	byKey := map[string]Fact{}
 	for _, f := range facts {
-		if f.ExpiresAt > now {
+		if f.Current(now) {
 			byKey[f.Key] = f
 		}
 	}
@@ -523,11 +523,23 @@ func factsMatchPackages(ms []Matched, names []string) bool {
 	}
 	for _, m := range ms {
 		prod, _, _ := strings.Cut(m.Fact, ".")
-		if !norm[normPkg(strings.ToLower(prod))] {
+		prod = normPkg(strings.ToLower(prod))
+		if !norm[prod] && !(prod == "ssh" && hasSSHPackage(norm)) {
 			return false
 		}
 	}
 	return true
+}
+
+// hasSSHPackage: an ssh.* fact (ssh.present, ssh.password_login) is about the
+// SSH server, which Debian ships as openssh-server (and dropbear on small hosts).
+func hasSSHPackage(norm map[string]bool) bool {
+	for n := range norm {
+		if strings.HasPrefix(n, "openssh") || n == "ssh" || n == "dropbear" || strings.HasPrefix(n, "dropbear-") {
+			return true
+		}
+	}
+	return false
 }
 
 func normPkg(n string) string {

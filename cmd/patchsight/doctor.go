@@ -196,7 +196,7 @@ func doctorRun(ctx context.Context, e doctorEnv, cfgPath string) []docCheck {
 	})
 	out := []docCheck{cfgCheck}
 	if cfg == nil {
-		for _, n := range []string{"database", "zabbix", "hosts", "scan", "trivy-db", "status-api", "cryptography", "feed-exploit", "feed-vendor", "feed-arch", "feed-firmware", "llm", "chat", "mail"} {
+		for _, n := range []string{"database", "zabbix", "hosts", "scan", "trivy-db", "status-api", "consistency", "cryptography", "feed-exploit", "feed-vendor", "feed-arch", "feed-vex", "feed-firmware", "digest", "llm", "chat", "mail"} {
 			out = append(out, docCheck{Name: n, Status: docFail, Fact: "not checked, the config did not load", Next: "Fix the config first (docs/INSTALL.md 6.2)."})
 		}
 		return out
@@ -287,6 +287,10 @@ func doctorRun(ctx context.Context, e doctorEnv, cfgPath string) []docCheck {
 		return docCheck{Status: docOK, Fact: "status listener configured (" + kind + ", " + cfg.StatusListen + ")"}
 	}))
 
+	out = append(out, e.guard(ctx, "consistency", func(context.Context) docCheck {
+		return consistencyCheck(facts, factsErr, e.now())
+	}))
+
 	out = append(out, e.guard(ctx, "cryptography", func(context.Context) docCheck {
 		return cryptoProbeWarn(cfg.Crypto, cryptoCheck(cfg.Crypto, facts, factsErr, e.now()))
 	}))
@@ -300,8 +304,17 @@ func doctorRun(ctx context.Context, e doctorEnv, cfgPath string) []docCheck {
 	out = append(out, e.guard(ctx, "feed-arch", func(context.Context) docCheck {
 		return archFeedCheck(cfg.Arch, facts, factsErr, e.now())
 	}))
+	out = append(out, e.guard(ctx, "feed-vex", func(context.Context) docCheck {
+		return vexFeedCheck(cfg.VEX, cfg.Trivy.Enabled, facts, factsErr, e.now())
+	}))
+	out = append(out, e.guard(ctx, "feed-coverage-git", func(context.Context) docCheck {
+		return coverageGitCheck(cfg.UpdateCoverage, cfg.PlaybookRepo, facts, factsErr, e.now())
+	}))
 	out = append(out, e.guard(ctx, "feed-firmware", func(context.Context) docCheck {
 		return firmwareFeedCheck(cfg.Firmware, facts, factsErr, e.now())
+	}))
+	out = append(out, e.guard(ctx, "digest", func(context.Context) docCheck {
+		return digestCheck(cfg.Notify, facts, factsErr, e.now())
 	}))
 
 	opt := func(name string, on bool, what string) {

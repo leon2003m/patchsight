@@ -56,6 +56,7 @@ A database file that you back up always includes the derived and cached tables. 
 A check of the derived tables (`VerifyAggregatesOnCopy`) makes a temporary copy of the database.
 The copy is the file `copy.db` in a new folder `pw-verify-*` with mode 0700. The file has mode 0600. PatchSight puts the folder in the folder of the database file and removes it before the check ends.
 You can delete a `pw-verify-*` folder that stays behind after a crash. Make sure PatchSight does not run first.
+`patchsight -verify` makes its copy in a folder `pw-cliverify-*`. The service removes such a folder after 24 hours.
 The copy is about as big as the database. Keep enough free space.
 
 ## 2. Tables by feature
@@ -89,6 +90,7 @@ PatchSight replaces these tables as a whole in each inventory refresh.
 | Packages from outside the distribution | `out_of_distro` | `collector` | Replaced at each refresh. | Rebuildable (Zabbix) |
 | Software outside the package manager | `unmanaged` | `collector` | Replaced at each refresh. | Rebuildable (Zabbix) |
 | Paths the agent could not read (no permission) | `unreadable_paths` | `collector` | Replaced at each refresh. | Rebuildable (Zabbix) |
+| Why an inventory item is incomplete (reason code and count per item) | `item_cut_reasons` | `collector` | Replaced at each refresh. | Rebuildable (Zabbix) |
 | Age of each Zabbix item (stale check) | `host_item_clocks` | `collector` | Replaced with the snapshot. | Rebuildable (Zabbix) |
 | Zabbix hosts without PatchSight items | `uninventoried_hosts` | `collector` (`ReplaceUninventoried`) | Replaced at each refresh. | Rebuildable (Zabbix) |
 | State of the last refresh (also skipped hosts) | `refresh_state` | `collector` | One row. Changed at each refresh. | Rebuildable (Zabbix) |
@@ -108,7 +110,7 @@ PatchSight replaces these tables as a whole in each inventory refresh.
 |---|---|---|---|---|
 | Image scans and findings | `image_scans`, `image_findings` | `vuln` | Pruned when no container uses the digest any more (`PruneImages`). | Rebuildable (scan) |
 | Scan tries of each image reference | `image_ref_scans` | `vuln` | Pruned with the digest, and a failed try when no container names the reference any more (`PruneImages`). | Rebuildable (scan) |
-| Image of a local build (package list) | `local_image_pkgs` | `store`, from the Zabbix item `patchsight.docker.image.pkgs` of older agents. Current agents do not send this item, so the table stays empty. | Replaced with the container data. | Rebuildable (Zabbix) |
+| Image of a local build (package list) | `local_image_pkgs` | `store`, written only by older versions. PatchSight does not write or read this table now. | Pruned when no container uses the digest any more (`PruneImages`). | No |
 | Counts of image findings | `image_summary`, `digest_counts`, `image_class_cells` | `store` | Kept with the image scan. | Rebuildable (derived) |
 | First time a container finding was seen | `container_seen` | `store` | Rows go with the container. | Rebuildable (derived) |
 
@@ -124,6 +126,10 @@ They hold no data that exists nowhere else.
 | CVE summary and sort data | `cve_summary`, `cve_agg`, `cve_sort`, `count_rollup`, `summary_state` | `store` | Rebuilt when findings change. | Rebuildable (derived) |
 | Host and image roll-ups | `host_rollup` | `store` | Rebuilt when findings change. | Rebuildable (derived) |
 | Package overview | `package_stats`, `package_stats_meta`, `package_search` | `store` (at the end of each snapshot) | Rebuilt with the snapshot. | Rebuildable (derived) |
+| Open CVEs per package | `package_vuln`, `package_vuln_dirty` | `store` (in the write transaction of a scan, an assessment or a snapshot) | Only the changed package names are counted again. `package_vuln_dirty` lists the names that wait. | Rebuildable (derived) |
+| Packages per tenant | `package_scope_stats`, `package_scope_meta`, `package_scope_host` | `store` (in the write transaction of an inventory snapshot) | One set of rows per tenant (the key empty = hosts without a tenant). Only a tenant with a changed host is counted again. `package_scope_meta` holds the host lists a tenant was built from; `package_scope_host` holds a digest of the package lists of each host. | Rebuildable (derived) |
+| Packages per set of tenants | `package_combo` (and rows in `package_scope_stats`, `package_scope_meta`, `package_vuln` under the key of the set) | `store` (the write transaction of a snapshot, a scan or an assessment) | A viewer of two or more tenants asked for the set once; the writer then keeps its rows like those of a tenant. | Rebuildable (derived) |
+| Header of /vulns and /fix | `header_store`, `header_gen` | `store` (`header_gen` in the write transaction of every rollup refresh; `header_store` by a background build) | One row for each scope (all hosts, or one set of tenants): the headline, the counts and the funnel of the default view. `header_gen` holds a counter for each tenant (and for all hosts) that a write counts: the dirty flag. A row is read only while its counters, the host and feed counters and the clock allow it (section 38 of `docs/SCALE.md`). | Rebuildable (derived) |
 | Vulnerability search | `vuln_search`, `vuln_search_terms` | `store` | Old terms stay. They only add candidates, never results. | Rebuildable (derived) |
 | Act-now funnel (`/vulns` top view) | `funnel_units`, `funnel_act`, `funnel_images` | `store` | Rebuilt when a feed or a finding changes. | Rebuildable (derived) |
 | Act-now counts of images | `digest_act`, `digest_act_cve` | `store` | Rebuilt with the image scan and the feeds. | Rebuildable (derived) |
@@ -143,6 +149,7 @@ A failed download keeps the old rows.
 | CISA KEV and EPSS | `kev`, `epss`, `exploit_feeds` | `exploit` | Replaced at each download. | Rebuildable (feed) |
 | Vendor verdicts (will not fix, deferred, ...) | `vendor_verdicts`, `vendor_feeds`, `vendor_cve_cache` | `vendor` | Replaced for each source. `vendor_cve_cache` is pruned to the CVEs that still have findings (`PruneVendorCVE`). | Rebuildable (feed) |
 | Arch Linux Security Tracker | `arch_tracker`, `arch_feed` | `archsec` | Replaced at each download. | Rebuildable (feed) |
+| State of the VEX repository download | `vex_feed` | `vexrefresh` | One row. | Rebuildable (feed) |
 | Maintainer VEX | No table. See section 4 (`vex/`). | `vexrefresh` | Replaced as a whole. | Rebuildable (feed) |
 
 ### 2.7 Fix proposals, approvals and chat delivery
@@ -152,7 +159,7 @@ A failed download keeps the old rows.
 | Fix proposals and their events | `proposals`, `proposal_events` | `vuln`, `archsec`, `proposalnotify` | Kept. Open proposals have no expiry. | **Yes** |
 | Approvals and their run state | `approvals` | `web`, `rollout` | Kept. | **Yes** |
 | Slim copy of proposals for lists | `proposal_list` | SQL triggers | Follows `proposals`. | Rebuildable (derived) |
-| Ranking of proposals | `proposal_rank`, `proposal_rank_state` | `proprank` | Recalculated when the feeds or the exposure file change. | Rebuildable (derived) |
+| Ranking of proposals | `proposal_rank`, `proposal_rank_state` | `proprank` | Recalculated by a background job in `serve`: after an inventory refresh that changes ranking data, after a feed refresh, when the exposure file changes, and every 10 minutes. Requests only read it. | Rebuildable (derived) |
 | Feedback on proposals (MCP or person) | `proposal_feedback` | `mcpapi` | Kept. | **Yes** |
 | Chat delivery cursor and retry state | `notify_cursor`, `notify_backoff` | `proposalnotify` | One row for each chat target. | Yes (small). Without it a new target starts at the newest event. No old messages are sent again. |
 
@@ -172,6 +179,9 @@ A failed download keeps the old rows.
 | GitHub advisories of mapped applications | `advisories`, `advisory_sources`, `advisory_review` | `advisory` | Replaced for each mapped repository. Pruned when the mapping goes (`PruneAdvisories`). A failed fetch keeps the old rows. | Rebuildable (feed) |
 | Repository mappings confirmed by an admin | `app_repo_mappings` | `web` | Kept. | **Yes** |
 | Repository suggestions and checks | `app_repo_suggestions`, `app_repo_checks` | `advisory` | Replaced at each check. | Rebuildable (feed) |
+| Git checkouts of a host (main software candidates) | `git_checkouts` | `collector` | A new list replaces the old one. Checkouts of hosts that are gone are pruned (`PruneGitCheckouts`). | Rebuildable (Zabbix). |
+| Main software confirmed by an admin | `main_software` | `web` | Kept until an admin removes it. The purge of a host deletes it. | **Yes** |
+| Release notes analysis (AI flags and quotes per release) | `release_notes` | `advisory` | One row for each repository and release tag. Analysed again only when the notes change. Display data only. | Rebuildable (the local AI reads the notes again). |
 | Release state and update notices | `app_release_state`, `app_update_notified` | `advisory` | One row for each application. | Rebuildable (feed). Losing `app_update_notified` can repeat one notice. |
 
 ### 2.10 External assets and software outside the package manager
@@ -201,7 +211,7 @@ See [HISTORY-DESIGN.md](HISTORY-DESIGN.md) and the `[history]` section in [CONFI
 | KEV flag history | `cve_flag_history` | `exploit` | Kept. | **Yes** |
 | Daily and weekly counts | `daily_counts`, `daily_host_counts`, `daily_host_activity`, `weekly_host_activity` | `store` (`SnapshotDaily`) | `daily_host_counts`: daily detail for `retain_daily_host_counts` (default 395 days), then Mondays only. The others are kept. | **Yes** |
 | History job state and counting-rule days | `history_state`, `history_rule_days` | `store`, migrations | Kept. | **Yes** |
-| Cache of "open CVEs on a day" | `hist_open_cache`, `hist_open_meta` | `store` | A cache. | Rebuildable (derived) |
+| Cache of "open CVEs on a day" | `hist_open_cache`, `hist_open_meta`, `hist_open_dirty`, `hist_open_state` | `store` | A cache. | Rebuildable (derived) |
 
 `weekly_host_activity` is a roll-up of `daily_host_activity`. SQL triggers keep it exact.
 You cannot rebuild the history tables from Zabbix.
@@ -212,7 +222,7 @@ The nightly prune deletes at most `prune_batch` rows in one transaction.
 
 | Feature | Tables | Written by | Retention | Backup |
 |---|---|---|---|---|
-| Last week sent, act-now total in it | `digest_state` | `digest` | A few rows. | Yes (small). Without it a digest can go out twice in one week. |
+| Last week sent, act-now total in it, failed tries of the week, last lost week | `digest_state` | `digest` | A few rows. | Yes (small). Without it a digest can go out twice in one week. |
 
 ### 2.13 Crypto exposure
 
@@ -334,6 +344,7 @@ The process also reads one variable that is not in `.env`: `PATCHSIGHT_SCAN_DEBU
 | `<state_dir>/chatbot-state.json` | The bot loses its caches and syncs again. |
 | The volume `traefik-acme` | Traefik requests new certificates. |
 | A leftover `pw-verify-*` folder (when PatchSight is stopped) | None. |
+| All data of one retired host: use "Purge this host" on its history page, not SQL (docs/REFERENCE.md, "Retiring and purging hosts") | The host rows go in all tables. The audit log, shared image digests and CVE data stay. The fleet totals of past days lose the counts of the host. |
 | The scanner debug folder | None. |
 
 | You must not delete | Why |

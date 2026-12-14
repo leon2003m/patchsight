@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"patchsight/internal/inventory"
 	"patchsight/internal/store"
@@ -16,7 +17,7 @@ func TestPackagesDefaultOrderMostHostsFirst(t *testing.T) {
 	t.Parallel()
 	e := setup(t, false)
 	snap := func(name, id string, ps ...inventory.Package) store.HostSnapshot {
-		return store.HostSnapshot{Name: name, ZabbixID: id, Packages: ps}
+		return store.HostSnapshot{Name: name, ZabbixID: id, PackagesAt: time.Now(), Packages: ps}
 	}
 	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{
 		snap("h1", "1", pk("aaa-single", "1", "aaa-single"), pk("zzz-common", "1", "zzz-common")),
@@ -57,7 +58,7 @@ func TestContainersPageShortensDigests(t *testing.T) {
 	e := setup(t, false)
 	d1 := "sha256:" + strings.Repeat("c", 64)
 	err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{
-		{Name: "web1", ZabbixID: "1", ContainersKnown: true, Containers: []inventory.Container{
+		{Name: "web1", ZabbixID: "1", PackagesAt: time.Now(), ContainersKnown: true, Containers: []inventory.Container{
 			{Name: "app", ImageRef: "reg/app:1", ImageDigest: d1, State: "running", ScanRef: "reg/app@" + d1}}},
 	})
 	if err != nil {

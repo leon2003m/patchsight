@@ -12,13 +12,13 @@ func TestCoverageStates(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	err := s.ReplaceSnapshot(ctx, []HostSnapshot{
-		{Name: "a-all", ZabbixID: "1",
+		{Name: "a-all", ZabbixID: "1", PackagesAt: s.now(),
 			Origin: &inventory.Origins{Known: true, Packages: []inventory.OutOfDistro{{Name: "glpi-agent", Version: "1.21-1", Origin: "dpkg-status"}}},
 			Files:  &inventory.Result[string]{Items: []string{"/opt/x", "/usr/local/bin/y"}},
 			Procs:  &inventory.Result[string]{Items: []string{"/usr/local/bin/y"}}, ContainersKnown: true, Lang: &inventory.LangScan{}},
-		{Name: "b-clean", ZabbixID: "2",
+		{Name: "b-clean", ZabbixID: "2", PackagesAt: s.now(),
 			Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{}, ContainersKnown: true, Lang: &inventory.LangScan{}},
-		{Name: "c-nodistro", ZabbixID: "3",
+		{Name: "c-nodistro", ZabbixID: "3", PackagesAt: s.now(),
 			Origin: &inventory.Origins{}, Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{}},
 		{Name: "d-missing", ZabbixID: "4"},
 	})
@@ -77,7 +77,7 @@ func TestCoverageComposerApps(t *testing.T) {
 		{Ecosystem: "composer", Name: "acme/lib", Version: "1.0.0", Path: "/var/www/b" + js, Count: 2},
 	}}
 	base := func(name string, l *inventory.LangScan) HostSnapshot {
-		return HostSnapshot{Name: name, ZabbixID: name, Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{},
+		return HostSnapshot{Name: name, ZabbixID: name, PackagesAt: s.now(), Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{},
 			Procs: &inventory.Result[string]{}, ContainersKnown: true, Lang: l}
 	}
 	if err := s.ReplaceSnapshot(ctx, []HostSnapshot{base("a", lang), base("b", nil)}); err != nil {

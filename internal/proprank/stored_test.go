@@ -120,7 +120,7 @@ func fresh(t *testing.T, st *store.Store, src Source) []Item {
 func sameAsFresh(t *testing.T, st *store.Store, src Source, step string) []Item {
 	t.Helper()
 	want := fresh(t, st, src)
-	got, total, err := Page(context.Background(), st, src, store.AllScope, false, 100000, 0)
+	got, total, err := Page(context.Background(), st, src, nil, store.AllScope, false, 100000, 0)
 	if err != nil {
 		t.Fatal(step, err)
 	}
@@ -139,7 +139,7 @@ func sameAsFresh(t *testing.T, st *store.Store, src Source, step string) []Item 
 			t.Fatalf("%s: proposal %d targets not loaded", step, got[i].ID)
 		}
 		// Of reports the same rank for one proposal
-		of, err := Of(context.Background(), st, src, store.AllScope, want[i].Proposal)
+		of, err := Of(context.Background(), st, src, nil, store.AllScope, want[i].Proposal)
 		if err != nil || of.Rank != want[i].Rank || !sameKeys(of.Keys, want[i].Keys) {
 			t.Fatalf("%s: Of(%d) = rank %d, %v", step, want[i].ID, of.Rank, err)
 		}

@@ -145,6 +145,14 @@ func (s splitStore) CryptoLibraryUsersScoped(ctx context.Context, sc store.Scope
 	return s.r.CryptoLibraryUsersScoped(ctx, sc, set, lib, f)
 }
 
+func (s splitStore) KEVLoadedScoped(ctx context.Context, sc store.Scope) (bool, error) {
+	return s.r.KEVLoadedScoped(ctx, sc)
+}
+
+func (s splitStore) UnmanagedFleetScoped(ctx context.Context, sc store.Scope, kind, query, sortKey string, desc bool, limit, offset, hostsMax int) (store.UnmanagedPage, error) {
+	return s.r.UnmanagedFleetScoped(ctx, sc, kind, query, sortKey, desc, limit, offset, hostsMax)
+}
+
 func (s splitStore) PackageHostsScoped(ctx context.Context, sc store.Scope, kind, name, sortKey string, desc bool, limit, offset int) (store.PackageHostsPage, error) {
 	return s.r.PackageHostsScoped(ctx, sc, kind, name, sortKey, desc, limit, offset)
 }
@@ -189,8 +197,24 @@ func (s splitStore) ListCombinedScoped(ctx context.Context, sc store.Scope, f st
 	return s.r.ListCombinedScoped(ctx, sc, f, limit)
 }
 
+func (s splitStore) ListCVEPageStart(ctx context.Context, sc store.Scope, f store.CombinedFilter, spec store.CVESpec) (store.CVEGroupList, error) {
+	return s.r.ListCVEPageStart(ctx, sc, f, spec)
+}
+
+func (s splitStore) CVEHeadScoped(ctx context.Context, sc store.Scope, id string) (store.CVEHead, error) {
+	return s.r.CVEHeadScoped(ctx, sc, id)
+}
+
+func (s splitStore) CVEAffectedPage(ctx context.Context, sc store.Scope, id string, spec store.CVEAffectedSpec) ([]store.CVEAffectedRow, int, error) {
+	return s.r.CVEAffectedPage(ctx, sc, id, spec)
+}
+
 func (s splitStore) ListCVEPage(ctx context.Context, sc store.Scope, f store.CombinedFilter, spec store.CVESpec) (store.CVEGroupList, error) {
 	return s.r.ListCVEPage(ctx, sc, f, spec)
+}
+
+func (s splitStore) MarkInferredFixes(ctx context.Context, sc store.Scope, rows []store.ListedFinding) error {
+	return s.r.MarkInferredFixes(ctx, sc, rows)
 }
 
 func (s splitStore) ListFindingsPage(ctx context.Context, sc store.Scope, f store.CombinedFilter, offset, limit int) (store.CVEGroupList, store.CombinedList, error) {
@@ -398,6 +422,18 @@ func (s splitStore) HostAppsScoped(ctx context.Context, sc store.Scope, host str
 	return s.r.HostAppsScoped(ctx, sc, host)
 }
 
+func (s splitStore) AppUpdatesScoped(ctx context.Context, sc store.Scope) ([]store.AppView, error) {
+	return s.r.AppUpdatesScoped(ctx, sc)
+}
+
+func (s splitStore) HostMainSoftware(ctx context.Context, sc store.Scope, host string) ([]store.MainSoftware, []store.MainSoftware, bool, error) {
+	return s.r.HostMainSoftware(ctx, sc, host)
+}
+
+func (s splitStore) MainSoftwareScoped(ctx context.Context, sc store.Scope) ([]store.MainSoftware, error) {
+	return s.r.MainSoftwareScoped(ctx, sc)
+}
+
 func (s splitStore) HostContainersScoped(ctx context.Context, sc store.Scope, host string) ([]store.HostContainer, error) {
 	return s.r.HostContainersScoped(ctx, sc, host)
 }
@@ -480,4 +516,11 @@ func (s splitStore) FirmwareHostMatchesScoped(ctx context.Context, sc store.Scop
 
 func (s splitStore) FirmwareModelFindingsScoped(ctx context.Context, sc store.Scope, tenant, kind, vendor, model string, limit int) ([]store.AssetFinding, error) {
 	return s.r.FirmwareModelFindingsScoped(ctx, sc, tenant, kind, vendor, model, limit)
+}
+
+// HostsOrderPage is an optional interface of the host list (hostslist.go); a read.
+func (s splitStore) HostsOrderPage(ctx context.Context, sc store.Scope, o store.HostOrder) ([]string, int, bool, error) {
+	return s.r.(interface {
+		HostsOrderPage(context.Context, store.Scope, store.HostOrder) ([]string, int, bool, error)
+	}).HostsOrderPage(ctx, sc, o)
 }

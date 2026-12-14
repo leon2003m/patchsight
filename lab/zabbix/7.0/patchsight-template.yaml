@@ -228,7 +228,7 @@ zabbix_export:
           history: 7d
           value_type: TEXT
           trends: '0'
-          description: 'Software in /opt, /usr/local, /home, /root, /tmp, /var/tmp and /dev/shm not owned by a package, ZABBIX-KEYS (#pw-v1 unmanaged-files). Not covered by the CVE scan.'
+          description: 'Software in /opt, /usr/local, /home, /root, /tmp, /var/tmp and /dev/shm not owned by a package, ZABBIX-KEYS (#pw-v1 unmanaged-files). Not covered by the CVE scan. A list over its cap (200, home folders 100) is merged into folders, not cut. A cut list ends with @truncated <cap|time|unreadable> <n>; unreadable paths are @unreadable <path> lines.'
           tags:
             - tag: component
               value: patchsight
@@ -304,6 +304,19 @@ zabbix_export:
           value_type: TEXT
           trends: '0'
           description: 'Loaded kernel modules (with the owning package where the distribution can tell), DKMS builds and the driver of each network interface, ZABBIX-KEYS (#pw-v1 kmod). Read-only, no root needed. Read by PatchSight only with [kmod] enabled = true.'
+          tags:
+            - tag: component
+              value: patchsight
+        - uuid: 5c0e830ef7594483af29210ef7e9961d
+          name: 'PatchSight: git checkouts (main software)'
+          key: patchsight.git.checkouts
+          type: ZABBIX_ACTIVE
+          timeout: 30s
+          delay: 6h
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Git checkouts in the admin-configured directories (default /opt and /srv, depth 3, at most 50): path, remote URL without credentials, HEAD commit and git describe --tags, by pw-git-checkouts.sh as the zabbix user, ZABBIX-KEYS (#pw-v1 git). Read-only, no network, no code of the checkout runs. Read by PatchSight only with [mainsoftware] git_checkouts = true.'
           tags:
             - tag: component
               value: patchsight

@@ -586,3 +586,27 @@ func TestSamePlaybook(t *testing.T) {
 		}
 	}
 }
+
+func TestPlaybookPathsAndRawFile(t *testing.T) {
+	_, srv := newForgejo(t, map[string]string{"a.yml": "- hosts: all\n"})
+	c := New(Options{APIURL: srv.URL, Repo: "org/playbooks", Branch: "main", Dir: "playbooks", Token: secret.New("tok")})
+	if _, ok, why := c.PlaybookPaths(); ok || why == "" {
+		t.Fatal("paths offered before the first read")
+	}
+	c.Refresh(context.Background())
+	p, ok, _ := c.PlaybookPaths()
+	if !ok || len(p) != 1 || p[0] != "playbooks/a.yml" {
+		t.Fatalf("%v %v", p, ok)
+	}
+	for _, bad := range []string{"", "../x", "/x", "a//b", "a?b"} {
+		if _, err := c.RawFile(context.Background(), bad, 100); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if _, err := c.RawFile(context.Background(), "playbooks/a.yml", 3); err == nil {
+		t.Error("limit not applied")
+	}
+	if b, err := c.RawFile(context.Background(), "playbooks/a.yml", 100); err != nil || !strings.Contains(string(b), "hosts") {
+		t.Errorf("%q %v", b, err)
+	}
+}

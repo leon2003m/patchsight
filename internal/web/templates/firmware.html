@@ -1,5 +1,5 @@
 {{define "content"}}{{with .Firmware}}
-<p>The firmware versions that the hosts report: system BIOS/UEFI, management controller (BMC), network cards, disks and fwupd devices. Search by vendor, model or version before a CVE exists. Virtual machines have no firmware and are not listed. Each host reports this itself in the Zabbix item <code>patchsight.firmware</code>.</p>
+<p>The firmware versions that the hosts report: system BIOS/UEFI, management controller (BMC), network cards, disks and fwupd devices. Search by vendor, model or version before a CVE exists. Virtual machines report no firmware here and are not listed. Each host reports this itself in the Zabbix item <code>patchsight.firmware</code>.</p>
 {{if .Empty}}<div class="card empty"><p>No firmware data yet.</p><p>No host has sent the firmware item. Nothing is recorded, so nothing is known: this is not a result that says "up to date".</p></div>{{end}}
 <form method="get" action="/firmware" class="filter inline">
 <label>Host <input name="host" value="{{.Filter.Host}}" maxlength="100" size="14" placeholder="host-a"></label>
@@ -22,7 +22,7 @@
 </div>
 {{if .Changes}}<div class="card" id="changes"><div class="ch"><h2>Recent firmware changes</h2><span class="cnt">newest {{len .Changes}}</span></div>
 <div class="tw"><table class="dense"><tr><th>Time</th><th>Host</th><th>Component</th><th>Change</th><th>Version</th></tr>
-{{range .Changes}}<tr><td data-label="Time">{{ts .Time}}</td><td class="lead wr" data-label="Host"><a href="{{.HostURL}}">{{.Host}}</a></td><td class="wr" data-label="Component">{{.Name}}<br><small>{{.KindLabel}}</small></td><td data-label="Change">{{.What}}</td><td class="ver wr" data-label="Version">{{if .OldVersion}}{{.OldVersion}} &rarr; {{end}}{{if .NewVersion}}{{.NewVersion}}{{else}}removed{{end}}</td></tr>
+{{range .Changes}}<tr><td data-label="Time" data-sort="{{.Time}}">{{ts .Time}}</td><td class="lead wr" data-label="Host"><a href="{{.HostURL}}">{{.Host}}</a></td><td class="wr" data-label="Component">{{.Name}}<br><small>{{.KindLabel}}</small></td><td data-label="Change">{{.What}}</td><td class="ver wr" data-label="Version">{{if .OldVersion}}{{.OldVersion}} &rarr; {{end}}{{if .NewVersion}}{{.NewVersion}}{{else}}removed{{end}}</td></tr>
 {{end}}</table></div></div>{{end}}
 {{if .Gaps}}<div class="card" id="notcovered"><div class="ch"><h2>Hosts not covered</h2><span class="cnt">{{thousands .Cover.NotCovered}}</span></div>
 <div class="tw"><table class="dense"><tr><th>Host</th><th>Why there is no current firmware data</th></tr>

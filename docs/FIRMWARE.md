@@ -19,8 +19,8 @@ inventory", for the format.
 | NICs | `ethtool -i` for physical interfaces (the driver module of a NIC is in [KMOD.md](KMOD.md)) |
 | NVMe and SATA/SAS disks | `/sys/class/nvme`, and `smartctl -i` if installed |
 
-A virtual machine reports only its type (`systemd-detect-virt --vm`). It has no firmware to check, and PatchSight does
-not flag it. The scan never installs, refreshes or changes anything. It never reads serial numbers, MAC addresses or UUIDs.
+A virtual machine reports only its type (`systemd-detect-virt --vm`). It reports no firmware, and PatchSight does
+not check or flag it. The scan never installs, refreshes or changes anything. It never reads serial numbers, MAC addresses or UUIDs.
 
 ## Turn it on
 

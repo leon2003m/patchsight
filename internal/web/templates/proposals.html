@@ -1,11 +1,12 @@
 {{define "content"}}
+{{template "proptabs" .}}
 {{if .Proposals}}
 {{template "pagesize" .List}}
-<div class="card tw"><table class="fit" data-serversort>
+<div class="card tw"><table class="fit" data-serversort data-card="State,Host,ID,CVEs,Priority">
 <tr>{{template "sorthead" .List}}</tr>
 {{range .Proposals}}
 <tr><td class="nw state-{{.State}}">{{pstate .State}}</td><td><a href="/hosts/{{.Host}}">{{.Host}}</a></td><td><a class="idlink" href="{{.Path}}">{{.ID}}</a></td><td>{{ts .UpdatedAt}}</td>
-<td class="txt fixcell">{{.Fix}}</td><td class="num">{{.Count}}</td><td>{{with .Tier}}{{template "tierbadge" .}}{{end}}</td>{{if $.ApprovalsOn}}<td>{{.Template}}</td>{{end}}</tr>
+<td class="txt fixcell">{{.Fix}}</td><td class="num">{{.Count}}</td><td>{{if .Pending}}<small>ranking pending</small>{{else}}{{with .Tier}}{{template "tierbadge" .}}{{end}}{{end}}</td>{{if $.ApprovalsOn}}<td>{{.Template}}</td>{{end}}</tr>
 {{end}}
 </table></div>
 {{template "pager" .List}}

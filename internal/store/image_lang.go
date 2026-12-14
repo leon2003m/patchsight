@@ -19,6 +19,6 @@ func sortImageLang(fs []ImageLangFinding) {
 		if c := severityRankOf(a.Severity) - severityRankOf(b.Severity); c != 0 {
 			return c
 		}
-		return strings.Compare(a.Ecosystem+"\x00"+a.Pkg+"\x00"+a.VulnID+"\x00"+a.Path, b.Ecosystem+"\x00"+b.Pkg+"\x00"+b.VulnID+"\x00"+b.Path)
+		return strings.Compare(a.Ecosystem+"\x00"+a.Pkg+"\x00"+a.VulnID+"\x00"+a.Path+"\x00"+a.Installed, b.Ecosystem+"\x00"+b.Pkg+"\x00"+b.VulnID+"\x00"+b.Path+"\x00"+b.Installed)
 	})
 }

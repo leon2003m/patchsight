@@ -20,13 +20,18 @@ import (
 // Like the status listener it is separate from the web listener and has no
 // token check inside: a bearer-only oauth2-proxy in front of it validates the
 // token and sets the identity headers that web.MCPIdentify reads.
-func startMCP(cfg *config.Config, st, readPool *store.Store, srv *web.Server, pb *playbook.Checker, rank proprank.Source, log *slog.Logger) (*http.Server, net.Listener, error) {
+func startMCP(cfg *config.Config, st, readPool *store.Store, srv *web.Server, pb *playbook.Checker, rank proprank.Source, rankBG *proprank.Refresher, log *slog.Logger) (*http.Server, net.Listener, error) {
 	if !cfg.MCP.Enabled {
 		return nil, nil, nil
 	}
+	var meta *mcpapi.ResourceMetadata
+	if rm := cfg.MCP.ResourceMetadata; rm.Enabled() {
+		meta = &mcpapi.ResourceMetadata{Resource: rm.Resource, AuthorizationServers: rm.AuthorizationServers, ScopesSupported: rm.ScopesSupported}
+	}
 	h, err := mcpapi.Handler(mcpapi.Options{
 		Store: mcpStore{Store: readPool, w: st}, Identify: srv.MCPIdentify, Log: log, Playbook: pb,
-		AllowedOrigins: cfg.MCP.AllowedOrigins, AISuggest: cfg.LLM.Enabled, Rank: rank,
+		AllowedOrigins: cfg.MCP.AllowedOrigins, AISuggest: cfg.LLM.Enabled, Rank: rank, RankBackground: rankBG,
+		ResourceMetadata: meta,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -41,9 +46,11 @@ func startMCP(cfg *config.Config, st, readPool *store.Store, srv *web.Server, pb
 
 // mcpStore reads through the query_only pool, so MCP calls never queue on the
 // single write connection, and sends the feedback write and the two writes of
-// the stored proposal ranking (proprank.Ensure, which every proposal list runs
-// and which refills the ranks that a scan dropped) to the writer. Without that,
-// list_proposals failed with "internal error" whenever a rank was dirty.
+// the stored proposal ranking to the writer. In the server the background
+// proprank.Refresher does the ranking and the tools only read; without a
+// background ranking (tests) a proposal list runs proprank.Ensure itself, and
+// without the forwarded writes list_proposals failed with "internal error"
+// whenever a rank was dirty.
 type mcpStore struct {
 	*store.Store
 	w *store.Store

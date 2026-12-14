@@ -32,9 +32,10 @@ type CombinedFilter struct {
 	// treated as not parked. With it, Fix "" and FixAvailable leave the parked
 	// findings out of the rows and of every count except FixCounts, FixNone lists
 	// all findings without a fix, parked or not, and FixParked lists only the parked ones.
-	Park       bool
-	parkCutoff string    // set per call: first_seen before it (and no fix) is parked; "" = off
-	cache      *rowCache // set per CVE page request: the rows a search text matches, read once
+	Park         bool
+	parkCutoff   string    // set per call: first_seen before it (and no fix) is parked; "" = off
+	statusCutoff string    // the parking cutoff of the sort "affstatus" (cve_affected.go)
+	cache        *rowCache // set per CVE page request: the rows a search text matches, read once
 	// early is called once by listCombinedPage with the filter it uses and the exception rows, when they are
 	// complete and before the page rows are picked (listVulns starts the CVE side of the page there)
 	early func(CombinedFilter, []excRow)

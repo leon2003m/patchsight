@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -66,8 +67,8 @@ type ContainerUse struct {
 // running it and its scan state.
 type ContainerImageRef struct {
 	Ref, Digest string
-	// Local: the image was built on the host and is scanned from the package list of the host (the Digest is the
-	// content key of that list, not a registry digest).
+	// Local: an older version scanned the image from the package list of the host (the Digest is the content key
+	// of that list, not a registry digest). Only stored data can still have such a reference.
 	Local bool
 	// Scan is ImageScanned, ImageLimited, ImagePending, ImageFailed,
 	// ImageMissing or ImageSkipped; anything but ImageScanned is NOT clean (see Reason, Limits).
@@ -189,6 +190,22 @@ func (s *Store) ContainerInventoryScoped(ctx context.Context, sc Scope, f Contai
 	if r := []rune(q); len(r) > MaxContainerQueryRunes {
 		q = string(r[:MaxContainerQueryRunes])
 	}
+	// The page of image groups is chosen in SQL (containerRepoPage): sorted over all groups, then cut. Only the
+	// containers of the groups on the page are read. Without it (the tests switch it off, or the stored act-now
+	// counts are not built) every container is read and the groups are sorted in Go.
+	var pageRepos []string
+	var pageArg any
+	usePage := false
+	if useContainerRepoSQL {
+		var ok bool
+		var err error
+		if pageRepos, inv.Total, ok, err = s.containerRepoPage(ctx, okHosts, sc, q, f); err != nil {
+			return inv, err
+		} else if ok {
+			usePage = true
+			pageArg = jsonNames(pageRepos)
+		}
+	}
 	type row struct {
 		host, name, ref, digest, compose, state, scanRef, skip, stale string
 		ok                                                            int
@@ -200,10 +217,11 @@ SELECT c.host,c.name,c.image_ref,c.image_digest,c.compose_project,c.state,c.scan
 FROM containers c `+ctrScanJoin+`
 WHERE c.host IN (SELECT value FROM json_each(?1)) AND `+hostScopeSQL("c.host", "?2")+`
   AND (?3='' OR instr(lower(c.name),?3)>0 OR instr(lower(c.image_ref),?3)>0 OR instr(lower(c.compose_project),?3)>0)
+  AND (?5 IS NULL OR c.image_repo IN (SELECT value FROM json_each(?5)))
 ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
 		func(r *sql.Rows, v *row) error {
 			return r.Scan(&v.host, &v.name, &v.ref, &v.digest, &v.compose, &v.state, &v.scanRef, &v.skip, &v.ok, &v.limits, &v.errmsg, &v.stale)
-		}, jsonNames(okHosts), sc.json(), q, containerRowCap+1)
+		}, jsonNames(okHosts), sc.json(), q, containerRowCap+1, pageArg)
 	if err != nil {
 		return inv, err
 	}
@@ -273,98 +291,104 @@ ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
 		repos = append(repos, r)
 	}
 	sort.Strings(repos)
+	lo, hi := 0, 0
 	desc := f.Desc
-	var metric func(g *group) int
-	switch f.Sort {
-	case "containers":
-		metric = func(g *group) int { return g.n }
-	case "hosts":
-		metric = func(g *group) int { return len(g.hosts) }
-	case "digests":
-		metric = func(g *group) int { return len(g.digest) }
-	case "actnow":
-		an, err := s.imageActNowCounts(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.scanned }))
-		if err != nil {
-			return inv, err
-		}
-		metric = func(g *group) int { return sumOver(g.scanned, an) }
-	case "scanned":
-		at, err := s.imageScannedAt(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.scanned }))
-		if err != nil {
-			return inv, err
-		}
-		metric = func(g *group) int {
-			m := 0
-			for d := range g.scanned {
-				if t, err := time.Parse(time.RFC3339Nano, at[d]); err == nil {
-					m = max(m, int(t.Unix()))
-				}
+	if usePage {
+		repos = slices.DeleteFunc(slices.Clone(pageRepos), func(r string) bool { return groups[r] == nil })
+		hi = len(repos)
+	} else {
+		var metric func(g *group) int
+		switch f.Sort {
+		case "containers":
+			metric = func(g *group) int { return g.n }
+		case "hosts":
+			metric = func(g *group) int { return len(g.hosts) }
+		case "digests":
+			metric = func(g *group) int { return len(g.digest) }
+		case "actnow":
+			an, err := s.imageActNowCounts(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.scanned }))
+			if err != nil {
+				return inv, err
 			}
-			return m
-		}
-	}
-	if f.Sort == "findings" {
-		fm, err := s.imageFindingMetric(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.scanned }))
-		if err != nil {
-			return inv, err
-		}
-		metric = func(g *group) int {
-			worst, n := 5, 0 // 5 = no scan result: after every severity
-			for d := range g.scanned {
-				if m, ok := fm[d]; ok {
-					worst, n = min(worst, m[0]), n+m[1]
-				}
+			metric = func(g *group) int { return sumOver(g.scanned, an) }
+		case "scanned":
+			at, err := s.imageScannedAt(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.scanned }))
+			if err != nil {
+				return inv, err
 			}
-			return (5-worst)*1_000_000_000 + min(n, 999_999_999) // more severe, then more findings, is larger
-		}
-	}
-	if f.Sort == "scan" {
-		metric = func(g *group) int { return g.scan }
-	}
-	if f.Sort == "digest" {
-		metric = nil
-		first := func(g *group) string {
-			m := ""
-			for d := range g.digest {
-				if m == "" || d < m {
-					m = d
+			metric = func(g *group) int {
+				m := 0
+				for d := range g.scanned {
+					if t, err := time.Parse(time.RFC3339Nano, at[d]); err == nil {
+						m = max(m, int(t.Unix()))
+					}
 				}
+				return m
 			}
-			return m
 		}
-		sort.SliceStable(repos, func(i, j int) bool {
-			a, b := first(groups[repos[i]]), first(groups[repos[j]])
-			if a != b {
-				if a == "" || b == "" { // no digest: last in both directions
-					return b == ""
-				}
-				return (a < b) != desc
+		if f.Sort == "findings" {
+			fm, err := s.imageFindingMetric(ctx, groups2digests(groups, func(g *group) map[string]bool { return g.scanned }))
+			if err != nil {
+				return inv, err
 			}
-			return repos[i] < repos[j]
-		})
-	}
-	if f.Sort != "digest" {
-		sort.SliceStable(repos, func(i, j int) bool {
-			a, b := repos[i], repos[j]
-			if metric != nil {
-				if ma, mb := metric(groups[a]), metric(groups[b]); ma != mb {
-					return (ma < mb) != desc
+			metric = func(g *group) int {
+				worst, n := 5, 0 // 5 = no scan result: after every severity
+				for d := range g.scanned {
+					if m, ok := fm[d]; ok {
+						worst, n = min(worst, m[0]), n+m[1]
+					}
+				}
+				return (5-worst)*1_000_000_000 + min(n, 999_999_999) // more severe, then more findings, is larger
+			}
+		}
+		if f.Sort == "scan" {
+			metric = func(g *group) int { return g.scan }
+		}
+		if f.Sort == "digest" {
+			metric = nil
+			first := func(g *group) string {
+				m := ""
+				for d := range g.digest {
+					if m == "" || d < m {
+						m = d
+					}
+				}
+				return m
+			}
+			sort.SliceStable(repos, func(i, j int) bool {
+				a, b := first(groups[repos[i]]), first(groups[repos[j]])
+				if a != b {
+					if a == "" || b == "" { // no digest: last in both directions
+						return b == ""
+					}
+					return (a < b) != desc
+				}
+				return repos[i] < repos[j]
+			})
+		}
+		if f.Sort != "digest" {
+			sort.SliceStable(repos, func(i, j int) bool {
+				a, b := repos[i], repos[j]
+				if metric != nil {
+					if ma, mb := metric(groups[a]), metric(groups[b]); ma != mb {
+						return (ma < mb) != desc
+					}
+					return a < b
+				}
+				if desc {
+					return a > b
 				}
 				return a < b
-			}
-			if desc {
-				return a > b
-			}
-			return a < b
-		})
+			})
+		}
+		inv.Total = len(repos)
+		limit := f.Limit
+		if limit < 1 || limit > MaxContainerImagesPageSize {
+			limit = MaxContainerImagesPage
+		}
+		lo = min(max(f.Offset, 0), len(repos))
+		hi = min(lo+limit, len(repos))
 	}
-	inv.Total = len(repos)
-	limit := f.Limit
-	if limit < 1 || limit > MaxContainerImagesPageSize {
-		limit = MaxContainerImagesPage
-	}
-	lo := min(max(f.Offset, 0), len(repos))
-	hi := min(lo+limit, len(repos))
 
 	var digests []string
 	pairsFor := map[[2]int]map[[2]string]bool{} // by image and reference index
@@ -387,31 +411,116 @@ ORDER BY c.image_ref, c.image_digest, c.host, c.name LIMIT ?4`,
 	if len(digests) == 0 {
 		return inv, nil
 	}
+	cur, err := s.currentImageAssessments(ctx, sc, "")
+	if err != nil {
+		return inv, err
+	}
+	// A reference that no active assessment touches is counted from the stored numbers of its digest
+	// (digest_counts, digest_act, the partial index of the language rows). The others read their findings.
+	stored := useContainerCountsStored && s.digestStoreOK(ctx)
+	assessedPair := map[[2]string]bool{}
+	for k, a := range cur {
+		if a != nil && a.Active {
+			assessedPair[[2]string{k[0], k[1]}] = true
+		}
+	}
+	fast := func(i, j int) bool {
+		if !stored {
+			return false
+		}
+		for p := range pairsFor[[2]int{i, j}] {
+			if assessedPair[p] {
+				return false
+			}
+		}
+		return true
+	}
+	var slowDigests, fastDigests []string
+	for i := range inv.Images {
+		for j := range inv.Images[i].Refs {
+			r := inv.Images[i].Refs[j]
+			if r.Scan != ImageScanned && r.Scan != ImageLimited {
+				continue
+			}
+			if fast(i, j) {
+				fastDigests = append(fastDigests, r.Digest)
+			} else {
+				slowDigests = append(slowDigests, r.Digest)
+			}
+		}
+	}
 	type frow struct {
 		vuln, sev string
 		act, lang bool
 	}
 	byDigest := map[string][]frow{}
-	type drow struct {
-		digest string
-		frow
+	if len(slowDigests) > 0 {
+		type drow struct {
+			digest string
+			frow
+		}
+		frs, err := queryAll(ctx, s.db, `SELECT digest, vuln_id, severity, ecosystem<>'deb', `+imageActSQL(s.thirdEPSSFloor())+` FROM image_findings f WHERE digest IN (SELECT value FROM json_each(?1))`, // #nosec G202 -- constant SQL fragments, the floor is a formatted number
+			func(r *sql.Rows, d *drow) error { return r.Scan(&d.digest, &d.vuln, &d.sev, &d.lang, &d.act) }, jsonNames(slowDigests))
+		if err != nil {
+			return inv, err
+		}
+		for _, d := range frs {
+			byDigest[d.digest] = append(byDigest[d.digest], d.frow)
+		}
 	}
-	frs, err := queryAll(ctx, s.db, `SELECT digest, vuln_id, severity, ecosystem<>'deb', `+imageActSQL(s.thirdEPSSFloor())+` FROM image_findings f WHERE digest IN (SELECT value FROM json_each(?1))`, // #nosec G202 -- constant SQL fragments, the floor is a formatted number
-		func(r *sql.Rows, d *drow) error { return r.Scan(&d.digest, &d.vuln, &d.sev, &d.lang, &d.act) }, jsonNames(digests))
-	if err != nil {
-		return inv, err
+	type stat struct {
+		sev        map[string]int
+		act, langN int
 	}
-	for _, d := range frs {
-		byDigest[d.digest] = append(byDigest[d.digest], d.frow)
-	}
-	cur, err := s.currentImageAssessments(ctx, sc, "")
-	if err != nil {
-		return inv, err
+	stats := map[string]*stat{}
+	if len(fastDigests) > 0 {
+		dj := jsonNames(fastDigests)
+		for _, d := range fastDigests {
+			stats[d] = &stat{sev: map[string]int{}}
+		}
+		type kv struct {
+			d, k string
+			n    int
+		}
+		sevs, err := queryAll(ctx, s.db, `SELECT digest, severity, SUM(n) FROM digest_counts WHERE digest IN (SELECT value FROM json_each(?1)) GROUP BY digest, severity`,
+			func(r *sql.Rows, v *kv) error { return r.Scan(&v.d, &v.k, &v.n) }, dj)
+		if err != nil {
+			return inv, err
+		}
+		for _, v := range sevs {
+			stats[v.d].sev[v.k] += v.n
+		}
+		acts, err := queryAll(ctx, s.db, `SELECT d.digest, '', d.n FROM digest_act d JOIN image_scans i ON i.digest=d.digest AND i.ok=1 WHERE d.digest IN (SELECT value FROM json_each(?1))`,
+			func(r *sql.Rows, v *kv) error { return r.Scan(&v.d, &v.k, &v.n) }, dj)
+		if err != nil {
+			return inv, err
+		}
+		for _, v := range acts {
+			stats[v.d].act = v.n
+		}
+		langs, err := queryAll(ctx, s.db, `SELECT digest, '', COUNT(*) FROM image_findings WHERE digest IN (SELECT value FROM json_each(?1)) AND ecosystem<>'deb' GROUP BY digest`,
+			func(r *sql.Rows, v *kv) error { return r.Scan(&v.d, &v.k, &v.n) }, dj)
+		if err != nil {
+			return inv, err
+		}
+		for _, v := range langs {
+			stats[v.d].langN = v.n
+		}
+		digestActHits.Add(1)
 	}
 	for i := range inv.Images {
 		for j := range inv.Images[i].Refs {
 			r := &inv.Images[i].Refs[j]
 			if r.Scan != ImageScanned && r.Scan != ImageLimited {
+				continue
+			}
+			if fast(i, j) {
+				st := stats[r.Digest]
+				for sev, n := range st.sev {
+					r.Total += n
+					r.Severities.Add(sev, n)
+				}
+				r.ActNow, r.LangTotal = st.act, st.langN
 				continue
 			}
 			for _, f := range byDigest[r.Digest] {
@@ -521,6 +630,12 @@ func imageActSQL(floor float64) string {
  AND NOT (f.vex_status IN ('not_affected','fixed') AND f.vuln_id NOT IN (` + act + `)))`
 }
 
+// useDigestActStore lets the tests switch the stored per-digest counts off.
+var useDigestActStore = true
+
+// digestActHits counts the reads that used digest_act (the tests check that the stored path ran).
+var digestActHits atomic.Int64
+
 // imageActNowCounts is the number of act-now findings (no assessments applied) of each scanned digest.
 func (s *Store) imageActNowCounts(ctx context.Context, digests []string) (map[string]int, error) {
 	out := map[string]int{}
@@ -531,8 +646,18 @@ func (s *Store) imageActNowCounts(ctx context.Context, digests []string) (map[st
 		d string
 		n int
 	}
-	rs, err := queryAll(ctx, s.db, `SELECT f.digest, COUNT(*) FROM image_findings f JOIN image_scans s ON s.digest=f.digest AND s.ok=1
- WHERE f.digest IN (SELECT value FROM json_each(?1)) AND `+imageActSQL(s.thirdEPSSFloor())+` GROUP BY f.digest`, // #nosec G202 -- constant SQL fragments, the floor is a formatted number
+	// the stored count of each digest (digest_act, kept with every scan and feed write) when the aggregates are
+	// built; else the count from the findings
+	q := `SELECT f.digest, COUNT(*) FROM image_findings f JOIN image_scans s ON s.digest=f.digest AND s.ok=1
+ WHERE f.digest IN (SELECT value FROM json_each(?1)) AND ` + imageActSQL(s.thirdEPSSFloor()) + ` GROUP BY f.digest` // #nosec G202 -- constant SQL fragments, the floor is a formatted number
+	if useDigestActStore && s.txq == nil {
+		var v string
+		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT v FROM summary_state WHERE k='funnel'),'')`).Scan(&v); err == nil && v == "ok" {
+			digestActHits.Add(1)
+			q = `SELECT d.digest, d.n FROM digest_act d JOIN image_scans s ON s.digest=d.digest AND s.ok=1 WHERE d.digest IN (SELECT value FROM json_each(?1))`
+		}
+	}
+	rs, err := queryAll(ctx, s.db, q,
 		func(rw *sql.Rows, x *r) error { return rw.Scan(&x.d, &x.n) }, jsonNames(digests))
 	if err != nil {
 		return nil, err

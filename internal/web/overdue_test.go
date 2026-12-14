@@ -58,8 +58,8 @@ func get(e *env, path string) (int, string) {
 func TestOverdueHiddenWhenSLAOff(t *testing.T) {
 	t.Parallel()
 	e, d := slaEnv(t, false)
-	if code, _ := get(e, "/overdue"); code != http.StatusNotFound {
-		t.Errorf("/overdue with [sla] off: %d", code)
+	if code, _ := get(e, "/fix/overdue"); code != http.StatusNotFound {
+		t.Errorf("/fix/overdue with [sla] off: %d", code)
 	}
 	for _, p := range []string{"/", "/hosts/u1", "/containers", "/images/" + d} {
 		code, b := get(e, p)
@@ -73,17 +73,17 @@ func TestOverdueOnEveryPage(t *testing.T) {
 	t.Parallel()
 	e, d := slaEnv(t, true)
 	_, start := get(e, "/")
-	for _, want := range []string{`aria-label="Overdue"`, `href="/overdue?tier=0"`, `href="/overdue?source=images&amp;tier=0"`} {
+	for _, want := range []string{`aria-label="Overdue"`, `href="/fix/overdue?tier=0"`, `href="/fix/overdue?source=images&amp;tier=0"`} {
 		if !strings.Contains(start, want) {
 			t.Errorf("start page lacks %q", want)
 		}
 	}
 	_, host := get(e, "/hosts/u1")
-	if !strings.Contains(host, `<span class="k">Overdue</span><a href="/overdue?host=u1"`) || !strings.Contains(host, "2 findings") || !strings.Contains(host, "1 image finding") {
+	if !strings.Contains(host, `<span class="k">Overdue</span><a href="/fix/overdue?host=u1"`) || !strings.Contains(host, "2 findings") || !strings.Contains(host, "1 image finding") {
 		t.Errorf("host page overdue fact missing:\n%.2000s", host)
 	}
 	for _, p := range []string{"/containers", "/containers?view=containers"} {
-		if _, b := get(e, p); !strings.Contains(b, "1 image finding is overdue") || !strings.Contains(b, `href="/overdue?source=images"`) {
+		if _, b := get(e, p); !strings.Contains(b, "1 image finding is overdue") || !strings.Contains(b, `href="/fix/overdue?source=images"`) {
 			t.Errorf("%s lacks the overdue note", p)
 		}
 	}
@@ -96,32 +96,32 @@ func TestOverdueOnEveryPage(t *testing.T) {
 func TestOverdueList(t *testing.T) {
 	t.Parallel()
 	e, d := slaEnv(t, true)
-	_, b := get(e, "/overdue")
+	_, b := get(e, "/fix/overdue")
 	for _, want := range []string{"CVE-2099-1", "CVE-2099-2", "u1", "Act now", `data-serversort`, `aria-sort="ascending"`, "Items per page", "Overdue by (days)"} {
 		if !strings.Contains(b, want) {
-			t.Errorf("/overdue lacks %q", want)
+			t.Errorf("/fix/overdue lacks %q", want)
 		}
 	}
 	if strings.Contains(b, "CVE-2099-3") {
 		t.Error("an image finding is in the host list")
 	}
-	_, b = get(e, "/overdue?sort=cve&dir=desc")
+	_, b = get(e, "/fix/overdue?sort=cve&dir=desc")
 	if i, j := strings.Index(b, "CVE-2099-2"), strings.Index(b, "CVE-2099-1"); i < 0 || j < 0 || i > j {
 		t.Error("sort by CVE descending is not applied")
 	}
-	_, b = get(e, "/overdue?source=images")
+	_, b = get(e, "/fix/overdue?source=images")
 	if !strings.Contains(b, "CVE-2099-3") || !strings.Contains(b, "/images/"+d) || strings.Contains(b, "CVE-2099-1") {
 		t.Errorf("image list:\n%.2500s", b)
 	}
-	_, b = get(e, "/overdue?tier=1")
+	_, b = get(e, "/fix/overdue?tier=1")
 	if !strings.Contains(b, "No overdue finding in this tier") {
 		t.Error("tier 1 has no overdue finding")
 	}
-	_, b = get(e, "/overdue?host=u1&per=25")
+	_, b = get(e, "/fix/overdue?host=u1&per=25")
 	if !strings.Contains(b, "CVE-2099-1") {
 		t.Error("host filter")
 	}
-	_, b = get(e, "/overdue?host=nobody")
+	_, b = get(e, "/fix/overdue?host=nobody")
 	if !strings.Contains(b, "No overdue finding for this host") {
 		t.Error("unknown host")
 	}

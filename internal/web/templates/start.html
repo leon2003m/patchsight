@@ -40,7 +40,7 @@
 </section>
 {{end}}
 {{with $.SLA}}<section class="card" aria-label="Overdue">
-<div class="ch"><h2>Overdue</h2><span class="cnt">{{add .Hosts.Total .Images.Total}} finding{{if ne (add .Hosts.Total .Images.Total) 1}}s{{end}} past the SLA limit</span><span class="sp"></span><a href="/overdue">Overdue list</a></div>
+<div class="ch"><h2>Overdue</h2><span class="cnt">{{add .Hosts.Total .Images.Total}} finding{{if ne (add .Hosts.Total .Images.Total) 1}}s{{end}} past the SLA limit</span><span class="sp"></span><a href="/fix/overdue">Overdue list</a></div>
 <div class="tiers">
 <div class="tier"><span class="tn"><a href="{{.HostURL}}">{{thousands .Hosts.Total}}</a></span><span class="tl">host findings with a fix, open longer than the limit of their tier ({{range $i, $l := .HostTiers}}{{if $i}}, {{end}}<a href="{{$l.URL}}">{{$l.Label | lower}}</a> {{$l.N}}{{end}})</span></div>
 <div class="tier"><span class="tn"><a href="{{.ImagesURL}}">{{thousands .Images.Total}}</a></span><span class="tl">container image findings, counted once per image ({{range $i, $l := .ImageTiers}}{{if $i}}, {{end}}<a href="{{$l.URL}}">{{$l.Label | lower}}</a> {{$l.N}}{{end}})</span></div>

@@ -299,7 +299,7 @@ func certObs(raw [][]byte) []store.CryptoObsIn {
 		}
 		d := certDetails{Role: role, SubjectCN: cert.Subject.CommonName, IssuerCN: cert.Issuer.CommonName, NotAfter: cert.NotAfter.UTC().Format(time.RFC3339), SigAlg: cert.SignatureAlgorithm.String()}
 		for j, s := range append(slices.Clone(cert.DNSNames), ipStrings(cert.IPAddresses)...) {
-			if j >= 5 {
+			if j >= maxSANs {
 				break
 			}
 			d.SANs = append(d.SANs, s)

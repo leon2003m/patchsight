@@ -56,6 +56,12 @@ func ValidDir(s string) bool {
 	return dirRe.MatchString(s) && !strings.Contains(s, "..")
 }
 
+// ValidFilePath reports whether s is an acceptable relative file path inside
+// the repository (the same characters as ValidDir, no trailing slash).
+func ValidFilePath(s string) bool {
+	return ValidDir(s) && !strings.HasSuffix(s, "/") && !strings.HasPrefix(s, "/") && !strings.Contains(s, "//")
+}
+
 // Fixes lists the fix kinds a playbook can be declared for, in display order.
 var Fixes = []string{playbook.FixOSUpdate, playbook.FixStackUpdate, playbook.FixDisableSvc, playbook.FixIPLimit, playbook.FixReboot, playbook.FixPackageRemove}
 

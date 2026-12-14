@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"patchsight/internal/inventory"
 	"patchsight/internal/store"
@@ -26,12 +27,12 @@ func TestNotCoveredSection(t *testing.T) {
 	}
 
 	snap := []store.HostSnapshot{
-		{Name: "web1", ZabbixID: "1",
+		{Name: "web1", ZabbixID: "1", PackagesAt: time.Now(),
 			Origin: &inventory.Origins{Known: true, Packages: []inventory.OutOfDistro{{Name: "glpi-agent", Version: "1.21-1", Origin: "dpkg-status"}}},
 			Files:  &inventory.Result[string]{Items: []string{"/opt/<img src=x>"}},
 			Procs:  &inventory.Result[string]{}, ContainersKnown: true, Lang: &inventory.LangScan{}},
-		{Name: "web2", ZabbixID: "2", Origin: &inventory.Origins{}, Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{}, ContainersKnown: true, Lang: &inventory.LangScan{}},
-		{Name: "web3", ZabbixID: "3", Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{}, ContainersKnown: true, Lang: &inventory.LangScan{}},
+		{Name: "web2", ZabbixID: "2", PackagesAt: time.Now(), Origin: &inventory.Origins{}, Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{}, ContainersKnown: true, Lang: &inventory.LangScan{}},
+		{Name: "web3", ZabbixID: "3", PackagesAt: time.Now(), Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{}, ContainersKnown: true, Lang: &inventory.LangScan{}},
 	}
 	if err := e.st.ReplaceSnapshot(context.Background(), snap); err != nil {
 		t.Fatal(err)

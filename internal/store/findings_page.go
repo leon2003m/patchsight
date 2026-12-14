@@ -9,6 +9,10 @@ import (
 	"strings"
 )
 
+// useFindingsListSQL lets the tests switch the SQL page of the list of one host off, to compare it with the old
+// path (every group of the host is built in Go and sorted).
+var useFindingsListSQL = true
+
 // listFindingsPage serves ListFindingsScoped without a host from the
 // maintained group tables instead of folding every finding in Go: the total is
 // the count_rollup sum (host groups of the scope) minus the groups carrying an active
@@ -22,27 +26,45 @@ func (s *Store) listFindingsPage(ctx context.Context, sc Scope, severity string,
 // listFindingsPageAfter is listFindingsPage for the groups that sort after the
 // cursor (nil = from the start). The total is always the number of all matching groups.
 func (s *Store) listFindingsPageAfter(ctx context.Context, sc Scope, severity string, after *FindingCursor, limit int) ([]Finding, int, error) {
+	return s.listFindingsPageHost(ctx, sc, "", severity, after, limit)
+}
+
+// listFindingsPageHost is listFindingsPageAfter for one host (host != "": the groups of that host, if it is in
+// the scope). The page walks the index finding_groups_list (migration 0184) in the order of compareFinding
+// and stops after the limit; the total of a host is one count over its groups.
+func (s *Store) listFindingsPageHost(ctx context.Context, sc Scope, host, severity string, after *FindingCursor, limit int) ([]Finding, int, error) {
 	now := s.nowStr()
 	scope := sc.json()
-	var total sql.NullInt64
-	if err := s.q().QueryRowContext(ctx, `SELECT SUM(n) FROM count_rollup c WHERE c.loc=0 AND c.sc IN (SELECT value FROM json_each(?2)) AND (?1='' OR c.severity=?1)`, severity, rollupScopesJSON(sc)).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	var assessed int
-	if err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM assessments a JOIN finding_groups g ON g.host=a.host AND g.vuln_id=a.vuln_id
+	var n int
+	if host == "" {
+		var total sql.NullInt64
+		if err := s.q().QueryRowContext(ctx, `SELECT SUM(n) FROM count_rollup c WHERE c.loc=0 AND c.sc IN (SELECT value FROM json_each(?2)) AND (?1='' OR c.severity=?1)`, severity, rollupScopesJSON(sc)).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+		var assessed int
+		if err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM assessments a JOIN finding_groups g ON g.host=a.host AND g.vuln_id=a.vuln_id
  WHERE `+activeAssessSQL("a", "?3")+` AND (?1='' OR g.severity=?1) AND `+hostScopeSQL("g.host", "?2"), severity, scope, now).Scan(&assessed); err != nil {
+			return nil, 0, err
+		}
+		n = int(total.Int64) - assessed
+	} else if err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM finding_groups g WHERE g.host=?4 AND (?1='' OR g.severity=?1) AND `+hostScopeSQL("g.host", "?2")+
+		` AND NOT EXISTS (SELECT 1 FROM assessments a WHERE a.host=g.host AND a.vuln_id=g.vuln_id AND `+activeAssessSQL("a", "?3")+`)`, severity, scope, now, host).Scan(&n); err != nil {
 		return nil, 0, err
 	}
-	n := int(total.Int64) - assessed
 	if limit <= 0 || n <= 0 {
 		return nil, max(n, 0), nil
 	}
+	lo, hi := 0, 4 // the severity as a range of sevrank: the index of the order then starts at the right place
+	if i := slices.Index(severityNames5[:], severity); i >= 0 {
+		lo, hi = i, i
+	}
 	rows, err := queryAll(ctx, s.q(), `SELECT `+groupCols+` FROM finding_groups g
- WHERE (?1='' OR g.severity=?1) AND `+hostScopeSQL("g.host", "?2")+` AND NOT EXISTS (SELECT 1 FROM assessments a WHERE a.host=g.host AND a.vuln_id=g.vuln_id AND `+activeAssessSQL("a", "?3")+`)
- AND (?5=0 OR (g.sevrank, -g.remote_unauth, g.impact_rank, -(g.fixed_version=''), g.host, g.pkg, g.vuln_id, g.installed, g.ecosystem)
+ WHERE (?1='' OR g.severity=?1) AND (?15='' OR g.host=?15) AND `+hostScopeSQL("g.host", "?2")+` AND NOT EXISTS (SELECT 1 FROM assessments a WHERE a.host=g.host AND a.vuln_id=g.vuln_id AND `+activeAssessSQL("a", "?3")+`)
+ AND g.sevrank>=?6 AND g.sevrank BETWEEN ?16 AND ?17
+ AND (?5=0 OR (g.sevrank, -g.remote_unauth, g.impact_rank, g.hasfix-1, g.host, g.pkg, g.vuln_id, g.installed, g.ecosystem)
    > (?6, -?7, ?8, -?9, ?10, ?11, ?12, ?13, ?14))
- ORDER BY g.sevrank, g.remote_unauth DESC, g.impact_rank, (g.fixed_version='') DESC, g.host, g.pkg, g.vuln_id, g.installed, g.ecosystem LIMIT ?4`,
-		func(r *sql.Rows, g *groupRow) error { return scanGroupRow(r, g) }, append([]any{severity, scope, now, limit}, after.args()...)...)
+ ORDER BY g.sevrank, g.remote_unauth DESC, g.impact_rank, g.hasfix, g.host, g.pkg, g.vuln_id, g.installed, g.ecosystem LIMIT ?4`,
+		func(r *sql.Rows, g *groupRow) error { return scanGroupRow(r, g) }, append(append([]any{severity, scope, now, limit}, after.args()...), host, lo, hi)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -96,8 +118,8 @@ func cmpCursor(a, b FindingCursor) int {
 // (nil = from the start), at most limit of them, plus the total number of groups
 // matching. It reads no row before the cursor for the whole-fleet list.
 func (s *Store) ListFindingsAfterScoped(ctx context.Context, sc Scope, host, severity string, after *FindingCursor, limit int) ([]Finding, int, error) {
-	if host == "" {
-		return s.listFindingsPageAfter(ctx, sc, severity, after, limit)
+	if host == "" || useFindingsListSQL {
+		return s.listFindingsPageHost(ctx, sc, host, severity, after, limit)
 	}
 	f := FindingFilter{Host: host, Severity: severity}
 	f.scope = sc
@@ -116,3 +138,5 @@ func (s *Store) ListFindingsAfterScoped(ctx context.Context, sc Scope, host, sev
 	}
 	return gs, total, nil
 }
+
+var severityNames5 = [5]string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"}

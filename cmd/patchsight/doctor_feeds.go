@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"patchsight/internal/config"
+	"patchsight/internal/digest"
 	"patchsight/internal/store"
 )
 
@@ -249,6 +251,72 @@ func archFeedCheck(c config.Arch, f store.DoctorFacts, factsErr error, now time.
 		l.text += fmt.Sprintf(", %d groups", st.Rows)
 	}
 	return feedsCheck("Arch Security Tracker", []feedLine{l}, "Read the hint in brackets: network errors name egress or DNS, HTTP errors name the status and the URL. Then wait one refresh time. Without tracker data an Arch Linux host is not covered (docs/RUNBOOK.md, doctor).")
+}
+
+// vexFeedCheck reports the VEX repository download ([vex], source "repo"). It is a WARN when the
+// repositories were never downloaded or the last download is older than twice the refresh time.
+func vexFeedCheck(c config.VEX, trivyOn bool, f store.DoctorFacts, factsErr error, now time.Time) docCheck {
+	if !trivyOn || !c.Enabled || !slices.Contains(c.Sources, "repo") {
+		return docCheck{Status: docOK, Fact: "VEX repositories: not configured ([vex] enabled with source repo)"}
+	}
+	if factsErr != nil {
+		return docCheck{Status: docWarn, Fact: "VEX repositories are on, state unknown: the database was not read", Next: "Fix the database check first."}
+	}
+	st := f.VEXFeed
+	l := feedState("VEX", firstOr(c.RepoURLs), st.LastOK, st.LastTry, st.Error, c.Refresh.Duration, now)
+	return feedsCheck("VEX repositories", []feedLine{l}, "Read the hint in brackets: network errors name egress or DNS, HTTP errors name the status and the URL. Then wait one refresh time. Until the first download works, maintainer VEX statements are not applied (docs/RUNBOOK.md, doctor).")
+}
+
+// coverageGitCheck reports the update coverage read from the Git repository
+// ([update_coverage] git_inventories). It is a WARN when the inventory files were never read, the
+// last read failed, or the last good read is older than twice the refresh time. Until a read works,
+// every host is "unknown" in the update coverage column, never "covered".
+func coverageGitCheck(c config.UpdateCoverage, repo config.PlaybookRepo, f store.DoctorFacts, factsErr error, now time.Time) docCheck {
+	if !c.Enabled || len(c.GitInventories) == 0 {
+		return docCheck{Status: docOK, Fact: "update coverage from Git: not configured ([update_coverage] git_inventories)"}
+	}
+	if factsErr != nil {
+		return docCheck{Status: docWarn, Fact: "update coverage from Git is on, state unknown: the database was not read", Next: "Fix the database check first."}
+	}
+	st := f.CoverageGit
+	l := feedState("Update coverage (Git)", repo.APIURL, st.LastOK, st.LastTry, st.Error, c.Refresh.Duration, now)
+	return feedsCheck("update coverage from Git", []feedLine{l}, "Read the hint in brackets. The inventory files are read from the [playbook_repo] repository with its read token; a missing file, a wrong path or an inventory that cannot be parsed makes every host unknown (docs/PLAYBOOK-CHECK.md, update coverage).")
+}
+
+func firstOr(s []string) string {
+	if len(s) == 0 {
+		return ""
+	}
+	return s[0]
+}
+
+// digestLostWeeks is how long a lost digest week stays a WARN in the doctor.
+const digestLostWeeks = 2
+
+// digestCheck reports the weekly digest ([notify.digest]). It is a WARN while a send keeps failing
+// in the current week, and when the digest of a recent week was never sent.
+func digestCheck(n config.Notify, f store.DoctorFacts, factsErr error, now time.Time) docCheck {
+	if !n.Enabled || !n.Digest.Enabled {
+		return docCheck{Status: docOK, Fact: "weekly digest: not configured ([notify.digest] is off)"}
+	}
+	if factsErr != nil {
+		return docCheck{Status: docWarn, Fact: "weekly digest is on, state unknown: the database was not read", Next: "Fix the database check first."}
+	}
+	wk := digest.Week(now)
+	var problems []string
+	for _, ch := range []string{"email", "matrix"} {
+		if t := f.DigestTries[ch]; t.Week == wk && t.Tries > 0 {
+			problems = append(problems, fmt.Sprintf("%s: %d failed sends this week, last %s ago, still retrying", ch, t.Tries, age(now.Sub(t.Last))))
+		}
+		if lw := f.DigestLost[ch]; lw > 0 && wk-lw <= digestLostWeeks {
+			problems = append(problems, fmt.Sprintf("%s: the digest of the week of %s was never sent", ch, digest.WeekStart(lw).Format("2006-01-02")))
+		}
+	}
+	if len(problems) == 0 {
+		return docCheck{Status: docOK, Fact: "weekly digest: no failed send"}
+	}
+	return docCheck{Status: docWarn, Fact: "weekly digest: " + strings.Join(problems, "; "),
+		Next: "Check the mail server or the Matrix homeserver and the logs of the digest job. The job retries with a growing wait until the end of the week (docs/RUNBOOK.md, doctor)."}
 }
 
 // firmwareFeedCheck reports the firmware data. It has no outbound feed: the hosts send it in the

@@ -11,7 +11,7 @@ func TestPackagesVulnColumnsAndSort(t *testing.T) {
 	t.Parallel()
 	e := newImgEnv(t, false)
 	ctx := context.Background()
-	h := HostSnapshot{Name: "host001.example.org", ZabbixID: "z1", Packages: []inventory.Package{
+	h := HostSnapshot{Name: "host001.example.org", ZabbixID: "z1", PackagesAt: e.s.now(), Packages: []inventory.Package{
 		{Name: "libfoo", Version: "1"}, {Name: "libbar", Version: "1"}, {Name: "libclean", Version: "1"}}}
 	e.snap(h)
 	low := watchFinding("CVE-2026-0301", "libbar", "2")
@@ -58,7 +58,7 @@ func TestSoftwareKernelBuildIsOneRow(t *testing.T) {
 		fs = append(fs, f)
 	}
 	pkgs = append(pkgs, inventory.Package{Name: "curl", Version: "1"})
-	h := HostSnapshot{Name: "host002.example.org", ZabbixID: "z2", Packages: pkgs}
+	h := HostSnapshot{Name: "host002.example.org", ZabbixID: "z2", PackagesAt: e.s.now(), Packages: pkgs}
 	e.snap(h)
 	if err := e.s.SaveScan(ctx, h.Name, "x", "db", fs); err != nil {
 		t.Fatal(err)

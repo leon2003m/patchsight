@@ -11,7 +11,7 @@ import (
 const (
 	ActionUpgrade = "upgrade" // apt-get install --only-upgrade
 	ActionKernel  = "kernel"  // kernel ABI package: new kernel, reboot, autoremove the old one
-	ActionRemove  = "remove"  // left over from an older release: remove, nothing to upgrade to
+	ActionRemove  = "remove"  // other release line than the fix: remove, --only-upgrade does not reach it
 	// ActionContainerKernel: kernel package of a host that is a container; it runs the
 	// host's kernel, so nothing is installed or rebooted here (store.ContainerKernelFixText).
 	ActionContainerKernel = "container_kernel"
@@ -137,9 +137,9 @@ func Assess(pkg, installed, target string, apt *store.HostApt) Assessment {
 	if c := apt.Candidates[pkg]; c != "" {
 		cand = c
 	}
-	return Assessment{Action: ActionUpgrade, Note: name + " offers no version >= " + target + " (candidate: " + cand + "); run " + refresh + " first, if still none the repository does not carry the fix for this package"}
+	return Assessment{Action: ActionUpgrade, Note: name + " offers no version >= " + target + " (candidate: " + cand + "); run " + refresh + " first, if still none the configured repositories offer no fixed version of this package"}
 }
 
 func removeNote(target string) string {
-	return "left over from an older release: no version of this package line reaches " + target + "; remove it if nothing needs it"
+	return "other release line: no version of this package line reaches " + target + "; remove it if nothing needs it"
 }

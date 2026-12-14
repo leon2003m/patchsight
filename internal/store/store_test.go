@@ -277,3 +277,31 @@ func TestNewDatabaseFilesAre0600(t *testing.T) {
 		t.Errorf("existing file mode %o", fi.Mode().Perm())
 	}
 }
+
+func TestStartAttemptsSinceCountsPreUpgradeStarted(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	// A start written before attempts were recorded: only task_started exists.
+	if err := s.Audit(ctx, "admin", "task_started", "h1", "approval=1 task=7 detail="); err != nil {
+		t.Fatal(err)
+	}
+	at, err := s.StartAttemptsSince(ctx, time.Now().Add(-time.Hour))
+	if err != nil || len(at) != 1 || at[0].Tenant != "" {
+		t.Fatalf("pre-upgrade start not seeded: %+v %v", at, err)
+	}
+	// After the upgrade every start writes an attempt and a task_started row:
+	// the pair must count once.
+	if err := s.Audit(ctx, "system", ActionTaskStartAttempt, "", StartAttemptTenantParams("a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Audit(ctx, "admin", "task_started", "h1", "approval=2 task=8 detail="); err != nil {
+		t.Fatal(err)
+	}
+	at, err = s.StartAttemptsSince(ctx, time.Now().Add(-time.Hour))
+	if err != nil || len(at) != 2 {
+		t.Fatalf("want 1 old + 1 attempt, got %+v %v", at, err)
+	}
+	if at, _ = s.StartAttemptsSince(ctx, time.Now().Add(time.Hour)); len(at) != 0 {
+		t.Fatalf("future cutoff should drop all: %+v", at)
+	}
+}

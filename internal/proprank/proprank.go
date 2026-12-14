@@ -44,8 +44,11 @@ import (
 	"patchsight/internal/store"
 )
 
-// MaxOpen bounds how many open proposals are loaded and ranked per request
-// (the newest MaxOpen of the caller's scope).
+// MaxOpen bounds the fallback of Page and Of for a Lister that keeps no stored
+// ranks (no RankStore): they load the newest MaxOpen open proposals of the
+// caller's scope and rank them in the request. With a RankStore the background
+// ranking (Refresher) stores the ranks of all open proposals and a request only
+// reads them, so this bound does not apply there.
 const MaxOpen = 2000
 
 // Keys are the values the order is built from.
@@ -68,7 +71,7 @@ type Keys struct {
 	FixClear            bool     `json:"fix_clear" jsonschema:"every target has one clear fixed version newer than installed"`
 	Disruption          string   `json:"disruption" jsonschema:"none | restart_services | reboot"`
 	CVECount            int      `json:"cve_count" jsonschema:"distinct CVE ids"`
-	ContainerKernel     int      `json:"container_kernel_targets" jsonschema:"targets of kernel packages on a host that is a container: they have no effect there (the host runs the hypervisor's kernel) and are left out of every other key"`
+	ContainerKernel     int      `json:"container_kernel_targets" jsonschema:"targets of kernel packages on a host that is a container: they have no effect there (the container runs the kernel of its host) and are left out of every other key"`
 	ContainerType       string   `json:"container_type,omitempty" jsonschema:"container type the host reported (lxc, docker, ...); absent = not a container or not known to be one"`
 	CreatedAt           string   `json:"created_at" jsonschema:"when the proposal was opened (older ranks first on a tie)"`
 
@@ -87,6 +90,9 @@ type Item struct {
 	Keys *Keys
 	// OpenTotal is the number of ranked proposals in the caller's scope.
 	OpenTotal int
+	// Pending: an open proposal whose rank the background ranking has not
+	// computed yet (Rank 0, Keys nil); it is listed after the ranked ones.
+	Pending bool
 }
 
 var sevOrder = map[string]int{"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
@@ -457,9 +463,11 @@ func sortedKeys(m map[string]bool) []string {
 // total number of proposals in it. With includeAll false only open proposals
 // are listed, ranked. With includeAll true the ranked open ones come first,
 // then every other proposal newest first (Rank 0, Keys nil).
-func Page(ctx context.Context, l Lister, src Source, sc store.Scope, includeAll bool, limit, offset int) (items []Item, total int, err error) {
+//
+// bg is the background ranking of the server (see List); nil = rank now if needed.
+func Page(ctx context.Context, l Lister, src Source, bg *Refresher, sc store.Scope, includeAll bool, limit, offset int) (items []Item, total int, err error) {
 	if rs, ok := l.(RankStore); ok { // the store keeps the ranks: SQL order, only the window is decoded
-		return pageStored(ctx, rs, src, sc, includeAll, limit, offset)
+		return pageStored(ctx, rs, src, bg, sc, includeAll, limit, offset)
 	}
 	open, err := l.ListOpenProposalsScoped(ctx, sc, MaxOpen)
 	if err != nil {
@@ -489,10 +497,10 @@ func Page(ctx context.Context, l Lister, src Source, sc store.Scope, includeAll 
 }
 
 // Of returns the ranked item of one proposal (Rank 0 and no keys if it is not
-// open or fell outside the MaxOpen bound).
-func Of(ctx context.Context, l Lister, src Source, sc store.Scope, p store.Proposal) (Item, error) {
+// open or fell outside the MaxOpen bound, or Pending with a background bg).
+func Of(ctx context.Context, l Lister, src Source, bg *Refresher, sc store.Scope, p store.Proposal) (Item, error) {
 	if rs, ok := l.(RankStore); ok {
-		return ofStored(ctx, rs, src, sc, p)
+		return ofStored(ctx, rs, src, bg, sc, p)
 	}
 	open, err := l.ListOpenProposalsScoped(ctx, sc, MaxOpen)
 	if err != nil {
@@ -516,6 +524,9 @@ func Of(ctx context.Context, l Lister, src Source, sc store.Scope, p store.Propo
 // Reason is the one-line human text of the keys that placed the item.
 func (it Item) Reason() string {
 	if it.Keys == nil {
+		if it.Pending {
+			return "ranking pending: the background ranking has not computed the rank of this proposal yet; it is listed after the ranked ones until then"
+		}
 		if it.State == store.StateOpen {
 			return fmt.Sprintf("not ranked: more than %d open proposals, this one is outside the ranked bound and is not listed by list_proposals", MaxOpen)
 		}
@@ -539,7 +550,7 @@ func (it Item) Reason() string {
 		it.Rank, it.OpenTotal, k.Bucket, tier, plural(k.TierTargets, "target"), k.RemoteUnauthTargets, kevText(k), exposureText(k), epssText(k),
 		k.WorstSeverity, fix, dis, plural(k.CVECount, "CVE"), date)
 	if k.ContainerKernel > 0 {
-		reason += fmt.Sprintf("; host is a container (%s): %s of kernel packages have no effect here (the host runs the hypervisor's kernel, patch that) and are not counted above",
+		reason += fmt.Sprintf("; host is a container (%s): %s of kernel packages have no effect here (the container runs the kernel of its host, patch that) and are not counted above",
 			k.ContainerType, plural(k.ContainerKernel, "target"))
 		if k.WorstTier == "" {
 			reason += "; nothing else to fix on this host, so it ranks last"
@@ -554,6 +565,9 @@ func (it Item) Reason() string {
 func (it Item) Chips() []string {
 	k := it.Keys
 	if k == nil {
+		if it.Pending {
+			return []string{"Ranking pending: the background ranking has not computed this rank yet"}
+		}
 		if it.State == store.StateOpen {
 			return []string{"Not ranked: outside the ranked bound"}
 		}

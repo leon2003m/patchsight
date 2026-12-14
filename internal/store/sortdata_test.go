@@ -31,6 +31,7 @@ func vendorWorld(t *testing.T, s *Store) {
 			t.Fatal(err)
 		}
 	}
+	picksAfterOSChange(t, s) // the test wrote hosts.os_id directly: a snapshot would pick the versions again
 	verdicts := []string{VerdictAffected, VerdictWontFix, VerdictDeferred, VerdictMinor, VerdictNotAffected, VerdictUnknown}
 	var rows []VendorVerdict
 	for c := 0; c < 25; c++ {

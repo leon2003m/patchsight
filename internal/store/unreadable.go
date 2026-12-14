@@ -37,3 +37,42 @@ WHERE host IN (SELECT name FROM hosts WHERE `+hostScopeSQL("name", "?1")+`) ORDE
 			return r.Scan(&a.Host, &a.Ecosystem, &a.Path)
 		}, sc.json())
 }
+
+// Reasons why an item is incomplete (ItemCut.Code). The collector sets them, the host page explains them.
+const (
+	CutZabbixLimit   = "zabbix-limit"   // the value is at or above the Zabbix text limit
+	CutTooLarge      = "too-large"      // the value is larger than PatchSight accepts
+	CutAgentCap      = "agent-cap"      // the agent stopped at its cap (N = paths listed, 0 = unknown)
+	CutAgentTime     = "agent-time"     // the agent search ran out of time (N = paths listed)
+	CutUnreadableCap = "unreadable-cap" // more unreadable paths than the agent lists (N = listed)
+	CutDecode        = "decode"         // the compressed value is damaged
+	CutNoHeader      = "no-header"      // no valid header
+	CutAgentFailed   = "agent-failed"   // the agent script failed on the host
+	CutRejected      = "rejected"       // the whole value was rejected (too many lines, ...)
+	CutBadLines      = "bad-lines"      // N lines could not be read
+	CutUnreadable    = "unreadable"     // N paths could not be read by the agent user
+	CutEmptyList     = "empty-list"     // a package list without rows
+	CutAbsent        = "absent"         // the host has no such package manager
+)
+
+// ItemCut is one reason why the item Item of a host is incomplete. N is a count that belongs to Code.
+type ItemCut struct {
+	Item, Code string
+	N          int
+}
+
+func insertCuts(ctx context.Context, tx *sql.Tx, host string, list []ItemCut) error {
+	for _, c := range list {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO item_cut_reasons(host,item,code,n) VALUES (?,?,?,?)`,
+			host, c.Item, c.Code, c.N); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CutsOf lists the reasons of the incomplete items of one host, sorted by item and code.
+func (s *Store) CutsOf(ctx context.Context, host string) ([]ItemCut, error) {
+	return queryAll(ctx, s.q(), `SELECT item,code,n FROM item_cut_reasons WHERE host=? ORDER BY item,code`,
+		func(r *sql.Rows, c *ItemCut) error { return r.Scan(&c.Item, &c.Code, &c.N) }, host)
+}

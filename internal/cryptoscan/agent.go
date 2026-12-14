@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"patchsight/internal/cryptopolicy"
 	"patchsight/internal/inventory"
@@ -49,10 +50,7 @@ func AgentProbe(host string, at time.Time, s inventory.CryptoScan) store.CryptoP
 	for _, f := range s.CertFiles {
 		var set obsSet
 		set.addAll(agentCertObs([]inventory.CryptoCert{f.Cert}, "file"))
-		path := f.Path
-		if len(path) > 200 {
-			path = path[:200]
-		}
+		path := shortText(f.Path, 200)
 		p.Endpoints = append(p.Endpoints, store.CryptoEndpointIn{IP: agentAddrFile, Port: 0, Protocol: agentProtoCertFile, SNI: path,
 			Status: store.CryptoStatusOK, Obs: set.list, Notes: "certificate file on the host"})
 	}
@@ -76,10 +74,13 @@ func AgentProbe(host string, at time.Time, s inventory.CryptoScan) store.CryptoP
 }
 
 func shortText(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
+	if len(s) <= n {
+		return s
 	}
-	return s
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // agentSSH builds the SSH endpoints from the sshd -T settings. An sshd that was found but gave no
@@ -226,7 +227,7 @@ func agentTLS(s inventory.CryptoScan, t inventory.CryptoTLSPort) store.CryptoEnd
 	}
 	set.addAll(agentCertObs(t.Chain, "chain"))
 	set.add(obs(cryptopolicy.CatPort, "tcp/"+strconv.Itoa(t.Port), proto, 0, "", ""))
-	notes := append([]string(nil), t.Notes...)
+	notes := append([]string(nil), t.Notes[:min(len(t.Notes), 16)]...)
 	notes = append(notes, "tested on the host with its own openssl; no server name sent")
 	notes = append(notes, agentNotes(s)...)
 	if len(t.Chain) == 0 {
@@ -245,11 +246,19 @@ func agentAddr(a string) string {
 	return shortText(a, 64)
 }
 
+// maxSANs is how many subject alternative names a stored certificate keeps (network and agent).
+const maxSANs = inventory.MaxCryptoSANs
+
+const agentNotesMax = 16
+
 // agentNotes lists what the host openssl could not test (never shown as clean).
 func agentNotes(s inventory.CryptoScan) []string {
 	var n []string
-	for _, v := range s.TLS.UntestedVersions {
-		n = append(n, v+" not testable with the host openssl")
+	for i, v := range s.TLS.UntestedVersions {
+		if i >= agentNotesMax {
+			break
+		}
+		n = append(n, shortText(v, 64)+" not testable with the host openssl")
 	}
 	m := reOSSLVer.FindStringSubmatch(s.OpenSSL.Version)
 	if m == nil {
@@ -344,7 +353,7 @@ func agentCertObs(chain []inventory.CryptoCert, role string) []store.CryptoObsIn
 			}
 		}
 		alg, param, bits := agentKeyParam(c.Alg, c.Curve, c.Bits)
-		d := certDetails{Role: r, SubjectCN: c.Subject, IssuerCN: c.Issuer, SANs: c.SANs, NotAfter: c.NotAfter, SigAlg: c.SigAlg}
+		d := certDetails{Role: r, SubjectCN: c.Subject, IssuerCN: c.Issuer, SANs: c.SANs[:min(len(c.SANs), maxSANs)], NotAfter: c.NotAfter, SigAlg: c.SigAlg}
 		if alg == "ecdsa" {
 			d.Curve = param
 		}

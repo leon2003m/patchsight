@@ -110,7 +110,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request, sess Session
 	}
 	v.OS = osBars(page.Hosts)
 
-	gl, err := s.store.ListCVEPage(r.Context(), ss, store.CombinedFilter{Park: true}, store.CVESpec{Limit: startPatchRead})
+	gl, err := s.store.ListCVEPageStart(r.Context(), ss, store.CombinedFilter{Park: true}, store.CVESpec{Limit: startPatchRead})
 	if err != nil {
 		s.log.Error("start page patch now", "err", err) // the page stays usable without the card
 	} else {

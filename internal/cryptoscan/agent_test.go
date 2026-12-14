@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"patchsight/internal/cryptopolicy"
 	"patchsight/internal/inventory"
@@ -298,5 +299,57 @@ func TestAgentSamePortTwoAddressesStayTwoEndpoints(t *testing.T) {
 	}
 	if len(ips) != 2 || ips["127.0.0.1"] != store.CryptoStatusOK || ips["10.0.0.5"] != store.CryptoStatusError {
 		t.Fatalf("want both endpoints of port 8443 with their own status, got %v", ips)
+	}
+}
+
+func TestAgentProbeBoundsHostileLists(t *testing.T) {
+	s := weakScan()
+	s.TLS.UntestedVersions = make([]string, 2_000_000)
+	for i := range s.TLS.UntestedVersions[:1000] {
+		s.TLS.UntestedVersions[i] = "v" + strings.Repeat("é", 100)
+	}
+	for i := range 200 {
+		ep := s.TLS.Endpoints[0]
+		ep.Port = 1000 + i
+		ep.Notes = make([]string, 5000)
+		s.TLS.Endpoints = append(s.TLS.Endpoints, ep)
+	}
+	start := time.Now()
+	p := AgentProbe("h", agentT0, s)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("slow: %v", d)
+	}
+	for _, e := range p.Endpoints {
+		if len(e.Notes) > 900 || !utf8.ValidString(e.Notes) {
+			t.Errorf("notes: len %d valid %v", len(e.Notes), utf8.ValidString(e.Notes))
+		}
+	}
+}
+
+func TestAgentCertSANsCapped(t *testing.T) {
+	c := inventory.CryptoCert{Alg: "rsa", Bits: 1024, SigAlg: "sha1WithRSAEncryption", Fingerprint: "ab"}
+	for range 10000 {
+		c.SANs = append(c.SANs, "host.example")
+	}
+	for _, o := range agentCertObs([]inventory.CryptoCert{c}, "file") {
+		var d certDetails
+		if err := json.Unmarshal([]byte(o.Details), &d); err != nil {
+			t.Fatal(err)
+		}
+		if len(d.SANs) != maxSANs {
+			t.Errorf("sans = %d", len(d.SANs))
+		}
+	}
+}
+
+func TestShortTextRuneBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		n    int
+		want string
+	}{{"abc", 5, "abc"}, {"aéb", 2, "a"}, {"aéb", 3, "aé"}, {"日本", 4, "日"}} {
+		if got := shortText(tc.in, tc.n); got != tc.want {
+			t.Errorf("shortText(%q,%d) = %q, want %q", tc.in, tc.n, got, tc.want)
+		}
 	}
 }

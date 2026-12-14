@@ -120,6 +120,28 @@ type fake struct {
 	builds   int
 	saveErr  error
 	buildErr error
+	tries    map[string]store.DigestTry // the saved retry state
+	lost     map[string]int64
+}
+
+func (f *fake) DigestTry(_ context.Context, ch string) (store.DigestTry, error) {
+	return f.tries[ch], nil
+}
+
+func (f *fake) SetDigestTry(_ context.Context, ch string, t store.DigestTry) error {
+	if f.tries == nil {
+		f.tries = map[string]store.DigestTry{}
+	}
+	f.tries[ch] = t
+	return nil
+}
+
+func (f *fake) SetDigestLost(_ context.Context, ch string, w int64) error {
+	if f.lost == nil {
+		f.lost = map[string]int64{}
+	}
+	f.lost[ch] = w
+	return nil
 }
 
 func (f *fake) ListCVEGroupsScoped(context.Context, store.Scope, store.CombinedFilter, int) (store.CVEGroupList, error) {
@@ -250,23 +272,122 @@ func TestScheduleWeekdayAndHour(t *testing.T) {
 	}
 }
 
-func TestFailedSendRetriesThenStops(t *testing.T) {
+func TestRetryDelay(t *testing.T) {
+	for _, c := range []struct {
+		tries int
+		want  time.Duration
+	}{
+		{1, 10 * time.Minute}, {2, 20 * time.Minute}, {3, 40 * time.Minute}, {4, 80 * time.Minute},
+		{5, 160 * time.Minute}, {6, 320 * time.Minute}, {7, 6 * time.Hour}, {50, 6 * time.Hour},
+	} {
+		if got := retryDelay(c.tries); got != c.want {
+			t.Errorf("retryDelay(%d) = %s, want %s", c.tries, got, c.want)
+		}
+	}
+}
+
+// A long outage: the job keeps trying with a growing wait and sends when the target is back.
+func TestFailedSendBacksOffAndRecovers(t *testing.T) {
 	clock := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	src, snd := &fake{}, &sink{err: errors.New("smtp down")}
 	j := newJob(src, snd, &clock)
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 6*24; i++ { // one day of ticks every 10 minutes
 		j.Tick(context.Background())
+		clock = clock.Add(10 * time.Minute)
 	}
-	if src.builds != maxTries {
-		t.Errorf("tried %d times, want %d", src.builds, maxTries)
+	// 10m, 20m, 40m, 80m, 160m, 320m, then every 6h: far fewer builds than ticks, far more than 4
+	if src.builds < 8 || src.builds > 12 {
+		t.Errorf("tried %d times in a day, want 8 to 12", src.builds)
 	}
-	if src.week != 0 {
-		t.Error("state saved after a failed send")
+	if src.week != 0 || len(snd.subjects) != 0 {
+		t.Error("state saved or mail sent while the send failed")
+	}
+	snd.err = nil // back after more than a day, still in the same week
+	clock = clock.Add(7 * time.Hour)
+	if !j.Tick(context.Background()) || len(snd.subjects) != 1 {
+		t.Fatal("not sent after the outage")
+	}
+	if src.tries[mailChannel].Tries != 0 {
+		t.Error("retry state kept after a send")
+	}
+}
+
+func TestRetryStateSurvivesRestart(t *testing.T) {
+	clock := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	src, snd := &fake{}, &sink{err: errors.New("smtp down")}
+	j := newJob(src, snd, &clock)
+	j.Tick(context.Background())
+	j2 := newJob(src, snd, &clock) // restart: new job, same saved state
+	clock = clock.Add(2 * time.Minute)
+	j2.Tick(context.Background())
+	if src.builds != 1 {
+		t.Fatalf("a restart tried again at once (%d builds)", src.builds)
+	}
+	clock = clock.Add(9 * time.Minute) // 11 minutes after the failure
+	j2.Tick(context.Background())
+	if src.builds != 2 {
+		t.Fatalf("no retry after the wait (%d builds)", src.builds)
+	}
+	if got := src.tries[mailChannel].Tries; got != 2 {
+		t.Errorf("saved tries = %d, want 2", got)
+	}
+}
+
+// The week ends without a send: the loss is saved once, and the next week sends again.
+func TestGiveUpAtWeekEnd(t *testing.T) {
+	clock := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	wk := Week(clock)
+	src, snd := &fake{}, &sink{err: errors.New("smtp down")}
+	j := newJob(src, snd, &clock)
+	j.Tick(context.Background())
+	clock = time.Date(2026, 12, 13, 23, 50, 0, 0, time.UTC) // Sunday, same week
+	j.Tick(context.Background())
+	if src.lost[mailChannel] != 0 {
+		t.Fatal("reported as lost before the week ended")
+	}
+	clock = time.Date(2026, 12, 14, 7, 0, 0, 0, time.UTC) // next week, before the send hour
+	j.Tick(context.Background())
+	if src.lost[mailChannel] != wk {
+		t.Fatalf("lost week = %d, want %d", src.lost[mailChannel], wk)
+	}
+	if src.tries[mailChannel].Tries != 0 {
+		t.Error("retry state kept after giving up")
 	}
 	snd.err = nil
-	clock = clock.AddDate(0, 0, 7)
+	clock = time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)
 	if !j.Tick(context.Background()) {
 		t.Error("next week did not send")
+	}
+}
+
+func TestWeekStart(t *testing.T) {
+	if got := WeekStart(Week(time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC))); !got.Equal(time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("WeekStart = %s", got)
+	}
+}
+
+// The send worked, the save failed: the save is repeated and the week is not sent again, not even
+// by a restart after the save worked.
+func TestStateSaveIsRetried(t *testing.T) {
+	clock := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	src, snd := &fake{saveErr: errors.New("db")}, &sink{}
+	j := newJob(src, snd, &clock)
+	j.Tick(context.Background())
+	clock = clock.Add(10 * time.Minute)
+	j.Tick(context.Background())
+	if src.week != 0 || len(snd.subjects) != 1 {
+		t.Fatalf("week %d, sent %d", src.week, len(snd.subjects))
+	}
+	src.saveErr = nil
+	clock = clock.Add(10 * time.Minute)
+	j.Tick(context.Background())
+	if src.week != Week(clock) {
+		t.Fatalf("state not saved after the retry (week %d)", src.week)
+	}
+	j2 := newJob(src, snd, &clock)
+	clock = clock.Add(10 * time.Minute)
+	if j2.Tick(context.Background()) || len(snd.subjects) != 1 {
+		t.Fatal("sent again after the state was saved")
 	}
 }
 

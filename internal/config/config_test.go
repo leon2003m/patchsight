@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func write(t *testing.T, s string) string {
@@ -568,5 +569,19 @@ func TestListenTCPNeedsOptIn(t *testing.T) {
 		if _, err := Load(write(t, in)); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestLoadTrivyScanStartDelay(t *testing.T) {
+	c, err := Load(write(t, `kill_switch_path = "/k"`))
+	if err != nil || c.Trivy.StartDelay() != 3*time.Minute {
+		t.Fatalf("default: %v %v", c.Trivy.StartDelay(), err)
+	}
+	c, err = Load(write(t, "kill_switch_path = \"/k\"\n[trivy]\nscan_start_delay = \"0s\""))
+	if err != nil || c.Trivy.StartDelay() != 0 {
+		t.Fatalf("zero: %v %v", c.Trivy.StartDelay(), err)
+	}
+	if _, err = Load(write(t, "kill_switch_path = \"/k\"\n[trivy]\nscan_start_delay = \"2h\"")); err == nil {
+		t.Fatal("2h accepted")
 	}
 }

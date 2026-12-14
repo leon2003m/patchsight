@@ -84,6 +84,7 @@ type cryptoEPRow struct {
 	Port                     int
 	Protocol, SNI            string
 	Verdict, Class, Hint     string
+	VerdictHref              template.URL // the endpoint list of this verdict, on this page (#endpoints)
 	Key                      string
 	Kex                      []string
 	PQ, QV, Plain            bool
@@ -93,6 +94,7 @@ type cryptoEPRow struct {
 type cryptoAlgRow struct {
 	Category, Algorithm, Param string
 	Verdict, Class, Hint       string
+	VerdictHref                template.URL // the endpoint list of this verdict, on this page (#endpoints)
 	Tags                       []string
 	Endpoints, Hosts           int
 	URL                        template.URL
@@ -280,7 +282,7 @@ func (s *Server) handleCrypto(w http.ResponseWriter, r *http.Request, sess Sessi
 
 	for _, e := range epPage.Rows {
 		v.Eps = append(v.Eps, cryptoEPRow{ID: e.ID, Host: e.Owner, Kind: e.OwnerKind, HostURL: s.cryptoOwnerURL(e.OwnerKind, e.Owner), Port: e.Port, Protocol: e.Protocol, SNI: e.SNI,
-			Verdict: cryptoVerdictText(e.Verdict), Class: cryptoVerdictChip(e.Verdict), Hint: cryptoVerdictHint(e.Verdict),
+			Verdict: cryptoVerdictText(e.Verdict), Class: cryptoVerdictChip(e.Verdict), Hint: cryptoVerdictHint(e.Verdict), VerdictHref: cryptoListURL(url.Values{"verdict": {e.Verdict}}),
 			Key: cryptoKeyText(e.TopAlg, e.TopBits), Kex: e.Kex, PQ: e.PQHybrid, QV: e.QuantumVulnerable, Plain: e.Plaintext, LastProbe: e.LastProbe, Status: e.Status, Error: e.Error})
 	}
 	for _, a := range algPage.Rows {
@@ -289,7 +291,7 @@ func (s *Server) handleCrypto(w http.ResponseWriter, r *http.Request, sess Sessi
 			fl.Set("param", a.Param)
 		}
 		v.Algs = append(v.Algs, cryptoAlgRow{Category: a.Category, Algorithm: a.Algorithm, Param: a.Param, Verdict: cryptoVerdictText(a.Severity),
-			Class: cryptoVerdictChip(a.Severity), Hint: cryptoVerdictHint(a.Severity), Tags: a.Tags, Endpoints: a.Endpoints, Hosts: a.Hosts, URL: cryptoListURL(fl)})
+			Class: cryptoVerdictChip(a.Severity), Hint: cryptoVerdictHint(a.Severity), VerdictHref: cryptoListURL(url.Values{"verdict": {a.Severity}}), Tags: a.Tags, Endpoints: a.Endpoints, Hosts: a.Hosts, URL: cryptoListURL(fl)})
 	}
 	var hostNames []string
 	for _, h := range hosts.Rows {

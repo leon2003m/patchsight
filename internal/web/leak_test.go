@@ -64,7 +64,7 @@ func newLeakEnv(t *testing.T) *leakEnv {
 	var snaps []store.HostSnapshot
 	for i, h := range leakHosts {
 		snaps = append(snaps, store.HostSnapshot{
-			Name: h.name, ZabbixID: strconv.Itoa(i + 1), TenantID: h.tenant, Ambiguous: h.ambiguous, IPs: []string{h.ip},
+			Name: h.name, ZabbixID: strconv.Itoa(i + 1), PackagesAt: time.Now(), TenantID: h.tenant, Ambiguous: h.ambiguous, IPs: []string{h.ip},
 			Packages: leakPackages(h.tenant), Lang: leakLang(h.tenant),
 			// apt offers the fixed versions, so the fixes count as clear
 			Upgradable: leakUpgradable(h.tenant),

@@ -243,7 +243,7 @@ The old template `patchwarden status` keeps working until you link the new templ
 | `patchsight.virt.machine` | UserParameter `pw-virt-machine.sh`, virtual machine type (`kvm`, `vmware`, ... or `none` = physical), exit 1 = unknown | 1h |
 | `patchsight.agent.bundle` | UserParameter `pw-bundle.sh`, fingerprint of the installed agent scripts (see "Agent bundle fingerprint") | 1h |
 | `system.sw.os.get` | Built into Zabbix, JSON | 1h |
-| `patchsight.docker.containers` | UserParameter `pw-docker-containers.sh`, through the Docker socket proxy, see below | 10m |
+| `patchsight.docker.containers` | UserParameter `pw-docker-containers.sh`, through the Docker socket proxy or the Docker snapshot file, see below | 10m |
 | `patchsight.pacman` | UserParameter, `pacman -Qi` and `pacman -Qm` (Arch Linux only, see "Arch Linux hosts") | 1h |
 | `patchsight.pacman.upgradable` | UserParameter, `checkupdates` from `pacman-contrib` (Arch Linux only, changes nothing on the system) | 6h |
 | `patchsight.apk` | UserParameter, reads `/lib/apk/db/installed` (Alpine Linux only, see "Alpine Linux hosts") | 1h |
@@ -256,6 +256,7 @@ The old template `patchwarden status` keeps working until you link the new templ
 | `patchsight.firmware` | UserParameter (`cat` of a file that a root systemd service writes daily), firmware inventory of the host, JSON | 12h |
 | `patchsight.sandboxed` | UserParameter `pw-sandboxed.sh` (runs as the `zabbix` user), snaps, flatpaks and AppImage files, see "Sandboxed software" | 1h |
 | `patchsight.kmod` | UserParameter `pw-kmod.sh` (read-only, no root), kernel modules, DKMS builds and NIC drivers of the host, JSON | 6h |
+| `patchsight.git.checkouts` | UserParameter `pw-git-checkouts.sh` (read-only, no root), git checkouts in admin-set directories, see "Git checkouts" | 6h |
 
 "Additive" means that the item adds information. PatchSight works without it, but it then reports "unknown" for that
 part.
@@ -742,7 +743,7 @@ The list of supported systems is in [INSTALL.md](INSTALL.md), "Supported operati
 
 ```
 #pw-v1 docker
-<container_name>\t<image_ref>\t<image_digest>\t<compose_project>\t<state>\t<compose_working_dir>\t<compose_config_files>\t<image_id>
+<container_name>\t<image_ref>\t<image_digest>\t<compose_project>\t<state>\t<compose_working_dir>\t<compose_config_files>\t<image_id>\t<image_source>
 ```
 
 An *image* is the template that a container starts from. A *registry* is the server that stores images. A *compose
@@ -752,9 +753,10 @@ project* is a group of containers that one Docker Compose file starts.
   `com.docker.compose.project.config_files`. They are empty for a container that has no such label.
 - `image_id` is the local image ID (`sha256:` and 64 hex characters), or empty. A value of another shape makes the line
   invalid.
-- Older agents send only the first five or seven fields. PatchSight accepts that: the missing fields are then empty. A
+- `image_source` is the label `org.opencontainers.image.source` of the image (from `GET /images/json`). It is empty if the image has no such label. PatchSight keeps it only if it is a plain `https://` URL of at most 200 bytes without user name, query or fragment. PatchSight uses it only to suggest a GitHub repository for the main software of a host. An admin must confirm the suggestion.
+- Older agents send only the first five, seven or eight fields. PatchSight accepts that: the missing fields are then empty. A
   Update PatchSight before the agent scripts: a
-  PatchSight that is too old rejects a line with eight fields.
+  PatchSight that is too old rejects a line with nine fields.
 - The two labels are host input and are not trusted. `compose_working_dir` must be an absolute path of at most 512
   bytes. `compose_config_files` is a comma separated list of such paths, at most 2048 bytes in all. A path must have
   no control character, no backslash and no `..` element. A value that breaks a rule is dropped (empty). The
@@ -769,9 +771,15 @@ project* is a group of containers that one Docker Compose file starts.
   the Docker socket proxy (`/run/patchsight-docker/docker.sock`, see [INSTALL.md](INSTALL.md), "Docker hosts"). The
   proxy refuses all other calls. `jq` keeps only the fields of the line above and the RepoDigests. The script never
   prints the command, the environment, the other labels or the mounts of a container. It needs `curl` and `jq`.
+- Snapshot source (first choice when it is set up): when `/etc/patchsight/docker-snapshot` exists, the script only
+  prints the file that `pw-docker-snapshot.sh` writes as the user `pw-docker` (default
+  `/var/lib/patchsight/docker/containers.txt`, see [INSTALL.md](INSTALL.md), "Docker snapshot"). The file has the
+  same format. The script fails, so the host is not covered, when the file is missing, cannot be read, has no
+  `#pw-v1 docker` header, or is older than 20 minutes.
 - Legacy source: when the proxy socket is missing, the script uses the address in `/etc/patchsight/docker-host` (only
   `tcp://` or `unix://`). It sends the same two calls and prints a warning on stderr. Treat this path as insecure.
-- The script does not use the `docker` command and never opens `docker.sock` itself.
+- The script does not use the `docker` command. As the user `zabbix` it never opens `docker.sock`. Only the snapshot
+  job, as the user `pw-docker`, opens it.
 - If the host has a container program but no proxy socket and no legacy source, the host is shown as not covered. The
   container programs are docker (command, daemon or socket), podman, nerdctl or containerd, CRI-O, k3s or crictl, and
   LXD or incus. In this case the script ends without a header and with an exit status that is not 0.
@@ -791,10 +799,10 @@ An image that was built on the host is in no registry, so PatchSight cannot scan
 It is never clean:
 
 - A container without a registry digest has the state `skipped` with the reason "no registry digest: image not in a
-  registry (built locally or never pulled), so it is not scanned".
+  registry, so it is not scanned".
 - Docker with the containerd image store gives a local image a digest. The registry then answers "not found". The
-  container shows "not in registry" with the hint "Image not in the registry (built locally, or removed from the
-  registry): push it to a scanned registry or redeploy the container on a registry image".
+  container shows "not in registry" with the hint "Image not in the registry: push it to a scanned registry or
+  redeploy the container on a registry image".
 
 To cover such a container, push its image to a registry that PatchSight scans.
 
@@ -920,7 +928,7 @@ This item lists packages whose **installed version** comes from no Debian or Ubu
 - `o=Debian` and `o=Ubuntu` count as distribution. This includes the security archive.
 - `origin` is the `o=` value of the first other source, for example `Docker`.
 - `origin` is `unlabeled` if the source has no `o=`.
-- `origin` is `dpkg-status` if the version is only in `/var/lib/dpkg/status` (a .deb file that was installed by hand).
+- `origin` is `dpkg-status` if the version is only in `/var/lib/dpkg/status` (no configured archive carries it).
 - The line `@distro unknown` means: no Debian or Ubuntu archive is configured, or the apt lists are missing. No package
   lines follow, because PatchSight cannot judge the origin.
 - The field `origin` must match `^[A-Za-z0-9._+-]{1,64}$`.
@@ -988,8 +996,8 @@ The scan of these user and temporary folders follows these rules:
 - It never follows a symlink and never leaves the file system of the folder.
 - It skips trees that hold no user programs: `node_modules`, `.cache`, `.git`, `.npm`, `.rustup`, `snap`,
   `.cargo/registry`, `.local/share` and `go/pkg`.
-- All these scans together get at most 15 seconds (the item timeout is 30 seconds). If the time runs out, the list is marked `@truncated`.
-- These entries have their own cap of 100. A longer list is marked `@truncated`.
+- All these scans together get at most 15 seconds (the item timeout is 30 seconds). If the time runs out, the list ends with `@truncated time <n>`.
+- These entries have their own cap of 100. A longer list is not cut: the script merges the entries into their folders (see below).
 - The `zabbix` user cannot read the home folders of other users or `/root`. The script stays silent for such a
   folder. The programs there are then not scanned. To cover them, run the agent with a user that can read them.
 
@@ -999,8 +1007,23 @@ PatchSight shows these entries as "Not scanned". A file under `/tmp`, `/var/tmp`
 The script does not scan `/var/lib`. That folder holds mostly program state (databases, caches, container storage), so
 a scan would add much noise and find few programs.
 
-The item holds at most 200 entries in total, all folders together. A shortened list ends with the line `@truncated`. The item is then also in
-`truncated_items`.
+The item holds at most 200 entries (100 for the home folders and temporary folders). A longer list is **not cut**. The
+script merges the entries into their folders, level by level, until the list fits. For example 300 programs in
+`/home/u/proj1/bin` ... `/home/u/proj30/bin` become 30 folder entries. A folder entry stands for everything below it, so
+no program is lost. Only when the list does not fit even at the top folder, or when the search runs out of time, the list
+ends with this line, and the item is then also in `truncated_items`:
+
+```
+@truncated <cap|time|unreadable> <n>
+```
+
+- `cap`: the cap was hit. `time`: the search of the home folders ran out of time. `unreadable`: there are more
+  `@unreadable` lines than the script prints.
+- `<n>` is the number of paths (or `@unreadable` lines) that were listed.
+- An old agent script prints only `@truncated`. PatchSight reads it as `cap` with an unknown count. A PatchSight
+  version that does not know the new line counts it as a line that cannot be read: the item is incomplete too.
+- PatchSight stores the reason of each incomplete item (table `item_cut_reasons`). The host page shows one sentence per
+  item with the action that fixes it. A host row stored before this change has no reason and shows the general text.
 
 **Paths without read permission.** The script runs as the user `zabbix`. A directory that this user cannot read
 (for example a root-only `/opt/containerd`, or a scanned folder with mode 700) is reported with a line after the
@@ -1013,7 +1036,7 @@ entries:
 - The path is the entry or the scanned folder that could not be opened. A root-only entry below `/opt` is also
   listed as a normal entry (unreadable counts as not empty).
 - The line is no entry and no rejected line. At most 200 such lines are sent. More lines are cut and the list ends with
-  `@truncated`.
+  `@truncated unreadable 200`.
 - PatchSight stores the paths (table `unreadable_paths`), shows them on the host page as "not scanned (no read
   permission)", puts the item in `truncated_items` and counts each path as not covered. They are listed in the coverage
   gaps of the vulnerability check and of the MCP tools as `path-not-readable`. A path without read permission is never
@@ -1022,6 +1045,12 @@ entries:
   below `/opt`, `/srv`, `/var/www` or `/var/opt` that the script could not open is no `@unreadable` line any more when
   the helper listed that folder. The helper checks whether the entry is empty. The `@unreadable` line stays when
   the helper is off, fails, or did not list the folder.
+- Exception without the helper: `/opt/containerd`. Docker (containerd) creates this folder at run time. No package
+  owns it. It has mode 711 (the `zabbix` user can enter it but cannot list it), belongs to `root` and holds only the
+  empty folders `bin` and `lib`: containerd runs plugin programs only from them. The script does not report it as
+  unreadable when it has this plain layout (owner `root`, mode 711, the folders `bin` and `lib`, no other subfolder).
+  Any other mode, owner or an extra subfolder keeps the `@unreadable` line. A file that someone puts into `bin` or
+  `lib` is only seen with the root helper.
 - The `patchsight.unmanaged.procs` item has no such line: it reads only `/proc/<pid>/cmdline`, and a process that
   this user cannot read does not show up as a path.
 
@@ -1081,7 +1110,7 @@ systemd job** does the work:
 
 The job is hardened. These are the settings (for developers; you do not need to change them): `ProtectSystem=strict`,
 `ProtectHome=read-only`, only `/var/lib/patchsight` is writable, `PrivateNetwork`, `NoNewPrivileges`,
-`CapabilityBoundingSet=CAP_DAC_READ_SEARCH`, Nice and IO idle priority, and `RuntimeMaxSec`. Setup commands are in "Set it
+`CapabilityBoundingSet=CAP_DAC_READ_SEARCH`, Nice and IO idle priority, and a start timeout (`TimeoutStartSec`). Setup commands are in "Set it
 up", Step 3.
 
 ```
@@ -1484,7 +1513,7 @@ until PatchSight is updated. This is the JSON (text values are ASCII only, at mo
 Rules:
 
 - `virtual` is empty for a physical host, or the type that `systemd-detect-virt --vm` gives (`kvm`, `vmware`, ...). A
-  virtual host has no `items`. PatchSight shows it as "virtual, no firmware", not as a gap. If `systemd-detect-virt` is
+  virtual host has no `items`. PatchSight shows it as "virtual", not as a gap. If `systemd-detect-virt` is
   missing, `virtual` is empty and `errors` says so.
 - `items[].kind` is `bios`, `bmc`, `nic`, `disk` or `fwupd`. `id` is unique for a host and kind (`bios`, `bmc`, the
   interface name, `nvme0`, `sda`, the fwupd device id) and is the key of the history. `version` is required: a component
@@ -1511,6 +1540,30 @@ Rules:
 The script `pw-firmware-scan.sh` has these environment variables for tests in the lab: `PW_FW_DETECT_VIRT`,
 `PW_FW_DMI_DIR`, `PW_FW_DMIDECODE`, `PW_FW_IPMITOOL`, `PW_FW_IPMI_DEV`, `PW_FW_FWUPDMGR`, `PW_FW_ETHTOOL`, `PW_FW_NET_DIR`,
 `PW_FW_NVME_DIR`, `PW_FW_BLOCK_DIR`, `PW_FW_SMARTCTL`, `PW_FW_MAX_ITEMS` and `PW_FW_TIMEOUT`. Do not set them in production.
+
+## Git checkouts (`patchsight.git.checkouts`)
+
+Why: some software is installed as a git checkout (for example mailcow in `/opt/mailcow-dockerized`). PatchSight finds the checkout, reads the tag at HEAD, and compares it with the releases of the GitHub repository. It is one of the cases of the main software of a host, see [REFERENCE.md](REFERENCE.md), "Main software of a host".
+
+The item is read only when `[mainsoftware] git_checkouts = true`.
+
+How it works: the script `pw-git-checkouts.sh` (UserParameter) runs as the `zabbix` user. It needs no root. It does not use the network. It does not run any code of the checkout.
+
+```
+#pw-v1 git
+<path>\t<remote_url>\t<head_commit>\t<describe>
+```
+
+- `path` is the absolute path of the checkout.
+- `remote_url` is the URL of the remote `origin`. The script removes a user name, a password and any query. PatchSight removes them again when it reads the item. A remote that is not an `http`, `https`, `ssh` or `git` URL, or an address such as `git@host:path`, is empty. PatchSight turns `git@github.com:o/r.git` into `ssh://github.com/o/r.git`.
+- `head_commit` is the commit ID of HEAD (7 to 64 hex characters).
+- `describe` is the output of `git describe --tags`. It is empty if no tag is reachable.
+- `@absent` is the only line after the header if `git` is not installed.
+- A line that does not fit these rules is dropped and counted as rejected.
+
+The script searches only these directories: the environment variable `PW_GIT_DIRS` (separated by `:`), or else the file `/etc/patchsight/git-dirs` (one absolute directory in each line, `#` starts a comment), or else `/opt` and `/srv`. A checkout is at most 3 levels below a search directory. The script reports at most 50 checkouts (`PW_GIT_MAX`). Each command has a time limit of 5 seconds (`PW_GIT_TIMEOUT`). A checkout where a command fails is skipped. Do not set the `PW_GIT_*` variables in production.
+
+PatchSight stores the last good list of a host. A value older than 7 days, an unsupported item or an unreadable list does not replace it. A checkout of a host that left the inventory is removed. Nothing is checked for a checkout until an admin confirms it as the main software.
 
 ## Kernel modules and NIC drivers (`patchsight.kmod`)
 

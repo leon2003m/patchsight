@@ -52,7 +52,7 @@ func packageFleet(t *testing.T, e *env, n int) {
 	// p007 runs in two versions on two hosts: it leads by hosts and by versions
 	h2 := []inventory.Package{pk("p007", "2", "p007")}
 	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{
-		{Name: "h1", ZabbixID: "1", Packages: ps}, {Name: "h2", ZabbixID: "2", Packages: h2}}); err != nil {
+		{Name: "h1", ZabbixID: "1", PackagesAt: time.Now(), Packages: ps}, {Name: "h2", ZabbixID: "2", PackagesAt: time.Now(), Packages: h2}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -168,7 +168,7 @@ func TestContainersServerSideSortAllPages(t *testing.T) {
 		if i == 7 { // two containers: first by "containers" desc
 			cs = append(cs, inventory.Container{Name: "c2", ImageRef: "reg/img07:1", State: "running", SkipReason: "no digest"})
 		}
-		snaps = append(snaps, store.HostSnapshot{Name: fmt.Sprintf("h%02d", i), ZabbixID: fmt.Sprint(i + 1), ContainersKnown: true, Containers: cs})
+		snaps = append(snaps, store.HostSnapshot{Name: fmt.Sprintf("h%02d", i), ZabbixID: fmt.Sprint(i + 1), PackagesAt: time.Now(), ContainersKnown: true, Containers: cs})
 	}
 	if err := e.st.ReplaceSnapshot(context.Background(), snaps); err != nil {
 		t.Fatal(err)
@@ -214,7 +214,7 @@ func TestContainersServerSideSortAllPages(t *testing.T) {
 func TestVulnsSeverityDefaultWithSearchAndRankSort(t *testing.T) {
 	t.Parallel()
 	e := setup(t, false)
-	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "web1", ZabbixID: "1", Packages: []inventory.Package{pk("nginx-common", "1", "nginx")}}}); err != nil {
+	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "web1", ZabbixID: "1", PackagesAt: time.Now(), Packages: []inventory.Package{pk("nginx-common", "1", "nginx")}}}); err != nil {
 		t.Fatal(err)
 	}
 	err := e.st.SaveScan(context.Background(), "web1", "h", "db", []store.Finding{
@@ -280,7 +280,7 @@ func TestVulnsSeverityDefaultWithSearchAndRankSort(t *testing.T) {
 func TestVulnsQueryNewlineIsSpace(t *testing.T) {
 	t.Parallel()
 	e := setup(t, false)
-	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "web1", ZabbixID: "1", Packages: []inventory.Package{pk("nginx-common", "1", "nginx")}}}); err != nil {
+	if err := e.st.ReplaceSnapshot(context.Background(), []store.HostSnapshot{{Name: "web1", ZabbixID: "1", PackagesAt: time.Now(), Packages: []inventory.Package{pk("nginx-common", "1", "nginx")}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.st.SaveScan(context.Background(), "web1", "h", "db", []store.Finding{{Pkg: "nginx-common", Installed: "1", VulnID: "CVE-2024-1001", Severity: "LOW", Status: "affected"}}); err != nil {

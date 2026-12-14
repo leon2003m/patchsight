@@ -137,8 +137,13 @@ declare -A owned=()
 mark_owned() {
   local p
   if command -v dpkg-query >/dev/null 2>&1; then
-    local rc=0 out line
-    out=$(dpkg-query -S -- "$@" 2>/dev/null) || rc=$?
+    local rc=0 out line q esc=()
+    # dpkg-query -S reads a path with * ? [ as a glob pattern; a backslash makes each one literal
+    for q in "$@"; do
+      q=${q//\\/\\\\}; q=${q//\*/\\*}; q=${q//\?/\\?}; q=${q//\[/\\[}
+      esc+=("$q")
+    done
+    out=$(dpkg-query -S -- "${esc[@]}" 2>/dev/null) || rc=$?
     # exit 0 = all owned, 1 = some not found (normal), else a real error.
     [ "$rc" -le 1 ] || { echo "dpkg-query -S failed ($rc)" >&2; exit 1; }
     while IFS= read -r line; do

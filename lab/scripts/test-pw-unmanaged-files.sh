@@ -95,14 +95,14 @@ run
 got=$(grep -v '^#' <<<"$out" | sort | tr '\n' ' ')
 if [ "$rc" -eq 0 ] && [ "$got" = "/srv/file.txt /srv/site /var/opt/vendor /var/www/app " ]; then ok "/srv, /var/www, /var/opt: top level only, owned/empty/lost+found/var/lib skipped"; else bad "new roots (got '$got')"; fi
 
-# 7. cap: 200 entries in total over several roots, then "@truncated"
+# 7. cap: a list over 200 entries is not cut. Its entries are merged into folders until it fits (no marker).
 reset
 mkdir -p "$d/root/srv" "$d/root/var/www"
 for i in $(seq 1 150); do touch "$d/root/srv/f$i"; done
 for i in $(seq 1 100); do touch "$d/root/var/www/g$i"; done
 run
 lines=$(grep -vc '^#' <<<"$out")
-if [ "$rc" -eq 0 ] && [ "$lines" -eq 201 ] && [ "$(tail -n1 <<<"$out")" = '@truncated' ]; then ok "cap: 200 entries plus @truncated"; else bad "cap (lines=$lines)"; fi
+if [ "$rc" -eq 0 ] && [ "$lines" -le 200 ] && ! grep -q '^@truncated' <<<"$out" && grep -qx '/var/www' <<<"$out" && ! grep -q '/var/www/g1' <<<"$out"; then ok "cap: 250 entries merged to $lines, no marker, no coverage lost"; else bad "cap (lines=$lines)"; fi
 reset
 mkdir -p "$d/root/srv"
 for i in $(seq 1 200); do touch "$d/root/srv/f$i"; done
@@ -125,7 +125,42 @@ if [ "$rc" -eq 0 ] && grep -qx '@unreadable /opt/sp_ace' <<<"$out"; then ok "mar
 reset
 for i in $(seq 1 205); do mkdir "$d/root/opt/p$i"; chmod 000 "$d/root/opt/p$i"; done
 run
-if [ "$rc" -eq 0 ] && [ "$(grep -c '^@unreadable ' <<<"$out")" -eq 200 ] && grep -qx '@truncated' <<<"$out"; then ok "200 markers at most, then @truncated"; else bad "marker cap"; fi
+if [ "$rc" -eq 0 ] && [ "$(grep -c '^@unreadable ' <<<"$out")" -eq 200 ] && grep -qx '@truncated unreadable 200' <<<"$out" && ! grep -q '^@truncated cap' <<<"$out"; then ok "200 markers at most, then @truncated unreadable 200"; else bad "marker cap"; fi
+chmod -R u+rwx "$d/root"
+
+# 9b. many programs in a home folder (a Docker host with projects): 300 executables, merged into folders, within the cap of 100
+reset
+mkdir -p "$d/root/home/u"
+for a in $(seq 1 30); do mkdir -p "$d/root/home/u/proj$a/bin"; for i in $(seq 1 10); do : >"$d/root/home/u/proj$a/bin/t$i"; chmod +x "$d/root/home/u/proj$a/bin/t$i"; done; done
+run
+lines=$(grep -vc '^#' <<<"$out")
+if [ "$rc" -eq 0 ] && [ "$lines" -le 100 ] && [ "$lines" -ge 1 ] && ! grep -q '^@truncated' <<<"$out" && grep -qx '/home/u/proj1/bin' <<<"$out"; then ok "300 home executables: $lines folder entries, no marker"; else bad "home merge (lines=$lines)"; fi
+# 150 projects: one level up is still over 100, so the entries go up to /home/u (never lost)
+reset
+mkdir -p "$d/root/home/u"
+for a in $(seq 1 150); do mkdir -p "$d/root/home/u/p$a"; : >"$d/root/home/u/p$a/t"; chmod +x "$d/root/home/u/p$a/t"; done
+run
+if [ "$rc" -eq 0 ] && [ "$(grep -v '^#' <<<"$out")" = "/home/u" ]; then ok "150 programs in 150 folders: merged to /home/u, no marker"; else bad "home merge deep (out=$out)"; fi
+
+# 9c. /opt/containerd with the plain layout of containerd (x-only mode, folders bin and lib; the test uses 311): not unreadable, not listed.
+# Other modes stay unreadable. (PW_ROOT_NOOWNER: the test is no root; the script then accepts any owner.)
+reset
+mkdir -p "$d/root/opt/containerd/bin" "$d/root/opt/containerd/lib" "$d/root/opt/readable"
+touch "$d/root/opt/readable/f"
+chmod 311 "$d/root/opt/containerd"
+rc=0; out=$(PATH="$d/bin:$PATH" PW_ROOT="$d/root" PW_ROOT_NOOWNER=1 "$bash" "$script" 2>"$d/err") || rc=$?; err=$(cat "$d/err")
+if [ "$rc" -eq 0 ] && [ "$out" = $'#pw-v1 unmanaged-files\n/opt/readable' ]; then ok "/opt/containerd (x-only, bin, lib): no @unreadable, not listed"; else bad "containerd plain layout"; fi
+chmod 300 "$d/root/opt/containerd"
+rc=0; out=$(PATH="$d/bin:$PATH" PW_ROOT="$d/root" PW_ROOT_NOOWNER=1 "$bash" "$script" 2>"$d/err") || rc=$?
+if [ "$rc" -eq 0 ] && grep -qx '@unreadable /opt/containerd' <<<"$out"; then ok "/opt/containerd with mode 300 stays unreadable"; else bad "containerd mode 300 (out=$out)"; fi
+chmod 311 "$d/root/opt/containerd"
+mv "$d/root/opt/containerd/lib" "$d/root/opt/containerd/lib2"
+rc=0; out=$(PATH="$d/bin:$PATH" PW_ROOT="$d/root" PW_ROOT_NOOWNER=1 "$bash" "$script" 2>"$d/err") || rc=$?
+if [ "$rc" -eq 0 ] && grep -qx '@unreadable /opt/containerd' <<<"$out"; then ok "/opt/containerd without lib stays unreadable"; else bad "containerd no lib (out=$out)"; fi
+# without PW_ROOT_NOOWNER and not owned by root the rule does not apply (this user is no root)
+mv "$d/root/opt/containerd/lib2" "$d/root/opt/containerd/lib"
+run
+if [ "$rc" -eq 0 ] && grep -qx '@unreadable /opt/containerd' <<<"$out"; then ok "/opt/containerd owned by a non-root user stays unreadable"; else bad "containerd owner (out=$out)"; fi
 chmod -R u+rwx "$d/root"
 
 # 10. root helper: a fake helper tells what it saw. /opt/containerd is non-empty, /opt/emptyroot is empty,
@@ -151,5 +186,21 @@ helperrun "$d/helper-bad" "$d/flag"
 if [ "$rc" -eq 0 ] && [ "$(grep -c '^@unreadable ' <<<"$out")" -eq 2 ]; then ok "helper fails: the markers stay"; else bad "helper failing"; fi
 helperrun "$d/helper-ok" "$d/no-such-flag"
 if [ "$rc" -eq 0 ] && [ "$(grep -c '^@unreadable ' <<<"$out")" -eq 2 ]; then ok "helper switched off (no flag file): the markers stay"; else bad "helper off"; fi
+# 11. dpkg-query -S reads * ? [ as a glob pattern. The script escapes them, so a path with such a
+# character is looked up literally. The fake matches its argument as a shell pattern, like dpkg does.
+mkdir -p "$d/globbin"
+cat >"$d/globbin/dpkg-query" <<'EOT'
+#!/bin/bash
+shift; shift
+rc=1
+for p; do for real in '/opt/owned[x]' /opt/ownedx; do case "$real" in $p) echo "owner: $real"; rc=0 ;; esac; done; done
+exit "$rc"
+EOT
+chmod +x "$d/globbin/dpkg-query"
+reset
+mkdir -p "$d/root/opt/owned[x]" "$d/root/opt/readable"
+touch "$d/root/opt/owned[x]/f" "$d/root/opt/readable/f"
+rc=0; out=$(PATH="$d/globbin:$PATH" PW_ROOT="$d/root" "$bash" "$script" 2>"$d/err") || rc=$?; err=$(cat "$d/err")
+if [ "$rc" -eq 0 ] && [ "$out" = $'#pw-v1 unmanaged-files\n/opt/readable' ]; then ok "glob characters in a path are looked up literally"; else bad "glob path"; fi
 chmod -R u+rwx "$d/root"
 exit "$fail"

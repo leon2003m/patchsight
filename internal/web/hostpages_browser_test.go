@@ -27,7 +27,7 @@ func TestHostOldAnchorsInBrowser(t *testing.T) {
 	for _, c := range []struct{ hash, tab, chip string }{
 		{"containers", "Containers", ""}, {"facts", "Facts &amp; assessments", ""}, {"assessed", "Facts &amp; assessments", ""},
 		{"packages", "Software", "All"}, {"lang", "Software", "Language"}, {"upgradable", "Software", "Upgradable"}, {"out-of-distro", "Software", "Outside distribution"},
-		{"files", "Software", "Unmanaged"}, {"not-covered", "Software", "All"}, {"ai-hints", "Vulnerabilities", ""},
+		{"files", "Software", "Unknown software"}, {"not-covered", "Software", "All"}, {"ai-hints", "Vulnerabilities", ""},
 		{"kernels", "Overview", ""}, {"approve", "Overview", ""}, {"no-such-anchor", "Overview", ""},
 	} {
 		out := dumpDOM(t, browser, srv.URL+"/hosts/big#"+c.hash, "--virtual-time-budget=4000")

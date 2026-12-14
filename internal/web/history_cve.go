@@ -2,6 +2,7 @@ package web
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -17,8 +18,9 @@ import (
 
 // CVE timeline and open-on-date-D pages (docs/HISTORY-DESIGN.md section 4):
 //
-//	/history/cve?id=CVE-...                      the sentence, the step chart, the lives tables
-//	/history/cve?id=...&date=D&mode=known|exposed  who had it on D, and who is unknown on D
+//	/cves/{id}/timeline                          the sentence, the step chart, the lives tables
+//	/cves/{id}/timeline?date=D&mode=known|exposed  who had it on D, and who is unknown on D
+//	/history/cve?id=...                          redirects to the timeline above
 //	/history/day?date=D                          per-host counts on D, no CVE
 //
 // All answers come from the store reads of history_read_cve.go / history_read_asof.go,
@@ -75,7 +77,7 @@ func histGapLabel(g string) string {
 // ----- tables -----
 
 var histDaysSpec = listSpec{
-	Path: "/history/cve", DefSort: "day", DefDesc: true, DefPer: 25,
+	DefSort: "day", DefDesc: true, DefPer: 25,
 	Cols: []listCol{
 		{Key: "day", Label: "Day (UTC)", DescFirst: true},
 		{Key: "hosts", Label: "Hosts affected", Num: true, DescFirst: true},
@@ -86,7 +88,7 @@ var histDaysSpec = listSpec{
 }
 
 var histHostLivesSpec = listSpec{
-	Path: "/history/cve", DefSort: "opened", DefDesc: true, DefPer: 25,
+	DefSort: "opened", DefDesc: true, DefPer: 25,
 	Cols: []listCol{
 		{Key: "host", Label: "Host"},
 		{Key: "pkg", Label: "Package"},
@@ -100,7 +102,7 @@ var histHostLivesSpec = listSpec{
 }
 
 var histCtrLivesSpec = listSpec{
-	Path: "/history/cve", DefSort: "since", DefDesc: true, DefPer: 25,
+	DefSort: "since", DefDesc: true, DefPer: 25,
 	Cols: []listCol{
 		{Key: "host", Label: "Host"},
 		{Key: "container", Label: "Container"},
@@ -113,7 +115,7 @@ var histCtrLivesSpec = listSpec{
 }
 
 var histOpenHostsSpec = listSpec{
-	Path: "/history/cve", DefSort: "host", DefPer: 25,
+	DefSort: "host", DefPer: 25,
 	Cols: []listCol{
 		{Key: "host", Label: "Host"},
 		{Key: "pkg", Label: "Package"},
@@ -125,7 +127,7 @@ var histOpenHostsSpec = listSpec{
 }
 
 var histOpenCtrsSpec = listSpec{
-	Path: "/history/cve", DefSort: "host", DefPer: 25,
+	DefSort: "host", DefPer: 25,
 	Cols: []listCol{
 		{Key: "host", Label: "Host"},
 		{Key: "container", Label: "Container"},
@@ -137,7 +139,7 @@ var histOpenCtrsSpec = listSpec{
 }
 
 var histUnknownSpec = listSpec{
-	Path: "/history/cve", DefSort: "host", DefPer: 25,
+	DefSort: "host", DefPer: 25,
 	Cols: []listCol{
 		{Key: "host", Label: "Host"},
 		{Key: "container", Label: "Container"},
@@ -220,6 +222,13 @@ type histOpenCtrRow struct {
 
 type histUnknownRow struct {
 	Host, Container, Why string
+}
+
+type histShowOpt struct {
+	Label string
+	URL   template.URL
+	On    bool
+	Count int // shown on the chip of the history day page
 }
 
 // ----- the chart -----
@@ -344,7 +353,11 @@ type histCVEPage struct {
 	DayURL     template.URL
 	Warnings   []string
 	ModeURLs   [2]template.URL
-	RecLabel   string
+	// Base is the path of the tab; Show names the table that is shown (cveShow*); ShowOpts is the choice of it.
+	Base     string
+	Show     string
+	ShowOpts []histShowOpt
+	RecLabel string
 }
 
 // parseHistDate reads ?date=YYYY-MM-DD as the end of that UTC day, never later than now.
@@ -360,23 +373,80 @@ func parseHistDate(v string, now time.Time) (at time.Time, clamped bool, err err
 	return at, false, nil
 }
 
+// handleHistoryCVE keeps the old URL working: the timeline of a CVE is a tab of
+// the CVE page now (cve_detail.go). Every query parameter except id (it is in
+// the path now) is kept.
 func (s *Server) handleHistoryCVE(w http.ResponseWriter, r *http.Request, sess Session) {
 	q := r.URL.Query()
-	p := &histCVEPage{ID: strings.TrimSpace(q.Get("id")), Mode: string(store.HistKnown), Tbl: q.Get("tbl")}
+	id := strings.TrimSpace(q.Get("id"))
+	if id == "" {
+		http.Redirect(w, r, "/history", http.StatusFound)
+		return
+	}
+	// a wrong or unknown id is an error by the form on /history, not a page of nothing
+	if msg := s.cveLookupError(r.Context(), sess, id); msg != "" {
+		s.renderHistoryOverview(w, r, sess, http.StatusUnprocessableEntity, histOverviewPage{CVEVal: id, CVEErr: msg})
+		return
+	}
+	q.Del("id")
+	target := "/cves/" + url.PathEscape(id) + "/timeline"
+	if len(q) > 0 {
+		target += "?" + q.Encode()
+	}
+	http.Redirect(w, r, target, http.StatusFound) // #nosec G710 -- fixed local path, query re-encoded
+}
+
+// cveLookupError is "" when the id is known (the same test as the CVE page: a finding or
+// assessment in scope, a record in the history, or a fix proposal that lists it). Otherwise it
+// is the message for the lookup form.
+func (s *Server) cveLookupError(ctx context.Context, sess Session, id string) string {
+	if !vulnIDRE.MatchString(id) {
+		return "That is not a valid CVE or advisory id. Use a form like CVE-2026-1000."
+	}
+	ss := s.scopeOf(sess.Identity).Store()
+	l, err := s.store.ListCombinedScoped(ctx, ss, store.CombinedFilter{CVE: id}, 1)
+	if err != nil {
+		s.log.Error("cve lookup", "err", err)
+		return ""
+	}
+	if len(l.Findings) > 0 || len(l.Assessed) > 0 {
+		return ""
+	}
+	if h, err := s.store.HistoryCVE(ctx, ss, id, store.HistKnown); err != nil {
+		s.log.Error("cve lookup: history", "err", err)
+		return ""
+	} else if h.Found {
+		return ""
+	}
+	if n, err := s.store.ProposalsOfCVEScoped(ctx, ss, id); err != nil {
+		s.log.Error("cve lookup: proposals", "err", err)
+		return ""
+	} else if n > 0 {
+		return ""
+	}
+	return id + " is not known to PatchSight: no host or image had it, and no fix proposal lists it."
+}
+
+// The tables of the timeline tab: which one is shown (?show=), default the host lives.
+const (
+	cveShowHosts      = "hosts"
+	cveShowContainers = "containers"
+	cveShowData       = "data"
+	cveShowDate       = "date"
+)
+
+// cveTimeline fills the timeline tab of the CVE page: the sentence and the chart,
+// then one table (the lives per host, the lives per container, the data of the
+// chart, or with ?date= the state on that day). It loads only what that table
+// needs. It writes the error page itself and returns false then.
+func (s *Server) cveTimeline(w http.ResponseWriter, r *http.Request, sess Session, id string, d *pageData) bool {
+	q := r.URL.Query()
+	base := "/cves/" + url.PathEscape(id) + "/timeline"
+	p := &histCVEPage{ID: id, Mode: string(store.HistKnown), Tbl: q.Get("tbl"), Base: base}
 	if q.Get("mode") == string(store.HistExposed) {
 		p.Mode = string(store.HistExposed)
 	}
 	mode := store.HistMode(p.Mode)
-	d := s.base(sess, "CVE timeline")
-	if p.ID == "" {
-		d.HistCVE = p
-		s.render(w, http.StatusOK, "history_cve", d)
-		return
-	}
-	if !vulnIDRE.MatchString(p.ID) {
-		s.fail(w, sess, http.StatusBadRequest, "That is not a valid CVE or advisory id.")
-		return
-	}
 	p.HasID = true
 	sc := s.scopeOf(sess.Identity).Store()
 	ctx := r.Context()
@@ -386,7 +456,7 @@ func (s *Server) handleHistoryCVE(w http.ResponseWriter, r *http.Request, sess S
 		t, clamped, err := parseHistDate(ds, time.Now())
 		if err != nil {
 			s.fail(w, sess, http.StatusBadRequest, "The date must look like 2026-03-31.")
-			return
+			return false
 		}
 		at, p.HasDate, p.DateStr = t, true, ds
 		p.AtLabel = histTS(t.Unix())
@@ -394,13 +464,42 @@ func (s *Server) handleHistoryCVE(w http.ResponseWriter, r *http.Request, sess S
 			p.DateNote = "That day is not over yet: the state shown is the one right now."
 		}
 	}
+	p.Show = cveShowHosts
+	if p.HasDate {
+		p.Show = cveShowDate
+	}
+	// an old link names the table by ?tbl= (the one whose sort and page it carries)
+	switch p.Tbl {
+	case "hlives":
+		p.Show = cveShowHosts
+	case "clives":
+		p.Show = cveShowContainers
+	case "days":
+		p.Show = cveShowData
+	}
+	switch v := q.Get("show"); v {
+	case cveShowHosts, cveShowContainers, cveShowData:
+		p.Show = v
+	case cveShowDate:
+		if p.HasDate {
+			p.Show = v
+		}
+	}
 
-	// The reads are independent and the read pool has several connections: run them side by side.
 	active := func(key string, spec listSpec) listParams {
+		spec.Path = base
 		if p.Tbl == key {
 			return parseList(q, spec)
 		}
 		return parseList(url.Values{}, spec)
+	}
+	// the table that is shown reads its own sort and page; the others are not read at all
+	if p.Show == cveShowHosts {
+		p.Tbl = "hlives"
+	} else if p.Show == cveShowContainers {
+		p.Tbl = "clives"
+	} else if p.Show == cveShowData {
+		p.Tbl = "days"
 	}
 	hp := active("hlives", histHostLivesSpec)
 	cp := active("clives", histCtrLivesSpec)
@@ -415,33 +514,39 @@ func (s *Server) handleHistoryCVE(w http.ResponseWriter, r *http.Request, sess S
 		e1, e2, e3 error
 		e4         error
 	)
-	wg.Add(3)
-	go func() { defer wg.Done(); tl, e1 = s.store.HistoryCVE(ctx, sc, p.ID, mode) }()
-	go func() {
-		defer wg.Done()
-		hl, hn, e2 = s.store.HistoryCVEHostLives(ctx, sc, p.ID, hp.Sort, hp.Desc, hp.Per, hp.Offset())
-	}()
-	go func() {
-		defer wg.Done()
-		cl, cn, e3 = s.store.HistoryCVEContainerLives(ctx, sc, p.ID, mode, cp.Sort, cp.Desc, cp.Per, cp.Offset())
-	}()
-	if p.HasDate {
+	wg.Add(1)
+	go func() { defer wg.Done(); tl, e1 = s.store.HistoryCVE(ctx, sc, id, mode) }()
+	if p.Show == cveShowHosts {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			as, e4 = s.store.HistoryAsOf(ctx, sc, store.HistAsOfQuery{Vuln: p.ID, At: at, Mode: mode})
+			hl, hn, e2 = s.store.HistoryCVEHostLives(ctx, sc, id, hp.Sort, hp.Desc, hp.Per, hp.Offset())
+		}()
+	}
+	if p.Show == cveShowContainers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cl, cn, e3 = s.store.HistoryCVEContainerLives(ctx, sc, id, mode, cp.Sort, cp.Desc, cp.Per, cp.Offset())
+		}()
+	}
+	if p.Show == cveShowDate {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			as, e4 = s.store.HistoryAsOf(ctx, sc, store.HistAsOfQuery{Vuln: id, At: at, Mode: mode})
 		}()
 	}
 	wg.Wait()
 	if err := cmp.Or(e1, e2, e3, e4); err != nil {
 		s.log.Error("history cve", "err", err)
 		s.fail(w, sess, http.StatusInternalServerError, "Internal error.")
-		return
+		return false
 	}
 	p.Summary, p.Found, p.RecLabel = tl, tl.Found, histTS(tl.RecordingSince)
 	p.ModeText = histModeText(mode)
 	filters := func(key string) url.Values {
-		v := url.Values{"id": {p.ID}, "tbl": {key}}
+		v := url.Values{"tbl": {key}, "show": {p.Show}}
 		if p.Mode != string(store.HistKnown) {
 			v.Set("mode", p.Mode)
 		}
@@ -454,56 +559,80 @@ func (s *Server) handleHistoryCVE(w http.ResponseWriter, r *http.Request, sess S
 		p.DayURL = template.URL("/history/day?date=" + url.QueryEscape(p.DateStr)) // #nosec G203 -- fixed path, value query-escaped and parsed as a date
 	}
 	for i, m := range []store.HistMode{store.HistKnown, store.HistExposed} {
-		v := url.Values{"id": {p.ID}, "mode": {string(m)}}
+		v := url.Values{"mode": {string(m)}}
 		if p.HasDate {
 			v.Set("date", p.DateStr)
 		}
-		p.ModeURLs[i] = template.URL("/history/cve?" + v.Encode()) // #nosec G203 -- fixed path, values query-encoded
+		if p.Show != "" {
+			v.Set("show", p.Show)
+		}
+		p.ModeURLs[i] = template.URL(base + "?" + v.Encode()) // #nosec G203 -- fixed path, values query-encoded
+	}
+	// the choice of the table under the chart
+	for _, o := range []struct{ key, label string }{{cveShowHosts, "Lives per host"}, {cveShowContainers, "Lives per container"}, {cveShowData, "Data of the chart"}} {
+		v := url.Values{"show": {o.key}}
+		if p.Mode != string(store.HistKnown) {
+			v.Set("mode", p.Mode)
+		}
+		if p.HasDate {
+			v.Set("date", p.DateStr)
+		}
+		p.ShowOpts = append(p.ShowOpts, histShowOpt{Label: o.label, URL: template.URL(base + "?" + v.Encode()), On: p.Show == o.key}) // #nosec G203 -- fixed path, values query-encoded
+	}
+	if p.HasDate {
+		v := url.Values{"show": {cveShowDate}, "date": {p.DateStr}}
+		if p.Mode != string(store.HistKnown) {
+			v.Set("mode", p.Mode)
+		}
+		p.ShowOpts = append([]histShowOpt{{Label: "On " + p.DateStr, URL: template.URL(base + "?" + v.Encode()), On: p.Show == cveShowDate}}, p.ShowOpts...) // #nosec G203 -- fixed path, values query-encoded
 	}
 	if !tl.Found {
 		d.HistCVE = p
-		s.render(w, http.StatusOK, "history_cve", d)
-		return
+		return true
 	}
 	p.Sentence = histSentence(tl)
 	p.Chart = buildHistChart(tl.Days, tl.StepEvery, at.Unix())
 
-	// the daily series table (sorted in memory: at most about a thousand rows)
-	dp := active("days", histDaysSpec)
-	rows := make([]histDayRow, 0, len(tl.Days))
-	for _, x := range tl.Days {
-		rows = append(rows, histDayRow{Day: time.Unix(x.Day, 0).UTC().Format("2006-01-02"), DayKey: x.Day, Hosts: x.Hosts, Containers: x.Containers, Opn: x.Opened, Endd: x.Ended})
+	if p.Show == cveShowData {
+		// the daily series table (sorted in memory: at most about a thousand rows)
+		dp := active("days", histDaysSpec)
+		rows := make([]histDayRow, 0, len(tl.Days))
+		for _, x := range tl.Days {
+			rows = append(rows, histDayRow{Day: time.Unix(x.Day, 0).UTC().Format("2006-01-02"), DayKey: x.Day, Hosts: x.Hosts, Containers: x.Containers, Opn: x.Opened, Endd: x.Ended})
+		}
+		histSort(rows, dp, map[string]func(a, b histDayRow) int{
+			"day":        func(a, b histDayRow) int { return cmp.Compare(a.DayKey, b.DayKey) },
+			"hosts":      func(a, b histDayRow) int { return cmp.Compare(a.Hosts, b.Hosts) },
+			"containers": func(a, b histDayRow) int { return cmp.Compare(a.Containers, b.Containers) },
+			"opened":     func(a, b histDayRow) int { return cmp.Compare(a.Opn, b.Opn) },
+			"ended":      func(a, b histDayRow) int { return cmp.Compare(a.Endd, b.Endd) },
+		})
+		p.DaysV, p.Days = dp.view(filters("days"), len(rows)), histPage(rows, dp)
 	}
-	histSort(rows, dp, map[string]func(a, b histDayRow) int{
-		"day":        func(a, b histDayRow) int { return cmp.Compare(a.DayKey, b.DayKey) },
-		"hosts":      func(a, b histDayRow) int { return cmp.Compare(a.Hosts, b.Hosts) },
-		"containers": func(a, b histDayRow) int { return cmp.Compare(a.Containers, b.Containers) },
-		"opened":     func(a, b histDayRow) int { return cmp.Compare(a.Opn, b.Opn) },
-		"ended":      func(a, b histDayRow) int { return cmp.Compare(a.Endd, b.Endd) },
-	})
-	p.DaysV, p.Days = dp.view(filters("days"), len(rows)), histPage(rows, dp)
 
 	// the lives tables (sorted and paged in SQL)
-	for _, l := range hl {
-		p.HostLives = append(p.HostLives, histHostLifeRow{Host: l.Host, Pkg: histPkg(l.Pkg, l.GS), Installed: l.Installed, Opened: histTS(l.OpenedAt),
-			HostURL: histHostLink(l.Host), PkgURL: histPkgLink(l.Pkg), OpenedURL: histDayLink(histDayStr(l.OpenedAt), l.Host), Duration: histDur(histLifeSecs(l)),
-			Present: histPresent(l.PresentSince), Closed: histClosed(l.ClosedAt, l.GoneAt), Reason: histReasonLabel(l.Reason), Backfilled: l.Backfilled})
+	if p.Show == cveShowHosts {
+		for _, l := range hl {
+			p.HostLives = append(p.HostLives, histHostLifeRow{Host: l.Host, Pkg: histPkg(l.Pkg, l.GS), Installed: l.Installed, Opened: histTS(l.OpenedAt),
+				HostURL: histHostLink(l.Host), PkgURL: histPkgLink(l.Pkg), OpenedURL: histDayLink(histDayStr(l.OpenedAt), l.Host), Duration: histDur(histLifeSecs(l)),
+				Present: histPresent(l.PresentSince), Closed: histClosed(l.ClosedAt, l.GoneAt), Reason: histReasonLabel(l.Reason), Backfilled: l.Backfilled})
+		}
+		p.HostLivesV = hp.view(filters("hlives"), hn)
 	}
-	p.HostLivesV = hp.view(filters("hlives"), hn)
-
-	for _, l := range cl {
-		p.CtrLives = append(p.CtrLives, histCtrLifeRow{Host: l.Host, Container: l.Container, Image: l.Repo, Deployed: histTS(l.DeployFrom),
-			Since: histTS(l.Since), Until: histClosed(l.Until, l.GoneAt), Packages: l.Packages})
+	if p.Show == cveShowContainers {
+		for _, l := range cl {
+			p.CtrLives = append(p.CtrLives, histCtrLifeRow{Host: l.Host, Container: l.Container, Image: l.Repo, Deployed: histTS(l.DeployFrom),
+				Since: histTS(l.Since), Until: histClosed(l.Until, l.GoneAt), Packages: l.Packages})
+		}
+		p.CtrLivesV = cp.view(filters("clives"), cn)
 	}
-	p.CtrLivesV = cp.view(filters("clives"), cn)
-
-	if p.HasDate {
+	if p.Show == cveShowDate {
 		if !s.histDateSection(p, as, at, active, filters) {
-			return
+			return false
 		}
 	}
 	d.HistCVE = p
-	s.render(w, http.StatusOK, "history_cve", d)
+	return true
 }
 
 // histDateSection fills the open-on-D tables from the answer of HistoryAsOf.
@@ -683,6 +812,9 @@ type histDayPage struct {
 	CVEs     []histOpenCVERow
 	CVEsV    *ListView
 	CVETotal int
+	// Show picks the list a phone shows (?view=): "hosts" (default) or "cves"; a wide screen shows both
+	Show     string
+	ShowOpts []histShowOpt
 	Lives    []histLifeRow
 	LivesV   *ListView
 	// LivesTotal: number of lives on Host that day
@@ -754,7 +886,7 @@ func (s *Server) handleHistoryDay(w http.ResponseWriter, r *http.Request, sess S
 			row.Note = histGapLabel(h.Gap)
 			p.NUnknown++
 		case store.HistOpen:
-			row.State = "findings"
+			row.State = "open findings"
 			row.Note = histGapNote(h.Gap)
 		default:
 			row.State = "no findings"
@@ -785,13 +917,30 @@ func (s *Server) handleHistoryDay(w http.ResponseWriter, r *http.Request, sess S
 		"total":    byInt(func(r histDayHostRow) int { return r.Total }),
 		"ctr":      byInt(func(r histDayHostRow) int { return r.Ctr }),
 	})
-	p.List = lp.view(url.Values{"date": {p.DateStr}}, len(rows))
+	p.Show = "hosts"
+	dayFilters := url.Values{"date": {p.DateStr}}
+	if q.Get("view") == "cves" {
+		p.Show = "cves"
+		dayFilters.Set("view", "cves")
+	}
+	p.List = lp.view(dayFilters, len(rows))
 	p.Rows = histPage(rows, lp)
 	if !p.NoHistory {
 		if _, err := s.histDayDetail(r, sess, p, at); err != nil {
 			s.log.Error("history day cves", "err", err)
 			s.fail(w, sess, http.StatusInternalServerError, "Internal error.")
 			return
+		}
+	}
+	if p.HasSnapshot && p.CVEsV != nil {
+		for _, o := range []struct{ key, label string }{{"hosts", "Hosts"}, {"cves", "CVEs"}} {
+			v := url.Values{"date": {p.DateStr}}
+			n := p.NHosts
+			if o.key == "cves" {
+				v.Set("view", "cves")
+				n = p.CVETotal
+			}
+			p.ShowOpts = append(p.ShowOpts, histShowOpt{Label: o.label, Count: n, URL: template.URL("/history/day?" + v.Encode()), On: p.Show == o.key}) // #nosec G203 -- fixed path, values query-encoded
 		}
 	}
 	d.HistDay = p

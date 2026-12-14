@@ -15,12 +15,14 @@
 # folder, e.g. ~/.local/bin, ~/bin, ~/go/bin, ~/.cargo/bin). It never follows a symlink, never crosses into
 # another file system, never runs or opens a found file, and skips big trees that hold no user programs
 # (node_modules, .cache, .git, .npm, .rustup, .cargo/registry, .local/share, go/pkg, snap). All these finds together
-# run at most 15 seconds (the item timeout is 30 seconds). These entries have their own cap of 100; a cut list ends with "@truncated" too.
+# run at most 15 seconds (the item timeout is 30 seconds). These entries have their own cap of 100; a list over the cap is merged into folders.
 # Folders the unprivileged user cannot read (other users' homes, /root) are not scanned and stay silent: the
 # host then counts as not scanned for them.
 # Only entries no package owns are listed. /usr/local/lib/patchsight
-# (this tool) is excluded. Output is capped at 200 entries in total (all roots together); a cut list ends
-# with the line "@truncated".
+# (this tool) is excluded. Output is capped at 200 entries (100 for the home folders and temporary folders). A list
+# over its cap is not cut: its entries are merged into their folders until it fits (a folder stands for all below it).
+# Only when that is not enough, or when the search ran out of time, the list ends with "@truncated <cap|time> <n>"
+# (n = number of paths listed; "@unreadable" overflow: "@truncated unreadable <n>"). Old agents print a bare "@truncated".
 #
 # A directory entry the unprivileged user cannot read (root-only /opt/containerd) is
 # listed as a candidate (unreadable = treat as non-empty) and also reported as
@@ -86,6 +88,23 @@ helper_decides() {
   helper_load
   [ "$helper_state" = ok ] && [ -n "${hdirs[$dir]:-}" ]
 }
+# containerd creates /opt/containerd itself (mode 711, root, no package owns it) with the empty folders
+# bin and lib: its "opt" plugin runs programs only from there. The zabbix user can enter it (x) but not
+# list it. It is NOT reported as unreadable when it has the plain layout: root-owned, mode 711, the folders
+# bin and lib, and no other subfolder (link count 4; a file system without link counts shows 1). Anything
+# else (other mode, owner or a third folder) stays "@unreadable". A file put into bin or lib cannot be seen
+# without the root helper: add /opt to the helper (docs/INSTALL.md, "Root helper") to cover that too.
+containerd_plugin_dir() {
+  local d=$1 st
+  [ "${d#"$root"}" = /opt/containerd ] && [ ! -L "$d" ] && [ -d "$d/bin" ] && [ -d "$d/lib" ] || return 1
+  st=$(stat -c '%u %a %h' -- "$d" 2>/dev/null) || return 1
+  case "$st" in
+    "0 711 4"|"0 711 1") return 0 ;;
+  esac
+  # the test has no root (and its owner could always read the folder): PW_ROOT_NOOWNER=1 lets it use owner root and mode 311
+  if [ "${PW_ROOT_NOOWNER:-}" = 1 ]; then case "${st#* }" in "711 4"|"711 1"|"311 4"|"311 1") return 0 ;; esac; fi
+  return 1
+}
 add() {
   local p rc=0 line
   ls -A -- "$1" >/dev/null 2>"$errf" || {
@@ -100,6 +119,8 @@ add() {
           p=${line#"find: '"}; p=${p%"': Permission denied"}
           if helper_decides "${p#"$root"}"; then
             [ -n "${hents[${p#"$root"}]:-}" ] || skip["${p#"$root"}"]=1   # the helper saw it: empty
+          elif containerd_plugin_dir "$p"; then
+            skip["${p#"$root"}"]=1   # containerd's own empty plugin folder: nothing to scan
           else
             note_unread "$p"
           fi ;;
@@ -125,7 +146,7 @@ print_unread() {
   [ "${#unread[@]}" -gt 0 ] || return 0
   while IFS= read -r u; do
     n=$((n + 1))
-    if [ "$n" -gt "$MAX" ]; then printf '@truncated\n'; break; fi
+    if [ "$n" -gt "$MAX" ]; then printf '@truncated unreadable %s\n' "$MAX"; break; fi
     printf '@unreadable %s\n' "${u//[^A-Za-z0-9._+\/@-]/_}"
   done < <(printf '%s\n' "${unread[@]}" | sort -u)
 }
@@ -166,8 +187,13 @@ declare -A owned=()
 mark_owned() {
   local p
   if command -v dpkg-query >/dev/null 2>&1; then
-    local rc=0 out line
-    out=$(dpkg-query -S -- "$@" 2>/dev/null) || rc=$?
+    local rc=0 out line q esc=()
+    # dpkg-query -S reads a path with * ? [ as a glob pattern; a backslash makes each one literal
+    for q in "$@"; do
+      q=${q//\\/\\\\}; q=${q//\*/\\*}; q=${q//\?/\\?}; q=${q//\[/\\[}
+      esc+=("$q")
+    done
+    out=$(dpkg-query -S -- "${esc[@]}" 2>/dev/null) || rc=$?
     # exit 0 = all owned, 1 = some not found (normal), else a real error.
     [ "$rc" -le 1 ] || { echo "dpkg-query -S failed ($rc)" >&2; exit 1; }
     while IFS= read -r line; do
@@ -218,23 +244,60 @@ mark_owned "${cand[@]}"
 
 # The header comes after the last call that can fail: a failed run never
 # delivers a header with a partial list.
-printf '#pw-v1 unmanaged-files\n'
-n=0
-rn=0
-cut=$rtrunc
+# A list over its cap is NOT cut: its entries are merged into their folders (an application root) until
+# it fits. A folder stands for everything below it, so the coverage stays complete (a false alarm is better
+# than a missed program). prefix sets REPLY to the first K parts of a path.
+prefix() {
+  local IFS=/ c k=$2
+  read -ra c <<<"${1#/}"
+  if [ "${#c[@]}" -le "$k" ]; then REPLY=$1; else REPLY="/${c[*]:0:k}"; fi
+}
+# collapse <cap> <path>...: fills "merged" with the paths, merged until at most <cap> remain; sets
+# mcut=1 only when even the top folders are too many (the first <cap> are kept).
+collapse() {
+  local cap=$1 k p maxc=0
+  local -a c uniq
+  local -A seen
+  shift
+  merged=("$@"); mcut=0
+  [ "${#merged[@]}" -gt "$cap" ] || return 0
+  for p in "$@"; do IFS=/ read -ra c <<<"${p#/}"; [ "${#c[@]}" -le "$maxc" ] || maxc=${#c[@]}; done
+  for ((k = maxc - 1; k >= 1; k--)); do
+    seen=(); uniq=()
+    for p in "$@"; do
+      prefix "$p" "$k"
+      [ -z "${seen[$REPLY]:-}" ] || continue
+      seen["$REPLY"]=1; uniq+=("$REPLY")
+    done
+    merged=("${uniq[@]}")
+    [ "${#merged[@]}" -gt "$cap" ] || return 0
+  done
+  mcut=1
+  merged=("${merged[@]:0:cap}")
+}
+declare -a plain=() risk=()
 for p in "${cand[@]}"; do
   [ -z "${owned[$p]:-}" ] || continue
   [ -z "${skip[$p]:-}" ] || continue
   case "$p" in /usr/local/lib/patchsight|/usr/local/lib/patchsight/*) continue ;; esac
-  if [ -n "${risky[$p]:-}" ]; then
-    rn=$((rn + 1))
-    if [ "$rn" -gt "$RMAX" ]; then cut=1; continue; fi
-  else
-    n=$((n + 1))
-    if [ "$n" -gt "$MAX" ]; then cut=1; continue; fi
-  fi
   # newline/tab/odd bytes in a file name must not break the line format
-  printf '%s\n' "${p//[^A-Za-z0-9._+\/@-]/_}"
+  if [ -n "${risky[$p]:-}" ]; then risk+=("${p//[^A-Za-z0-9._+\/@-]/_}"); else plain+=("${p//[^A-Za-z0-9._+\/@-]/_}"); fi
 done
-if [ "$cut" -eq 1 ]; then printf '@truncated\n'; fi
+printf '#pw-v1 unmanaged-files\n'
+reason=
+total=0
+if [ "${#plain[@]}" -gt 0 ]; then
+  collapse "$MAX" "${plain[@]}"
+  printf '%s\n' "${merged[@]}"
+  total=${#merged[@]}
+  [ "$mcut" -eq 0 ] || reason=cap
+fi
+if [ "${#risk[@]}" -gt 0 ]; then
+  collapse "$RMAX" "${risk[@]}"
+  printf '%s\n' "${merged[@]}"
+  total=$((total + ${#merged[@]}))
+  [ "$mcut" -eq 0 ] || reason=cap
+fi
+if [ "$rtrunc" -eq 1 ] && [ -z "$reason" ]; then reason=time; fi
+if [ -n "$reason" ]; then printf '@truncated %s %s\n' "$reason" "$total"; fi
 print_unread

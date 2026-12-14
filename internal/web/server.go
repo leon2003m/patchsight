@@ -98,6 +98,7 @@ type webStore interface {
 	HostSoftwarePageScoped(ctx context.Context, sc store.Scope, host string, f store.HostSoftwareFilter, offset, limit int) (store.HostSoftwarePage, error)
 	HostSoftwareCountsScoped(ctx context.Context, sc store.Scope, host string, covered []string) ([]store.OriginCount, error)
 	HostAppsScoped(ctx context.Context, sc store.Scope, host string) ([]store.AppView, error)
+	AppUpdatesScoped(ctx context.Context, sc store.Scope) ([]store.AppView, error)
 	HostPluginsScoped(ctx context.Context, sc store.Scope, host string) ([]store.PluginView, error)
 	HostContainersScoped(ctx context.Context, sc store.Scope, host string) ([]store.HostContainer, error)
 	HostAssessmentsScoped(ctx context.Context, sc store.Scope, host string) ([]store.HostAssessment, error)
@@ -108,6 +109,9 @@ type webStore interface {
 	HostPackagesScoped(ctx context.Context, sc store.Scope, host string) ([]inventory.Package, error)
 	// Patch history of one host (history_host.go).
 	HistoryHostInfo(ctx context.Context, sc store.Scope, name string) (store.HistHostInfo, error)
+	// Purge of a retired host (hostpurge.go).
+	HostPurgeTarget(ctx context.Context, sc store.Scope, name string) (store.PurgeTarget, error)
+	PurgeHost(ctx context.Context, sc store.Scope, actor, name string) (map[string]int64, error)
 	HistoryPkgChanges(ctx context.Context, sc store.Scope, host string, from, to time.Time, l store.HistList) (store.HistPkgChanges, error)
 	HistoryFindings(ctx context.Context, sc store.Scope, host string, from, to time.Time, l store.HistList) (store.HistFindings, error)
 	HistoryEvents(ctx context.Context, sc store.Scope, host string, from, to time.Time, l store.HistList) (store.HistEvents, error)
@@ -115,6 +119,8 @@ type webStore interface {
 	PackageInventoryScoped(ctx context.Context, sc store.Scope, f store.PackageFilter) (store.PackageInventory, error)
 	HostActNowVulnsScoped(ctx context.Context, sc store.Scope, host string) (map[string]bool, error)
 	PackageHostsScoped(ctx context.Context, sc store.Scope, kind, name, sortKey string, desc bool, limit, offset int) (store.PackageHostsPage, error)
+	KEVLoadedScoped(ctx context.Context, sc store.Scope) (bool, error)
+	UnmanagedFleetScoped(ctx context.Context, sc store.Scope, kind, query, sortKey string, desc bool, limit, offset, hostsMax int) (store.UnmanagedPage, error)
 	CryptoLibrariesScoped(ctx context.Context, sc store.Scope, set *cryptolibs.Set, f store.CryptoLibFilter) (store.CryptoLibPage, error)
 	CryptoLibraryUsersScoped(ctx context.Context, sc store.Scope, set *cryptolibs.Set, lib store.CryptoLibKey, f store.CryptoUsersFilter) (store.CryptoUsersPage, error)
 	ListFirmware(ctx context.Context, sc store.Scope, f store.FirmwareFilter, so store.FirmwareSort, pg store.CryptoPage) (store.CryptoRowsPage[store.FirmwareRow], error)
@@ -162,7 +168,11 @@ type webStore interface {
 	VerdictsOfScoped(ctx context.Context, sc store.Scope, fs []store.Finding) (map[store.VerdictKey]store.VendorVerdict, error)
 	ListCombinedScoped(ctx context.Context, sc store.Scope, f store.CombinedFilter, limit int) (store.CombinedList, error)
 	ListCVEPage(ctx context.Context, sc store.Scope, f store.CombinedFilter, spec store.CVESpec) (store.CVEGroupList, error)
+	ListCVEPageStart(ctx context.Context, sc store.Scope, f store.CombinedFilter, spec store.CVESpec) (store.CVEGroupList, error)
+	CVEAffectedPage(ctx context.Context, sc store.Scope, id string, spec store.CVEAffectedSpec) ([]store.CVEAffectedRow, int, error)
+	CVEHeadScoped(ctx context.Context, sc store.Scope, id string) (store.CVEHead, error)
 	ListFindingsPage(ctx context.Context, sc store.Scope, f store.CombinedFilter, offset, limit int) (store.CVEGroupList, store.CombinedList, error)
+	MarkInferredFixes(ctx context.Context, sc store.Scope, rows []store.ListedFinding) error
 	ParkDays() int
 	ListFindingsScoped(ctx context.Context, sc store.Scope, host, severity string, limit int) ([]store.Finding, int, error)
 	ListApprovalsScoped(ctx context.Context, sc store.Scope, limit int) ([]store.Approval, error)
@@ -195,6 +205,11 @@ type webStore interface {
 	ConfirmAppRepo(ctx context.Context, sc store.Scope, actor, host, name, repo string) error
 	RejectAppRepo(ctx context.Context, sc store.Scope, actor, host, name, repo string) error
 	UnconfirmAppRepo(ctx context.Context, sc store.Scope, actor, host, name string) error
+	// Main software (mainsw.go): reads, and the decisions of a global admin.
+	HostMainSoftware(ctx context.Context, sc store.Scope, host string) (confirmed, candidates []store.MainSoftware, ok bool, err error)
+	MainSoftwareScoped(ctx context.Context, sc store.Scope) ([]store.MainSoftware, error)
+	ConfirmMainSoftware(ctx context.Context, sc store.Scope, actor, host, kind, ref, repo, version string) error
+	UnconfirmMainSoftware(ctx context.Context, sc store.Scope, actor, host, kind, ref string) error
 	SetFactScoped(ctx context.Context, sc store.Scope, actor, host, key, value string, days int) (bool, error)
 	RevokeFactScoped(ctx context.Context, sc store.Scope, actor, host, key string) error
 	// AI hints (part 2): read only, display only.
@@ -225,6 +240,9 @@ type Options struct {
 	// Approvals registers the approve routes and shows the approve UI. False
 	// (semaphore.enabled = false) is analysis-only: nothing can be started.
 	Approvals bool
+	// StartWait is how long an approve request waits for the Semaphore task start before it answers
+	// with the redirect (0 = defaultStartWait).
+	StartWait time.Duration
 	// Assets shows the external assets list (assets_file is set).
 	Assets bool
 	// History shows the History nav entry (history.enabled). The history pages
@@ -279,6 +297,10 @@ type Options struct {
 	// RankStatus reports the state of the ranking data for the /proposals page
 	// note (nil = no note).
 	RankStatus func(context.Context) (exploit.Status, error)
+	// RankBackground is the background ranking of the server. With it the pages
+	// never compute proposal ranks: they read the stored ranks and wake it. nil =
+	// a page brings the stored ranks up to date itself (tests).
+	RankBackground *proprank.Refresher
 }
 
 // UpdateCoverage is *updatecover.Checker. Verdict never does I/O.
@@ -293,19 +315,24 @@ type PlaybookAdvisor interface {
 
 // Server serves the UI.
 type Server struct {
-	store         webStore
-	tenants       []TenantAccess
-	runner        *rollout.Runner
-	log           *slog.Logger
-	adminGroup    string
-	viewerGroup   string
-	publicOrigin  string
-	cookieSecure  bool
-	logoutURL     string
-	vulnDB        func() vuln.DBStatus
-	refreshMax    time.Duration
-	started       time.Time // process start, for the never-refreshed case
-	approvals     bool
+	limits       *reqLimits
+	histOpen     histOpenBuilds
+	store        webStore
+	tenants      []TenantAccess
+	runner       *rollout.Runner
+	log          *slog.Logger
+	adminGroup   string
+	viewerGroup  string
+	publicOrigin string
+	cookieSecure bool
+	changelog    []wnVersion // CHANGELOG.md of this build, parsed
+	logoutURL    string
+	vulnDB       func() vuln.DBStatus
+	refreshMax   time.Duration
+	started      time.Time // process start, for the never-refreshed case
+	approvals    bool
+	// startWait is how long an approve request waits for the Semaphore task start (see approve).
+	startWait     time.Duration
 	assets        bool
 	history       bool
 	crypto        bool
@@ -327,10 +354,14 @@ type Server struct {
 	aiSuggest     bool
 	rank          proprank.Source
 	rankStatus    func(context.Context) (exploit.Status, error)
+	rankBG        *proprank.Refresher
 	csrfKey       []byte
 	pages         map[string]*template.Template
 	static        http.Handler
 }
+
+// defaultStartWait is how long an approve request waits for the task start (see approve).
+const defaultStartWait = time.Second
 
 // New builds a Server.
 func New(o Options) (*Server, error) {
@@ -340,12 +371,15 @@ func New(o Options) (*Server, error) {
 	s := &Server{
 		store: o.Store, tenants: o.Tenants, runner: o.Runner, log: o.Log,
 		adminGroup: o.AdminGroup, viewerGroup: o.ViewerGroup,
-		cookieSecure: o.CookieSecure, logoutURL: cmp.Or(o.LogoutURL, "/oauth2/sign_out"), vulnDB: o.VulnDB, refreshMax: o.RefreshMaxAge, started: time.Now(), csrfKey: newKey(32),
-		assets: o.Assets, history: o.History, crypto: o.Crypto, firmware: o.Firmware, firmwareMatch: o.Firmware && o.FirmwareMatch, sla: o.SLA, cryptoLibs: cmp.Or(o.CryptoLibs, cryptolibs.Default()), knownRepos: cmp.Or(o.KnownRepos, knownrepo.Default()), assetsNVD: o.AssetsNVD, assetsCSAF: nameSet(o.AssetsCSAF), assetHosts: o.AssetHosts, approvals: o.Approvals, semaphoreURL: o.SemaphoreURL, playbook: o.Playbook, playbookRepo: o.PlaybookRepo, updateCover: o.UpdateCover, assessExpiry: o.AssessExpiry,
-		repoDetect: o.RepoDetect, updateCheck: o.UpdateCheck, aiSuggest: o.AISuggest, rank: o.Rank, rankStatus: o.RankStatus, pages: map[string]*template.Template{},
+		cookieSecure: o.CookieSecure, logoutURL: cmp.Or(o.LogoutURL, "/oauth2/sign_out"), vulnDB: o.VulnDB, refreshMax: o.RefreshMaxAge, started: time.Now(), csrfKey: newKey(32), changelog: loadChangelog(),
+		assets: o.Assets, history: o.History, crypto: o.Crypto, firmware: o.Firmware, firmwareMatch: o.Firmware && o.FirmwareMatch, sla: o.SLA, cryptoLibs: cmp.Or(o.CryptoLibs, cryptolibs.Default()), knownRepos: cmp.Or(o.KnownRepos, knownrepo.Default()), assetsNVD: o.AssetsNVD, assetsCSAF: nameSet(o.AssetsCSAF), assetHosts: o.AssetHosts, approvals: o.Approvals, startWait: cmp.Or(o.StartWait, defaultStartWait), semaphoreURL: o.SemaphoreURL, playbook: o.Playbook, playbookRepo: o.PlaybookRepo, updateCover: o.UpdateCover, assessExpiry: o.AssessExpiry,
+		repoDetect: o.RepoDetect, updateCheck: o.UpdateCheck, aiSuggest: o.AISuggest, rank: o.Rank, rankStatus: o.RankStatus, rankBG: o.RankBackground, pages: map[string]*template.Template{},
 	}
 	if o.ReadStore != nil {
 		s.store = splitStore{webStore: o.Store, r: o.ReadStore}
+		s.limits = newReqLimits(o.ReadStore.PoolWait)
+	} else {
+		s.limits = newReqLimits(o.Store.PoolWait)
 	}
 	if o.PublicURL != "" {
 		u, err := url.Parse(o.PublicURL)
@@ -354,13 +388,14 @@ func New(o Options) (*Server, error) {
 		}
 		s.publicOrigin = u.Scheme + "://" + u.Host
 	}
-	for _, name := range []string{"start", "hosts", "host", "approvals", "vulns", "cve", "proposals", "proposal", "assess", "assess_bulk", "assets", "asset", "confirmations", "confirmation", "confirm_unmanaged", "packages", "package", "crypto_libs", "crypto_lib", "crypto", "crypto_endpoint", "firmware", "firmware_matching", "containers", "image", "overdue", "sources", "source", "host_vulns", "host_software", "host_containers", "host_facts", "history_host", "history_cve", "history_day", "history_changes", "history_trends", "history_overview", "history_package", "error"} {
-		t, err := template.New(name).Funcs(template.FuncMap{"lower": strings.ToLower, "pathesc": url.PathEscape, "deref": func(b *bool) bool { return *b }, "sub": func(a, b int) int { return a - b }, "add": func(a, b int) int { return a + b }, "mul": func(a, b int) int { return a * b }, "ts": tsLabel, "pstate": proposalStateLabel, "shortdigest": shortDigest, "wbr": wbr, "refsOf": refsOf, "ctrrow": ctrrow, "mod": func(a, b int) int { return a % b }, "min": func(a, b int) int { return min(a, b) },
+	for _, name := range []string{"start", "hosts", "host", "approvals", "vulns", "cve", "proposals", "proposal", "assess", "assess_bulk", "assets", "asset", "confirmations", "confirmation", "confirm_unmanaged", "packages", "package", "crypto_libs", "crypto_lib", "crypto", "crypto_endpoint", "firmware", "firmware_matching", "containers", "image", "fix", "overdue", "unmanaged", "appupdates", "sources", "source", "host_vulns", "host_software", "host_containers", "host_facts", "history_host", "history_day", "history_changes", "history_trends", "history_overview", "whats_new", "error"} {
+		t, err := template.New(name).Funcs(template.FuncMap{"lower": strings.ToLower, "planctx": planctx, "pathesc": url.PathEscape, "deref": func(b *bool) bool { return *b }, "sub": func(a, b int) int { return a - b }, "add": func(a, b int) int { return a + b }, "mul": func(a, b int) int { return a * b }, "ts": tsLabel, "pstate": proposalStateLabel, "shortdigest": shortDigest, "wbr": wbr, "refsOf": refsOf, "ctrrow": ctrrow, "mod": func(a, b int) int { return a % b }, "min": func(a, b int) int { return min(a, b) },
 			"pct": func(f float64) string { return strconv.FormatFloat(f*100, 'f', 1, 64) + "%" },
 			// limittext: the fixed sentence for a scan limit code (never text from Trivy)
-			"limittext": store.LimitText,
-			"itemname":  itemName,
-			"thousands": thousands,
+			"limittext":  store.LimitText,
+			"itemname":   itemName,
+			"cutreasons": cutTexts,
+			"thousands":  thousands,
 			// impactlabel: the fixed UI text of an impact class
 			"impactlabel": store.ImpactLabel,
 			// tierlabel: the fixed UI text of a priority tier
@@ -381,7 +416,7 @@ func New(o Options) (*Server, error) {
 			"ghrepo": advisory.ValidRepo,
 			// appupdate: the update notice of an application (not a finding); suggestsource: fixed label
 			"appupdate": appUpdate, "confof": confOf, "confirmurl": confirmURL, "confpath": confPath, "suggestsource": suggestSource,
-			"targetvalue": targetValue}).ParseFS(templatesFS, "templates/layout.html", "templates/pager.html", "templates/history_common.html", "templates/host_common.html", "templates/"+name+".html")
+			"targetvalue": targetValue}).ParseFS(templatesFS, "templates/layout.html", "templates/pager.html", "templates/history_common.html", "templates/host_common.html", "templates/tabs_common.html", "templates/updinfo.html", "templates/"+name+".html")
 		if err != nil {
 			return nil, err
 		}
@@ -400,6 +435,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range s.Routes() {
 		pattern := rt.Method + " " + rt.Path
+		rt.Handler = s.limited(rt.Handler)
 		h := s.guard(rt)
 		if RouteWrap != nil {
 			h = RouteWrap(pattern, h)
@@ -459,7 +495,11 @@ func (s *Server) guard(rt Route) http.Handler {
 			return
 		}
 		sess := s.session(w, r, id)
-		w = &pageCtx{ResponseWriter: w, theme: themeValue(r), palette: paletteValue(r), skin: skinValue(r)}
+		pc := &pageCtx{ResponseWriter: w, theme: themeValue(r), palette: paletteValue(r), skin: skinValue(r), get: rt.Method == http.MethodGet, next: r.URL.RequestURI()}
+		if c, err := r.Cookie(wnSeenCookie); err == nil {
+			pc.wnSeen, pc.wnHas = c.Value, true
+		}
+		w = pc
 		if rt.Method == http.MethodGet {
 			markPhoneRequest(w, r)
 		}
@@ -485,13 +525,34 @@ func (s *Server) guard(rt Route) http.Handler {
 	})
 }
 
+// pageCtxOf finds the pageCtx under any writers that wrap it (the request limit writer, for one).
+func pageCtxOf(w http.ResponseWriter) *pageCtx {
+	for w != nil {
+		if p, ok := w.(*pageCtx); ok {
+			return p
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		w = u.Unwrap()
+	}
+	return nil
+}
+
 // render executes a page into a buffer first so errors never produce half a page.
 func (s *Server) render(w http.ResponseWriter, status int, page string, data pageData) {
 	data.Nav = navFor(page)
-	if p, ok := w.(*pageCtx); ok {
+	if data.Crumbs == nil {
+		data.Crumbs = autoCrumbs(page, data)
+	}
+	if p := pageCtxOf(w); p != nil {
 		data.Theme = p.theme
 		data.Palette = p.palette
 		data.Skin = p.skin
+		if page != "whats_new" && page != "error" {
+			s.updateBar(w, p, &data)
+		}
 	}
 	data.KillSwitch = s.approvals && s.runner.KillSwitchActive()
 	data.ApprovalsOn = s.approvals
@@ -499,6 +560,8 @@ func (s *Server) render(w http.ResponseWriter, status int, page string, data pag
 	data.HistoryOn = s.history
 	data.CryptoOn = s.crypto
 	data.FirmwareOn = s.firmware
+	data.UpdatesOn = s.updateCheck
+	data.SLAOn = s.sla != nil
 	data.FirmwareMatchOn = s.firmwareMatch
 	data.AuditUnkeyed = !s.store.AuditKeyed()
 	data.AuditFailed = !s.store.AuditVerifiedOK()
@@ -538,7 +601,7 @@ func navFor(page string) string {
 	switch page {
 	case "hosts", "host", "confirmations", "confirmation", "confirm_unmanaged", "host_vulns", "host_software", "host_containers", "host_facts", "history_host":
 		return "hosts"
-	case "history_cve", "history_day", "history_changes", "history_trends", "history_overview", "history_package":
+	case "history_day", "history_changes", "history_trends", "history_overview":
 		return "history"
 	case "vulns", "cve", "assess", "assess_bulk":
 		return "vulns"
@@ -550,13 +613,17 @@ func navFor(page string) string {
 		return "sources"
 	case "image":
 		return "containers"
-	case "overdue":
-		return "vulns"
+	case "overdue", "fix":
+		return "fix"
 	case "package":
 		return "packages"
 	case "crypto", "crypto_endpoint", "crypto_libs", "crypto_lib":
 		return "crypto"
-	case "start", "packages", "containers", "sources", "assets", "approvals", "firmware", "firmware_matching":
+	case "approvals":
+		return "proposals"
+	case "firmware_matching":
+		return "firmware"
+	case "start", "packages", "containers", "sources", "assets", "firmware", "unmanaged", "appupdates":
 		return page
 	}
 	return ""

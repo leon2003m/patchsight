@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"patchsight/internal/inventory"
 	"patchsight/internal/store"
@@ -17,8 +18,8 @@ func TestSoftwareTabSaysWhenAptDataIsNotReported(t *testing.T) {
 	ctx := context.Background()
 	pk := []inventory.Package{{Name: "curl", Version: "1", Arch: "amd64"}}
 	if err := e.st.ReplaceSnapshot(ctx, []store.HostSnapshot{
-		{Name: "host001.example.org", ZabbixID: "1", Packages: pk, Stale: []string{"patchsight.apt.upgradable"}},
-		{Name: "host002.example.org", ZabbixID: "2", Packages: pk},
+		{Name: "host001.example.org", ZabbixID: "1", PackagesAt: time.Now(), Packages: pk, Stale: []string{"patchsight.apt.upgradable"}},
+		{Name: "host002.example.org", ZabbixID: "2", PackagesAt: time.Now(), Packages: pk},
 	}); err != nil {
 		t.Fatal(err)
 	}

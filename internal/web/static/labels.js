@@ -38,6 +38,44 @@
         pos += 1;
       }
     }
+    if (table.hasAttribute("data-card")) compactCards(table, names);
+  }
+
+  // Compact phone card: a table with data-card="CVE,Priority,Host" (header texts) keeps the listed columns on the card (about two
+  // lines) and moves the other columns behind a "more" disclosure (details/summary, no script needed to
+  // open it). The disclosure holds copies of the cells; the style sheet shows only one set: the cards on a
+  // phone, the table cells on a wide screen. Sorting is server-side and does not read these copies.
+  function compactCards(table, names) {
+    var keep = {}, list = table.getAttribute("data-card").split(","), k, r, c;
+    for (k = 0; k < list.length; k++) keep[list[k].trim()] = true;
+    table.className += " cm";
+    for (r = 1; r < table.rows.length; r++) {
+      var row = table.rows[r];
+      if (row.cells.length !== names.length) continue; // a row that spans columns stays as it is
+      var box = document.createElement("div"), n = 0;
+      for (c = 0; c < row.cells.length; c++) {
+        var cell = row.cells[c];
+        if (keep[names[c]]) continue;
+        cell.className += " cs";
+        if (/\bempty\b/.test(cell.className)) continue;
+        var item = document.createElement("div"), lab = document.createElement("span");
+        item.className = "cmi";
+        lab.className = "cml";
+        lab.textContent = (names[c] || "") + ": ";
+        item.appendChild(lab);
+        for (k = 0; k < cell.childNodes.length; k++) item.appendChild(cell.childNodes[k].cloneNode(true));
+        box.appendChild(item);
+        n++;
+      }
+      if (!n) continue;
+      var td = document.createElement("td"), det = document.createElement("details"), sum = document.createElement("summary");
+      td.className = "cmore wide";
+      sum.textContent = "more";
+      det.appendChild(sum);
+      det.appendChild(box);
+      td.appendChild(det);
+      row.appendChild(td);
+    }
   }
 })();
 

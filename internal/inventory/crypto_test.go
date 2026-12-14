@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 )
 
 // goodCrypto is a small item as pw-crypto-scan.sh writes it.
@@ -61,5 +63,95 @@ func TestParseCryptoClipsText(t *testing.T) {
 	}
 	if n := len(c.TLS.Endpoints[0].Chain[0].Subject); n > maxCryptoString {
 		t.Errorf("subject not clipped: %d", n)
+	}
+}
+
+func TestParseCryptoCapsAndCleans(t *testing.T) {
+	body := strings.TrimPrefix(goodCrypto, "#pw-v1 crypto\n")
+	many := func(n int, f func(i int) string) string {
+		var b strings.Builder
+		for i := 0; i < n; i++ {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(`"` + f(i) + `"`)
+		}
+		return b.String()
+	}
+	cases := []struct {
+		name  string
+		old   string
+		new   string
+		check func(t *testing.T, c CryptoScan)
+	}{
+		{"huge untested versions", `"untested_versions":["ssl3.0"]`, `"untested_versions":[` + many(20000, func(i int) string {
+			if i%2 == 0 {
+				return ""
+			}
+			return "v" + strings.Repeat("x", i%40)
+		}) + `]`, func(t *testing.T, c CryptoScan) {
+			if n := len(c.TLS.UntestedVersions); n == 0 || n > maxCryptoShortList {
+				t.Errorf("untested versions: %d", n)
+			}
+			for _, v := range c.TLS.UntestedVersions {
+				if v == "" {
+					t.Error("empty entry kept")
+				}
+			}
+		}},
+		{"many sans", `"sans":[]`, `"sans":[` + many(5000, func(i int) string { return "h" + strings.Repeat("a", i%10) }) + `]`, func(t *testing.T, c CryptoScan) {
+			if n := len(c.TLS.Endpoints[0].Chain[0].SANs); n != MaxCryptoSANs {
+				t.Errorf("sans: %d", n)
+			}
+		}},
+		{"many notes", `"notes":[]`, `"notes":[` + many(5000, func(i int) string { return "n" + strings.Repeat("b", i%50) }) + `]`, func(t *testing.T, c CryptoScan) {
+			if n := len(c.TLS.Endpoints[0].Notes); n > maxCryptoShortList {
+				t.Errorf("notes: %d", n)
+			}
+		}},
+		{"control and bidi characters", `"subject":"CN=a"`, `"subject":"CN=a\u202eevil\u0007\u0000\n\u2066x"`, func(t *testing.T, c CryptoScan) {
+			if got := c.TLS.Endpoints[0].Chain[0].Subject; got != "CN=aevilx" {
+				t.Errorf("subject = %q", got)
+			}
+		}},
+		{"multibyte at the cut", `"subject":"CN=a"`, `"subject":"` + strings.Repeat("a", maxCryptoString-1) + `éé"`, func(t *testing.T, c CryptoScan) {
+			got := c.TLS.Endpoints[0].Chain[0].Subject
+			if len(got) > maxCryptoString || !utf8.ValidString(got) {
+				t.Errorf("bad cut: len %d valid %v", len(got), utf8.ValidString(got))
+			}
+		}},
+		{"weak finding kept", `"bits":2048,"curve"`, `"bits":512,"curve"`, func(t *testing.T, c CryptoScan) {
+			if c.TLS.Endpoints[0].Chain[0].Bits != 512 {
+				t.Error("bits changed")
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(body, tc.old) {
+				t.Fatalf("fixture lacks %s", tc.old)
+			}
+			start := time.Now()
+			c, err := ParseCrypto(wrap(t, "#pw-v1 crypto\n"+strings.Replace(body, tc.old, tc.new, 1)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d := time.Since(start); d > 5*time.Second {
+				t.Errorf("slow: %v", d)
+			}
+			tc.check(t, c)
+		})
+	}
+}
+
+func TestCutRunes(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		n    int
+		want string
+	}{{"abc", 5, "abc"}, {"abcdef", 3, "abc"}, {"aé", 2, "a"}, {"aé", 3, "aé"}, {"éé", 3, "é"}} {
+		if got := cutRunes(tc.in, tc.n); got != tc.want {
+			t.Errorf("cutRunes(%q,%d) = %q, want %q", tc.in, tc.n, got, tc.want)
+		}
 	}
 }

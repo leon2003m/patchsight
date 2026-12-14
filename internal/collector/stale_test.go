@@ -3,6 +3,7 @@ package collector
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -184,11 +185,12 @@ func TestStaleMissingValues(t *testing.T) {
 	if len(s.StaleItems) != 0 || h.OriginState != store.StateUnknown || s.CoverageState != store.StateUnknown {
 		t.Fatalf("%+v %+v", h.Coverage, s)
 	}
-	// A host with no value at all is already unknown: no noise.
+	// A host with no value at all is unknown. Its package list has no Zabbix clock, so it is listed as
+	// stale (the sync time must not make it look fresh), and nothing else is.
 	e = newStaleEnv(t)
 	e.src.values = map[string]string{}
 	_, s = e.run()
-	if len(s.StaleItems) != 0 || len(s.TruncatedItems) != 0 || s.CoverageState != store.StateUnknown {
+	if !slices.Equal(s.StaleItems, []string{KeyDpkg}) || len(s.TruncatedItems) != 0 || s.CoverageState != store.StateUnknown {
 		t.Fatalf("%+v", s)
 	}
 }
@@ -378,5 +380,57 @@ func TestNightStallNoFlap(t *testing.T) {
 		if st != store.StateUnknown {
 			t.Fatalf("a long outage must be unknown, %s is %s", n, st)
 		}
+	}
+}
+
+// levelLog records "LEVEL message" of each log record.
+type levelLog struct {
+	slog.Handler
+	rows *[]string
+}
+
+func (h levelLog) Handle(_ context.Context, r slog.Record) error {
+	*h.rows = append(*h.rows, r.Level.String()+" "+r.Message)
+	return nil
+}
+
+// A stale item warns once; while it stays stale the later cycles log at debug level; a fresh
+// value ends it (one info line); a new stale value warns again.
+func TestStaleWarnsOnce(t *testing.T) {
+	e := newStaleEnv(t)
+	rows := &[]string{}
+	e.c.Log = slog.New(levelLog{slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug}), rows})
+	const msg = "inventory item stale, host not fully covered"
+	count := func(want string) int {
+		n := 0
+		for _, r := range *rows {
+			if r == want {
+				n++
+			}
+		}
+		return n
+	}
+	old := e.now.Add(-MaxItemAge - time.Hour)
+	e.src.clocks["1-"+KeyUpgradable] = old
+	e.run()
+	if count("WARN "+msg) != 1 {
+		t.Fatalf("first cycle: %q", *rows)
+	}
+	*rows = nil
+	e.run()
+	if count("WARN "+msg) != 0 || count("DEBUG "+msg) != 1 {
+		t.Fatalf("second cycle must log at debug: %q", *rows)
+	}
+	*rows = nil
+	delete(e.src.clocks, "1-"+KeyUpgradable)
+	e.run()
+	if count("WARN "+msg) != 0 || count("INFO "+msg+": recovered") != 1 {
+		t.Fatalf("recovery cycle: %q", *rows)
+	}
+	*rows = nil
+	e.src.clocks["1-"+KeyUpgradable] = old
+	e.run()
+	if count("WARN "+msg) != 1 {
+		t.Fatalf("after recovery: %q", *rows)
 	}
 }

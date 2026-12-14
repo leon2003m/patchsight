@@ -25,11 +25,13 @@ type View struct {
 	Age string
 	// Err is the fixed reason the last check failed ("" = it did not).
 	Err string
+	// Repo: the answer comes from the playbook files of the Git repository (no Semaphore).
+	Repo bool
 }
 
 // NewView prepares an Advice for display at time now.
 func NewView(a Advice, now time.Time, mitigation bool) View {
-	v := View{Kind: a.Kind, Mitigation: mitigation, Err: a.Snap.Err}
+	v := View{Kind: a.Kind, Mitigation: mitigation, Err: a.Snap.Err, Repo: a.Snap.Repo}
 	if !a.Snap.LastOK.IsZero() {
 		v.Age = Age(now, a.Snap.LastOK)
 	}
@@ -56,6 +58,15 @@ func Age(now, t time.Time) string {
 
 // ChatLine is the one extra line of a proposal notification.
 func (a Advice) ChatLine() string {
+	if a.Snap.Repo {
+		switch a.Kind {
+		case Fits:
+			return "Git repository: playbook " + a.Results[0].Playbook + " exists"
+		case Unchecked:
+			return "Git repository: playbook not checked"
+		}
+		return "Git repository: no fitting playbook"
+	}
 	switch a.Kind {
 	case Fits:
 		return "Semaphore: template " + a.Results[0].Name + " fits"

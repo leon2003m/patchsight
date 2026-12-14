@@ -456,6 +456,19 @@ func TestFactsMatchPackagesNormalisation(t *testing.T) {
 	}
 }
 
+func TestFactsMatchPackagesSSH(t *testing.T) {
+	t.Parallel()
+	ms := []Matched{{Precondition: Precondition{Fact: "ssh.password_login"}}}
+	for _, n := range [][]string{{"openssh-server"}, {"openssh-client", "openssh-sftp-server"}, {"dropbear-bin"}} {
+		if !factsMatchPackages(ms, n) {
+			t.Errorf("%v should match an ssh fact", n)
+		}
+	}
+	if factsMatchPackages(ms, []string{"openssl", "bash"}) {
+		t.Error("ssh fact matched a host without an SSH package")
+	}
+}
+
 func TestSuggestionsKEVAndEPSSNeverProbable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

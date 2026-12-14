@@ -218,6 +218,7 @@ type histHostView struct {
 	From, To            string // inclusive dates for the form
 	RangeText           string
 	GoneNote, Recording string
+	Purge               bool // an admin of the host's tenant can purge it (it left the inventory)
 	Pkg, Find, Ev       *ListView
 	PkgRows             []histPkgRow
 	FindRows            []histFindRow
@@ -231,7 +232,20 @@ type histHostView struct {
 	DaysV    *ListView
 	DayRows  []histSevRow
 	DayTotal int
+	// View is the section a phone shows (days, pkgs, findings or events); a wide screen shows all sections.
+	View string
+	Tabs []histViewTab
 }
+
+// histViewTab is one section link of the host history page.
+type histViewTab struct {
+	Label string
+	Count int
+	URL   template.URL
+	On    bool
+}
+
+var histViews = []struct{ Key, Label string }{{"days", "Days"}, {"pkgs", "Packages"}, {"findings", "Findings"}, {"events", "Events"}}
 
 func histOutcome(f store.HistFinding) (outcome, by string) {
 	switch f.Reason {
@@ -294,10 +308,19 @@ func (s *Server) handleHostHistory(w http.ResponseWriter, r *http.Request, sess 
 		}
 		return v
 	}
+	hv := "days"
+	for _, x := range histViews {
+		if q.Get("view") == x.Key {
+			hv = x.Key
+		}
+	}
 	filters := func(skip string) url.Values {
 		v := others(skip)
 		v.Set("from", fromS)
 		v.Set("to", toS)
+		if hv != "days" {
+			v.Set("view", hv)
+		}
 		return v
 	}
 	view := &histHostView{Host: info.Name, Tenant: info.Tenant, Base: base, From: fromS, To: toS,
@@ -305,32 +328,36 @@ func (s *Server) handleHostHistory(w http.ResponseWriter, r *http.Request, sess 
 	list := func(p listParams) store.HistList {
 		return store.HistList{Sort: p.Sort, Desc: p.Desc, Limit: p.Per, Offset: p.Offset()}
 	}
-	pk, err := s.store.HistoryPkgChanges(ctx, sc, name, from, to, list(pS))
+	view.View = hv
+	// Every section loads: a wide screen shows them all (folded), a phone shows the chosen one (?view=)
+	// and the chips carry the count of each.
+	pk, err2 := s.store.HistoryPkgChanges(ctx, sc, name, from, to, list(pS))
 	var fd store.HistFindings
 	var ev store.HistEvents
-	if err == nil {
-		fd, err = s.store.HistoryFindings(ctx, sc, name, from, to, list(fS))
+	if err2 == nil {
+		fd, err2 = s.store.HistoryFindings(ctx, sc, name, from, to, list(fS))
 	}
-	if err == nil {
-		ev, err = s.store.HistoryEvents(ctx, sc, name, from, to, list(eS))
+	if err2 == nil {
+		ev, err2 = s.store.HistoryEvents(ctx, sc, name, from, to, list(eS))
 	}
-	if err != nil {
-		if errors.Is(err, store.ErrHostNotVisible) {
+	if err2 != nil {
+		if errors.Is(err2, store.ErrHostNotVisible) {
 			s.notFound(w, sess)
 			return
 		}
-		s.log.Error("history host tables", "err", err)
+		s.log.Error("history host tables", "err", err2)
 		s.fail(w, sess, http.StatusInternalServerError, "Internal error.")
 		return
 	}
 	view.PkgTotal, view.FindTotal, view.EventTotal = pk.Total, fd.Total, ev.Total
-	blk, series, err := s.sevBlock(ctx, sc, name, from.Unix(), to.Unix())
-	if err != nil {
-		s.log.Error("history host severity", "err", err)
+	blk, series, err2 := s.sevBlock(ctx, sc, name, from.Unix(), to.Unix())
+	if err2 != nil {
+		s.log.Error("history host severity", "err", err2)
 		s.fail(w, sess, http.StatusInternalServerError, "Internal error.")
 		return
 	}
-	view.Sev, view.DayTotal = blk, len(series)
+	view.Sev = blk
+	view.DayTotal = len(series)
 	view.DaysV = prefixed(dS.view(filters(histPrefDay), len(series)), histPrefDay, "open-days")
 	view.DayRows = histPage(sevRows(series, dS, name), dS)
 	view.Pkg = prefixed(pS.view(filters(histPrefPkg), pk.Total), histPrefPkg, "pkg-changes")
@@ -338,6 +365,17 @@ func (s *Server) handleHostHistory(w http.ResponseWriter, r *http.Request, sess 
 	view.Ev = prefixed(eS.view(filters(histPrefEv), ev.Total), histPrefEv, "events")
 	for k, vs := range others("") {
 		view.Hidden = append(view.Hidden, listField{k, vs[0]})
+	}
+	if hv != "days" {
+		view.Hidden = append(view.Hidden, listField{"view", hv})
+	}
+	counts := map[string]int{"days": view.DayTotal, "pkgs": view.PkgTotal, "findings": view.FindTotal, "events": view.EventTotal}
+	for _, x := range histViews {
+		v := url.Values{"from": {fromS}, "to": {toS}}
+		if x.Key != "days" {
+			v.Set("view", x.Key)
+		}
+		view.Tabs = append(view.Tabs, histViewTab{Label: x.Label, Count: counts[x.Key], URL: template.URL(path + "?" + v.Encode()), On: x.Key == hv}) // #nosec G203 -- fixed local path, values query-encoded
 	}
 	for _, c := range pk.Rows {
 		row := histPkgRow{NameURL: histPkgLink(c.Name), Observed: histTime(c.ObservedAt), Name: c.Name, Kind: c.Kind, Arch: c.Arch, Change: histPkgChangeText(c.Old, c.New),
@@ -377,6 +415,10 @@ func (s *Server) handleHostHistory(w http.ResponseWriter, r *http.Request, sess 
 	}
 	if info.RecordingSince > 0 {
 		view.Recording = histTime(info.RecordingSince)
+	}
+	if info.GoneAt != nil && s.scopeOf(sess.Identity).RoleFor(info.Tenant) == RoleAdmin {
+		_, err := s.store.HostPurgeTarget(ctx, sc, info.Name)
+		view.Purge = err == nil
 	}
 	d := s.base(sess, info.Name)
 	d.Crumb, d.TabTitle, d.HostTab = info.Name, "History", "history"
@@ -464,6 +506,8 @@ type histCVEView struct {
 type histCVELifeRow struct {
 	Package, Installed, Opened, Exposed, Closed, Outcome string
 	Backfilled, Reopened                                 bool
+	// FixSeen: when a fix first existed; for an inferred fix "inferred <time> from the package version, not yet confirmed by a scan".
+	FixSeen string
 }
 
 // histHostCVEView builds the answer; nil when the history knows nothing of the host.
@@ -502,6 +546,9 @@ func buildHistCVEView(a *store.HistHostCVE) *histCVEView {
 			row.Package = l.Source + " (" + l.Pkg + ")"
 		}
 		row.Opened = histWindowScan(l.OpenedAfter, l.OpenedAt)
+		if l.FixAt != nil && l.FixInferred {
+			row.FixSeen = "fix inferred " + histTime(*l.FixAt) + " from the package version, not yet confirmed by a scan"
+		}
 		if l.PresentSince > 0 {
 			row.Exposed = "vulnerable version installed since " + histTime(l.PresentSince)
 		}

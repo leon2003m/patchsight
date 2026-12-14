@@ -100,10 +100,10 @@ func (r *Runner) StartForTenant(ctx context.Context, tenant, template string, va
 	if err := r.sem.Validate(ctx, template, vars); err != nil {
 		return 0, err
 	}
-	// Hold the lock across the HTTP call so concurrent requests cannot
-	// exceed the limit. Task starts are rare, so this is fine.
+	// The lock covers the counting only, not the HTTP call: the start is counted before the
+	// call (below), so concurrent requests still cannot exceed the limit, and a Semaphore that
+	// answers slowly (up to its client timeout) does not make every other start wait for it.
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	now := r.now()
 	cutoff := now.Add(-time.Hour)
 	kept := r.starts[:0]
@@ -114,6 +114,7 @@ func (r *Runner) StartForTenant(ctx context.Context, tenant, template string, va
 	}
 	r.starts = kept
 	if len(r.starts) >= r.maxPerHour {
+		r.mu.Unlock()
 		return 0, ErrRateLimit
 	}
 	tk := r.tstart[tenant][:0]
@@ -128,16 +129,19 @@ func (r *Runner) StartForTenant(ctx context.Context, tenant, template string, va
 		r.tstart[tenant] = tk
 	}
 	if r.perTenant > 0 && len(tk) >= r.perTenant {
+		r.mu.Unlock()
 		return 0, ErrRateLimit
 	}
 	// Count the attempt before the call, and keep it across a restart: a failed
 	// call may still have reached Semaphore.
 	if r.attempt != nil {
 		if err := r.attempt(ctx, tenant); err != nil {
+			r.mu.Unlock()
 			return 0, fmt.Errorf("rollout: record start attempt: %w", err)
 		}
 	}
 	r.starts = append(r.starts, now)
 	r.tstart[tenant] = append(r.tstart[tenant], now)
+	r.mu.Unlock()
 	return r.sem.StartTask(ctx, template, vars)
 }

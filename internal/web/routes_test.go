@@ -24,7 +24,7 @@ func TestRouteTable(t *testing.T) {
 		if rt.Role != RoleViewer && rt.Role != RoleAdmin {
 			t.Errorf("%s: missing role", id)
 		}
-		if rt.Method != http.MethodGet && rt.Role != RoleAdmin {
+		if rt.Method != http.MethodGet && rt.Role != RoleAdmin && id != "POST /whats-new/seen" { // viewers may dismiss the update bar (a cookie only)
 			t.Errorf("%s: non-GET route must require admin", id)
 		}
 		if rt.Method != http.MethodGet && rt.Method != http.MethodPost {

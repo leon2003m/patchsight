@@ -1,103 +1,113 @@
 package web
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
-
-	"patchsight/internal/inventory"
-	"patchsight/internal/store"
+	"time"
 )
 
-func TestScanLimitsBannerAndMarker(t *testing.T) {
-	t.Parallel()
+func limitsServer(t *testing.T, slots int, timeout, queue time.Duration) (*Server, *bytes.Buffer) {
+	t.Helper()
 	e := setup(t, false)
-	ctx := context.Background()
-	snap := []store.HostSnapshot{{Name: "web1", ZabbixID: "1",
-		Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{}, Procs: &inventory.Result[string]{},
-		ContainersKnown: true, Lang: &inventory.LangScan{Truncated: true}}}
-	if err := e.st.ReplaceSnapshot(ctx, snap); err != nil {
-		t.Fatal(err)
+	var logs bytes.Buffer
+	e.srv.log = slog.New(slog.NewTextHandler(&lockedWriter{w: &logs}, nil))
+	e.srv.limits = &reqLimits{timeout: timeout, slots: make(chan struct{}, slots), queue: queue, slowAt: 50 * time.Millisecond}
+	return e.srv, &logs
+}
+
+type lockedWriter struct {
+	mu sync.Mutex
+	w  *bytes.Buffer
+}
+
+func (l *lockedWriter) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(b)
+}
+
+// Heavy pages share the slots. A heavy request that finds no slot gets the busy page, and the front page
+// does not wait for the slots at all.
+func TestHeavySlotsNeverBlockTheFrontPage(t *testing.T) {
+	s, logs := limitsServer(t, 2, 5*time.Second, 100*time.Millisecond)
+	release := make(chan struct{})
+	started := make(chan struct{}, 2)
+	slow := s.limited(func(w http.ResponseWriter, r *http.Request, _ Session) {
+		started <- struct{}{}
+		<-release
+		w.WriteHeader(http.StatusOK)
+	})
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			slow(httptest.NewRecorder(), httptest.NewRequest("GET", "/packages", nil), Session{})
+		}()
 	}
-	if err := e.st.SaveScanLimits(ctx, "web1", "h", "db", nil, true, []string{store.LimitOSEOL, store.LimitFindingsRejected}); err != nil {
-		t.Fatal(err)
+	<-started
+	<-started
+	// all slots are taken: a third heavy request is refused after the queue time
+	rec := httptest.NewRecorder()
+	slow(rec, httptest.NewRequest("GET", "/proposals", nil), Session{})
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "busy") {
+		t.Errorf("third heavy request: %d %q", rec.Code, rec.Body.String())
 	}
-	body := do(e, "GET", "/hosts/web1", viewer, nil).Body.String()
-	for _, want := range []string{"<code>os-eol</code>", "<code>findings-rejected</code>", "<code>lang-truncated</code>",
-		"end of life", "failed validation", "not fully covered"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("host page lacks %q", want)
-		}
+	// the front page does not use a slot
+	t0 := time.Now()
+	rec = httptest.NewRecorder()
+	s.limited(func(w http.ResponseWriter, r *http.Request, _ Session) { w.WriteHeader(http.StatusOK) })(rec, httptest.NewRequest("GET", "/", nil), Session{})
+	if rec.Code != http.StatusOK || time.Since(t0) > 50*time.Millisecond {
+		t.Errorf("front page: %d after %v", rec.Code, time.Since(t0))
 	}
-	list := do(e, "GET", "/hosts", viewer, nil).Body.String()
-	if !strings.Contains(list, ">incomplete<") || !strings.Contains(list, "the scan could not judge everything") {
-		t.Errorf("host list:\n%s", list)
-	}
-	// A host without limits shows no banner.
-	if err := e.st.SaveScanLimits(ctx, "web1", "h2", "db", nil, true, nil); err != nil {
-		t.Fatal(err)
-	}
-	snap[0].Lang = &inventory.LangScan{}
-	_ = e.st.ReplaceSnapshot(ctx, snap)
-	if body := do(e, "GET", "/hosts/web1", viewer, nil).Body.String(); strings.Contains(body, "could not judge everything") {
-		t.Error("banner without a limit")
+	close(release)
+	wg.Wait()
+	if !strings.Contains(logs.String(), "slow request") || !strings.Contains(logs.String(), "path=/packages") {
+		t.Errorf("no slow request line:\n%s", logs.String())
 	}
 }
 
-func TestLimitedContainerRow(t *testing.T) {
-	t.Parallel()
-	e := setup(t, false)
-	ctx := context.Background()
-	d := "sha256:" + strings.Repeat("a", 64)
-	snap := store.HostSnapshot{Name: "web1", ZabbixID: "1", ContainersKnown: true, Containers: []inventory.Container{
-		{Name: "old", ImageRef: "registry:5000/old:1", ImageDigest: d, State: "running", ScanRef: "registry:5000/old@" + d}}}
-	if err := e.st.ReplaceSnapshot(ctx, []store.HostSnapshot{snap}); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.st.SaveImageScanLimits(ctx, d, "registry:5000/old@"+d, "db", 0, []store.Finding{
-		{Pkg: "musl", Installed: "1.1", VulnID: "CVE-2099-1", Severity: "HIGH", Status: "affected"}}, []string{store.LimitOSEOL}); err != nil {
-		t.Fatal(err)
-	}
-	body := do(e, "GET", "/hosts/web1/containers", viewer, nil).Body.String()
-	for _, want := range []string{"not covered", "<code>os-eol</code>", "end of life", `source=container:old&amp;severity=HIGH`} {
-		if !strings.Contains(body, want) {
-			t.Errorf("page lacks %q", want)
-		}
-	}
-	if vb := do(e, "GET", "/hosts/web1/vulns?source=container:old", viewer, nil).Body.String(); !strings.Contains(vb, "CVE-2099-1") {
-		t.Error("the findings of the limited image are not listed")
-	}
-	if strings.Contains(body, ">scanned<") {
-		t.Error("limited image shown as plain scanned")
+// A request that runs into the deadline gets the "took too long" page (503), and the handler sees the cancelled context.
+func TestRequestDeadlineGivesCleanPage(t *testing.T) {
+	s, _ := limitsServer(t, 2, 80*time.Millisecond, time.Second)
+	var sawCancel bool
+	h := s.limited(func(w http.ResponseWriter, r *http.Request, sess Session) {
+		<-r.Context().Done()
+		sawCancel = r.Context().Err() != nil
+		s.fail(w, sess, http.StatusInternalServerError, "Internal error.")
+	})
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest("GET", "/packages", nil), Session{})
+	if !sawCancel || rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "took too long") || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("deadline: cancel %v, code %d, body %q", sawCancel, rec.Code, rec.Body.String())
 	}
 }
 
-// A failed scan (trivy output cap, timeout, killed) shows on the host page: the host has no scan.
-func TestFailedScanShowsOnHostPage(t *testing.T) {
-	t.Parallel()
-	e := setup(t, false)
-	ctx := context.Background()
-	page := func() string { return do(e, "GET", "/hosts/web1", viewer, nil).Body.String() }
-	if strings.Contains(page(), "vulnerability scan failed") {
-		t.Fatal("banner without a failure")
+// A browser that goes away while its request waits for a slot does not keep the slot queue busy.
+func TestAbandonedRequestLeavesTheQueue(t *testing.T) {
+	s, _ := limitsServer(t, 1, 5*time.Second, 5*time.Second)
+	s.limits.slots <- struct{}{} // the only slot is taken
+	ran := false
+	h := s.limited(func(http.ResponseWriter, *http.Request, Session) { ran = true })
+	req := httptest.NewRequest("GET", "/packages", nil)
+	ctx, cancel := context.WithCancel(req.Context())
+	req = req.WithContext(ctx)
+	done := make(chan struct{})
+	go func() { h(httptest.NewRecorder(), req, Session{}); close(done) }()
+	time.Sleep(30 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("the abandoned request still waits")
 	}
-	if err := e.st.SaveScanFailure(ctx, "web1", "trivy was killed by signal \"killed\" (out of memory? <b>x</b>)"); err != nil {
-		t.Fatal(err)
-	}
-	body := page()
-	for _, want := range []string{"last vulnerability scan failed", "no vulnerability scan at all", "not covered", "out of memory? &lt;b&gt;x&lt;/b&gt;"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("host page lacks %q", want)
-		}
-	}
-	// After a good scan, later failures say the findings are old.
-	if err := e.st.SaveScanLimits(ctx, "web1", "h", "db", nil, true, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.st.SaveScanFailure(ctx, "web1", "trivy timed out after 2m0s"); err != nil {
-		t.Fatal(err)
-	}
-	if body = page(); !strings.Contains(body, "earlier scan") || strings.Contains(body, "no vulnerability scan at all") {
-		t.Error("failure after a good scan not described")
+	if ran {
+		t.Error("the handler ran without a slot")
 	}
 }

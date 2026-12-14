@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -70,6 +72,19 @@ func (s *Store) RecordCheck(family string, bad []string) {
 	case e.firstSeen.IsZero():
 		e.firstSeen = now
 	}
+}
+
+// CouldNotRunLine is the line a check that could not run (an error, no disk space) shows in the
+// banner and in the status API. A check that cannot run is not a clean check.
+func CouldNotRunLine(err error) string {
+	if errors.Is(err, ErrNotEnoughSpace) {
+		return "the check could not run: not enough free disk space for the database copy"
+	}
+	msg := strings.Join(strings.Fields(err.Error()), " ")
+	if r := []rune(msg); len(r) > 120 {
+		msg = string(r[:120]) + "..."
+	}
+	return "the check could not run: " + msg
 }
 
 // CheckResult returns the last recorded result of a family. The zero value (nothing

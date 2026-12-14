@@ -80,14 +80,14 @@ func TestPackageStatsEqualRecomputation(t *testing.T) {
 	}
 	steps := [][]HostSnapshot{
 		{
-			{Name: "h1", ZabbixID: "1", TenantID: "a", Packages: []inventory.Package{pkg("a", "1", "a"), pkg("b", "1", "b")}, Lang: lang(lp("pypi", "x", "1"))},
-			{Name: "h2", ZabbixID: "2", TenantID: "a", Packages: []inventory.Package{pkg("a", "1", "a"), pkg("c", "1", "c")}},
-			{Name: "h3", ZabbixID: "3", TenantID: "b", Stale: []string{keyPackages}, Packages: []inventory.Package{pkg("a", "9", "a"), pkg("onlystale", "1", "o")}},
+			{Name: "h1", ZabbixID: "1", PackagesAt: s.now(), TenantID: "a", Packages: []inventory.Package{pkg("a", "1", "a"), pkg("b", "1", "b")}, Lang: lang(lp("pypi", "x", "1"))},
+			{Name: "h2", ZabbixID: "2", PackagesAt: s.now(), TenantID: "a", Packages: []inventory.Package{pkg("a", "1", "a"), pkg("c", "1", "c")}},
+			{Name: "h3", ZabbixID: "3", PackagesAt: s.now(), TenantID: "b", Stale: []string{keyPackages}, Packages: []inventory.Package{pkg("a", "9", "a"), pkg("onlystale", "1", "o")}},
 		},
 		{ // version change, removals, additions, lang changes, a host dropped
-			{Name: "h1", ZabbixID: "1", TenantID: "a", Packages: []inventory.Package{pkg("a", "2", "asrc"), pkg("d", "1", "d")}, Lang: lang(lp("pypi", "x", "2"), lp("npm", "x", "1"))},
-			{Name: "h2", ZabbixID: "2", TenantID: "a", Packages: []inventory.Package{pkg("a", "1", "asrc")}, Lang: lang(lp("pypi", "x", "2"))},
-			{Name: "h4", ZabbixID: "4", TenantID: "b", Truncated: []string{keyPackages}, Packages: []inventory.Package{pkg("cut", "1", "c")}, Lang: lang(lp("npm", "y", "3"))},
+			{Name: "h1", ZabbixID: "1", PackagesAt: s.now(), TenantID: "a", Packages: []inventory.Package{pkg("a", "2", "asrc"), pkg("d", "1", "d")}, Lang: lang(lp("pypi", "x", "2"), lp("npm", "x", "1"))},
+			{Name: "h2", ZabbixID: "2", PackagesAt: s.now(), TenantID: "a", Packages: []inventory.Package{pkg("a", "1", "asrc")}, Lang: lang(lp("pypi", "x", "2"))},
+			{Name: "h4", ZabbixID: "4", PackagesAt: s.now(), TenantID: "b", Truncated: []string{keyPackages}, Packages: []inventory.Package{pkg("cut", "1", "c")}, Lang: lang(lp("npm", "y", "3"))},
 		},
 		{}, // everything removed
 	}
@@ -158,7 +158,7 @@ func TestPackageInventoryFastEqualsScan(t *testing.T) {
 	// the fast path is taken for an unrestricted scope
 	var inv PackageInventory
 	dh, lh, _ := s.packageHosts(ctx, s.db, AllScope, &inv)
-	ok, err := s.packageInventoryFast(ctx, &inv, jsonNames(dh), jsonNames(lh), PackageFilter{}, "", 10, 0)
+	ok, err := s.packageInventoryFast(ctx, &inv, pkgSrc{}, jsonNames(dh), jsonNames(lh), PackageFilter{}, "", 10, 0)
 	if err != nil || !ok {
 		t.Fatalf("fast path not taken: %v %v", ok, err)
 	}

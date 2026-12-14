@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"patchsight/internal/inventory"
 	"patchsight/internal/store"
@@ -18,9 +19,9 @@ func TestPackagesCountHostKernelApart(t *testing.T) {
 	ctx := context.Background()
 	k := inventory.Package{Name: "linux-image-6.8.0-1-generic", Version: "6.8.0-1.1", Arch: "amd64", SourceName: "linux", SourceVersion: "6.8.0-1.1"}
 	err := e.st.ReplaceSnapshot(ctx, []store.HostSnapshot{
-		{Name: "vm1", ZabbixID: "1", VirtContainer: "none", Packages: []inventory.Package{k}},
-		{Name: "ct1", ZabbixID: "2", VirtContainer: "lxc", Packages: []inventory.Package{k}},
-		{Name: "ct2", ZabbixID: "3", VirtContainer: "lxc", Packages: []inventory.Package{k}}})
+		{Name: "vm1", ZabbixID: "1", PackagesAt: time.Now(), VirtContainer: "none", Packages: []inventory.Package{k}},
+		{Name: "ct1", ZabbixID: "2", PackagesAt: time.Now(), VirtContainer: "lxc", Packages: []inventory.Package{k}},
+		{Name: "ct2", ZabbixID: "3", PackagesAt: time.Now(), VirtContainer: "lxc", Packages: []inventory.Package{k}}})
 	if err != nil {
 		t.Fatal(err)
 	}

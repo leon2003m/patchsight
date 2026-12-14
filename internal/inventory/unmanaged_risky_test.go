@@ -96,8 +96,9 @@ func TestScriptUnmanagedFilesHomeCapAndOwned(t *testing.T) {
 		t.Fatalf("rc=%d err=%q", rc, errs)
 	}
 	r, err := ParseUnmanagedFiles(out)
-	if err != nil || !r.Truncated || len(r.Items) != 100 {
-		t.Fatalf("%v truncated=%v items=%d", err, r.Truncated, len(r.Items))
+	// 130 programs in /tmp are over the cap of 100: the script merges them into the folder, nothing is cut
+	if err != nil || r.Truncated || len(r.Items) != 1 || r.Items[0] != "/tmp" {
+		t.Fatalf("%v truncated=%v items=%v", err, r.Truncated, r.Items)
 	}
 	for _, p := range r.Items {
 		if p == "/home/u/owned" {

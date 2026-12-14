@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -44,6 +45,40 @@ func (h *hostStream) fetchHosts(ctx context.Context, hosts []string) ([]pageRow,
 		return rows, nil
 	}
 	return h.read(ctx, fixStreamCols+h.where+` AND g.host IN (SELECT value FROM json_each(?14))`, rowArgs(slices.Clone(h.args), 14, jsonNames(hosts)))
+}
+
+// readHosts reads the findings of the given hosts in one pass (the stream rows
+// and their full columns together, where fetchHosts and hydrateRows read twice).
+// direct is false when the stream is held in memory: the caller then takes the two-step way.
+func (h *hostStream) readHosts(ctx context.Context, hosts []string, curHost map[[2]string]*Assessment, hint int) (out []ListedFinding, direct bool, err error) {
+	if h == nil || h.noRows {
+		return nil, true, nil
+	}
+	if h.memOK {
+		return nil, false, nil
+	}
+	out = make([]ListedFinding, 0, hint)
+	rows, err := h.s.q().QueryContext(ctx, `SELECT `+groupCols+` FROM finding_groups g`+h.where+` AND g.host IN (SELECT value FROM json_each(?14))`,
+		rowArgs(slices.Clone(h.args), 14, jsonNames(hosts))...)
+	if err != nil {
+		return nil, true, err
+	}
+	defer rows.Close()
+	var bins string
+	for rows.Next() {
+		var l ListedFinding
+		f := &l.Finding
+		if err := rows.Scan(&f.Host, &f.Ecosystem, &f.Pkg, &f.Installed, &f.Path, &f.VulnID, &f.Severity, &f.FixedVersion, &f.Status, &f.Title, &f.URL,
+			&f.FirstSeen, &f.LastSeen, &f.AttackVector, &f.PrivRequired, &f.UserInteraction, &f.Impact, &f.RemoteUnauth, &f.SourceName, &f.SourceVersion, &bins, &f.KEV); err != nil {
+			return nil, true, err
+		}
+		f.Binaries = strings.Split(bins, "\n")
+		slices.Sort(f.Binaries)
+		f.Binaries = slices.Compact(f.Binaries)
+		l.Assessment = curHost[[2]string{f.Host, f.VulnID}]
+		out = append(out, l)
+	}
+	return out, true, rows.Err()
 }
 
 // streamHosts lists the hosts that have a stream row.
@@ -128,7 +163,7 @@ func (s *Store) FixHostBatches(ctx context.Context, sc Scope, q FixCandidatesQue
 	}
 	hosts = setKeys(set)
 	sort.Strings(hosts)
-	var total atomic.Int64
+	var total, seenRows, seenHosts atomic.Int64 // seen: rows per host so far, to size the next batch
 	var wg sync.WaitGroup
 	var firstErr error
 	var errOnce sync.Once
@@ -142,19 +177,29 @@ func (s *Store) FixHostBatches(ctx context.Context, sc Scope, q FixCandidatesQue
 				if ctx.Err() != nil {
 					continue
 				}
-				rows, err := hs.fetchHosts(ctx, batch)
+				fs, direct, err := hs.readHosts(ctx, batch, curHost, int(seenRows.Load()/max(1, seenHosts.Load()))*len(batch)*9/8)
 				if err != nil {
 					fail(err)
 					continue
+				}
+				var rows []pageRow
+				if !direct {
+					if rows, err = hs.fetchHosts(ctx, batch); err != nil {
+						fail(err)
+						continue
+					}
 				}
 				for _, h := range batch {
 					rows = append(rows, xByHost[h]...)
 				}
-				fs, err := s.hydrateRows(ctx, sc, rows, curHost, nil)
+				more, err := s.hydrateRows(ctx, sc, rows, curHost, nil)
 				if err != nil {
 					fail(err)
 					continue
 				}
+				fs = append(fs, more...)
+				seenRows.Add(int64(len(fs)))
+				seenHosts.Add(int64(len(batch)))
 				if n := total.Add(int64(len(fs))); n > int64(FixMaxHostFindings) {
 					fail(errTooManyHost(int(n)))
 					continue

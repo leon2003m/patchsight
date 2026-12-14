@@ -24,14 +24,15 @@ func TestVulnsFunnelLevels(t *testing.T) {
 	e := fixEnv(t)
 	b := vulnsBody(e, "/vulns")
 	// no package update is urgent (no KEV, the host findings are LOW and local); the fixable critical finding of the image is one image update
-	for _, want := range []string{`aria-label="What to do first"`, ">Do now<", ">Matters<", ">Background<",
-		`<td>Packages</td><td class="num">0</td>`, `<td>Images</td><td class="num"><a href="#do-now-images">1</a> <span class="of">in 1 container</span></td>`} {
+	for _, want := range []string{`aria-label="What to do first"`, ">Matters<", ">Background<",
+		`<a href="/fix">The 0 package updates and 1 image update to install now are listed in To fix</a>`} {
 		if !strings.Contains(b, want) {
 			t.Errorf("lacks %q", want)
 		}
 	}
-	if strings.Contains(b, `id="do-now-list"`) {
-		t.Error("an empty update list is shown")
+	// the Do now box lives on Overview and To fix: /vulns keeps only the one-line link
+	if strings.Contains(b, `id="do-now-list"`) || strings.Contains(b, `id="do-now"`) || strings.Contains(b, ">Do now<") {
+		t.Error("/vulns repeats the Do now box or the update list")
 	}
 	// level 2: the critical findings of the container image, split by fix
 	fx, nf, links := funnelRow(t, b, "CRITICAL")
@@ -62,9 +63,12 @@ func TestVulnsFunnelUpdateList(t *testing.T) {
 	if err := e.st.ReplaceKEV(context.Background(), []store.KEVRow{{CVE: "CVE-2026-HFIX", DateAdded: "2026-01-01"}}, "2026-01-01"); err != nil {
 		t.Fatal(err)
 	}
-	b := vulnsBody(e, "/vulns")
+	if b := vulnsBody(e, "/vulns"); !strings.Contains(b, `<a href="/fix">The 1 package update`) || strings.Contains(b, `id="do-now-list"`) {
+		t.Error("/vulns: the update count must link to To fix and the list must not be repeated")
+	}
+	b := vulnsBody(e, "/fix")
 	for _, want := range []string{
-		`<td>Packages</td><td class="num"><a href="#do-now-list">1</a></td>`,
+		`<td>Packages</td><td class="num"><a href="/fix?show=packages#do-now-list">1</a></td>`,
 		`id="do-now-list"`,
 		`<a href="/hosts/web1">web1</a>`,
 		`<code>bash</code>`,
@@ -76,8 +80,8 @@ func TestVulnsFunnelUpdateList(t *testing.T) {
 		}
 	}
 	// the severity column sorts by rank, not by its text (LOW is rank 3; as text it would come before MEDIUM)
-	if !strings.Contains(b, `<td data-sort="3"><span class="sev-LOW">LOW</span></td>`) {
-		t.Errorf("the worst severity cell has no sort key: %s", regexp.MustCompile(`<td[^>]*><span class="sev-LOW">LOW</span></td>`).FindString(b))
+	if !strings.Contains(b, `<span class="sev-LOW">LOW</span></td>`) || !strings.Contains(b, "data-serversort") {
+		t.Errorf("the update table is not sorted by the server: %s", regexp.MustCompile(`<td[^>]*><span class="sev-LOW">LOW</span></td>`).FindString(b))
 	}
 	// a filtered page is a drill-down: the list leads and the funnel is not rendered
 	for _, p := range []string{"/vulns?host=web1", "/vulns?severity=HIGH"} {

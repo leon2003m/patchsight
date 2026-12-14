@@ -20,7 +20,7 @@
 They are left out of the CVE counts and of "Hosts by worst open severity" on this page, but they still exist and are still open. A parked finding returns to the normal counts when a fix is available. Mitigation options (shut down or isolate the service, limit access) are on the host page and in the parked list.</p>{{end}}{{end}}
 {{if .AssetLine}}{{if .AssetLine.Assets}}<p class="assetline"><strong>External assets:</strong> <a href="/assets">{{.AssetLine.Affected}} affected, {{.AssetLine.Assess}} to assess, {{.AssetLine.ReviewDue}} review due</a>{{if .AssetLine.FeedsStale}}, <span class="warn">{{.AssetLine.FeedsStale}} feed(s) stale</span>{{end}}{{if .AssetLine.VersionUnknown}}, {{.AssetLine.VersionUnknown}} with an unknown version{{end}}.</p>{{end}}{{end}}
 {{if .UpdateOn}}<p class="updcov">{{if .UpdateMissing}}<span class="warn"><a href="/hosts?update=missing">{{.UpdateMissing}} host(s) not covered by the automatic update</a></span>{{else}}No shown host is known to be missing from the automatic update (<a href="/hosts?update=unknown">unknown</a>).{{end}}{{if .FilterUpdate}} Showing only "{{.FilterUpdate}}": <a href="/hosts">show all</a>.{{end}}</p>{{end}}
-{{if .FilterState}}<p class="updcov">Showing only hosts that match "{{.FilterState}}" ({{len .Hosts}}): <a href="/hosts">show all</a>.</p>{{end}}
+{{if .FilterState}}<p class="updcov">Showing only hosts that match "{{.FilterState}}" ({{.List.Total}}): <a href="/hosts">show all</a>.</p>{{end}}
 <form method="get" action="/hosts" class="filter">
 {{if .FilterUpdate}}<input type="hidden" name="update" value="{{.FilterUpdate}}">{{end}}
 {{if .FilterState}}<input type="hidden" name="state" value="{{.FilterState}}">{{end}}
@@ -29,8 +29,9 @@ They are left out of the CVE counts and of "Hosts by worst open severity" on thi
 </form>
 {{if .FilterError}}<p class="warn">Subnet filter not applied: {{.FilterError}}</p>{{else if and .FilterSubnet .UnknownIPHosts}}<p class="warn">{{.UnknownIPHosts}} host(s) without a known IP {{if .HideUnknown}}are hidden{{else}}are included{{end}}.</p>{{end}}
 {{if .Hosts}}
-<div class="card tw"><table>
-<tr><th>Host</th><th>IP</th><th title="Machine type: VM, physical, container host / system container (LXC); unknown until the agent reports it">Type</th><th class="num">Packages</th><th class="num">Containers</th><th>OS</th><th class="num" title="Open findings in the packages of the host. Findings in the images of its containers are not in this number: the host page shows both.">CVEs</th><th title="Fresh, incomplete or unknown: can the inventory and the scan of this host be trusted? The reason is in the tooltip.">Data</th>{{if .UpdateOn}}<th title="Is the host reached by the automatic OS update job?">Auto-update</th>{{end}}<th title="When Zabbix last received data from the host (newest item time). A host that is down keeps its old time.">Last report</th></tr>
+{{template "pagesize" .List}}
+<div class="card tw"><table data-card="Host,IP,Type,CVEs,Data" data-serversort>
+<tr>{{template "sorthead" .List}}</tr>
 {{range .Hosts}}
 <tr>
 <td class="hn"><a href="/hosts/{{.Name}}">{{.Name}}</a></td>
@@ -45,6 +46,7 @@ They are left out of the CVE counts and of "Hosts by worst open severity" on thi
 </tr>
 {{end}}
 </table></div>
+{{template "pager" .List}}
 {{else}}<p>No hosts in the inventory yet.</p>{{end}}
 {{if .Uninventoried}}<details class="uninv">
 <summary>Zabbix hosts without PatchSight items ({{len .Uninventoried}})</summary>

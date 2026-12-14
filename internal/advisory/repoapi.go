@@ -11,6 +11,8 @@ import (
 	neturl "net/url"
 	"regexp"
 	"strings"
+
+	"patchsight/internal/llm"
 )
 
 // The read calls of repository detection and the release check. They share the
@@ -23,7 +25,9 @@ const (
 	maxComposerLen = 256 << 10
 	maxSearchHits  = 5
 	maxReleases    = 100
-	maxTagList     = 100
+	// maxReleasesBytes caps the releases list: it carries the release notes of up to 100 releases.
+	maxReleasesBytes = 16 << 20
+	maxTagList       = 100
 )
 
 var (
@@ -46,6 +50,11 @@ type RepoInfo struct {
 
 // get performs one GET below the API base and returns the body (capped).
 func (c *Client) get(ctx context.Context, path string, query neturl.Values) ([]byte, error) {
+	return c.getMax(ctx, path, query, maxAPIBytes)
+}
+
+// getMax is get with another size cap.
+func (c *Client) getMax(ctx context.Context, path string, query neturl.Values, limit int) ([]byte, error) {
 	base, err := neturl.Parse(c.base)
 	if err != nil || base.Scheme != "https" || base.Host == "" {
 		return nil, errors.New("github: base URL must be https")
@@ -81,12 +90,12 @@ func (c *Client) get(ctx context.Context, path string, query neturl.Values) ([]b
 	default:
 		return nil, fmt.Errorf("github: HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return nil, errors.New("github: reading the response failed")
 	}
-	if len(body) > maxAPIBytes {
-		return nil, fmt.Errorf("github: response larger than %d bytes", maxAPIBytes)
+	if len(body) > limit {
+		return nil, fmt.Errorf("github: response larger than %d bytes", limit)
 	}
 	return body, nil
 }
@@ -188,9 +197,11 @@ func (c *Client) SearchRepos(ctx context.Context, q string) ([]string, error) {
 	return out, nil
 }
 
-// Release is a published release of a repository.
+// Release is a published release of a repository. Body is the release notes text (cleaned, capped; "" = the
+// release has no notes). The list call returns the bodies, so reading them costs no extra request.
 type Release struct {
-	Tag string
+	Tag  string
+	Body string
 }
 
 // Releases lists the latest releases that are neither drafts nor
@@ -199,7 +210,7 @@ func (c *Client) Releases(ctx context.Context, repo string) ([]Release, error) {
 	if !ValidRepo(repo) {
 		return nil, errors.New("invalid repository")
 	}
-	b, err := c.get(ctx, "/repos/"+repo+"/releases", neturl.Values{"per_page": {fmt.Sprint(maxReleases)}})
+	b, err := c.getMax(ctx, "/repos/"+repo+"/releases", neturl.Values{"per_page": {fmt.Sprint(maxReleases)}}, maxReleasesBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +218,7 @@ func (c *Client) Releases(ctx context.Context, repo string) ([]Release, error) {
 		Tag        string `json:"tag_name"`
 		Draft      bool   `json:"draft"`
 		Prerelease bool   `json:"prerelease"`
+		Body       string `json:"body"`
 	}
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return nil, errors.New("github: unexpected releases answer")
@@ -216,7 +228,7 @@ func (c *Client) Releases(ctx context.Context, repo string) ([]Release, error) {
 		if r.Draft || r.Prerelease || !reTagName.MatchString(r.Tag) {
 			continue
 		}
-		out = append(out, Release{Tag: r.Tag})
+		out = append(out, Release{Tag: r.Tag, Body: llm.CleanNotes(r.Body)})
 	}
 	return out, nil
 }

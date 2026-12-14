@@ -49,7 +49,27 @@ fakecurl "$d/bin4" '[{"Names":["/a"],"Image":"x:1","ImageID":"sha256:'"$(printf 
 check "docker image list fails (rows without digest)" ok "$d/bin4" pw-docker-containers.sh
 fakecurl "$d/ok" '[]' '[]'
 check "docker empty list" ok "$d/ok" pw-docker-containers.sh
-unset PW_DOCKER_SOCK PW_DOCKER_HOST
+
+# docker snapshot mode (PW_DOCKER_SNAPSHOT = path of the file that pw-docker-snapshot.sh writes):
+# a fresh file is printed; a stale, missing or headerless file fails (not covered, never "no containers").
+snap=$d/snap/containers.txt
+mkdir -p "$d/snap"
+PW_DOCKER_SNAPSHOT=off PW_DOCKER_SOCK=$d/none/s PATH="$d/bin4:$PATH" "$bash" "$agent/pw-docker-snapshot.sh" "$snap" 2>/dev/null
+if [ "$(head -n1 "$snap")" = '#pw-v1 docker' ] && grep -q '^a	x:1	' "$snap" && [ "$(stat -c %a "$snap")" = 640 ] \
+  && [ -z "$(find "$d/snap" -name 'containers.txt.*')" ]; then echo "PASS  docker snapshot job writes the file"; else echo "FAIL  docker snapshot job: $(cat "$snap" 2>&1)"; fail=1; fi
+cp "$snap" "$d/snap/keep"
+PW_DOCKER_SNAPSHOT=off PW_DOCKER_SOCK=$d/none/s PATH="$d/bin:$PATH" "$bash" "$agent/pw-docker-snapshot.sh" "$snap" 2>/dev/null && { echo "FAIL  docker snapshot job ignores a failed list call"; fail=1; }
+if cmp -s "$snap" "$d/snap/keep" && [ -z "$(find "$d/snap" -name 'containers.txt.*')" ]; then echo "PASS  docker snapshot job keeps the old file on an error"; else echo "FAIL  docker snapshot job replaced the file on an error"; fail=1; fi
+export PW_DOCKER_SNAPSHOT=$snap
+check "docker snapshot fresh" ok "$d/nopath" pw-docker-containers.sh
+if [ "$(PW_ROOT=$d/none "$bash" "$agent/pw-docker-containers.sh")" = "$(cat "$snap")" ]; then echo "PASS  docker snapshot printed as is"; else echo "FAIL  docker snapshot output differs"; fail=1; fi
+touch -d '-21 minutes' "$snap"
+check "docker snapshot stale (21 min)" fail "$d/nopath" pw-docker-containers.sh
+printf 'a\tx:1\n' >"$snap"
+check "docker snapshot without header" fail "$d/nopath" pw-docker-containers.sh
+rm -f "$snap"
+check "docker snapshot missing" fail "$d/nopath" pw-docker-containers.sh
+unset PW_DOCKER_SNAPSHOT PW_DOCKER_SOCK PW_DOCKER_HOST
 
 # unmanaged-files: a find that fails for another reason than an unreadable entry (a Permission
 # denied on a depth-1 entry is tolerated, see test-pw-unmanaged-files.sh)

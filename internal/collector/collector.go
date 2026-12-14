@@ -14,6 +14,7 @@ import (
 
 	"patchsight/internal/images"
 	"patchsight/internal/inventory"
+	"patchsight/internal/logonce"
 	"patchsight/internal/store"
 	"patchsight/internal/zabbix"
 )
@@ -24,11 +25,7 @@ const (
 	KeyUpgradable = "patchsight.apt.upgradable"
 	KeyReboot     = "patchsight.reboot.required"
 	KeyDocker     = "patchsight.docker.containers"
-	// KeyDockerImagePkgs is the OS package list of the container images built on the host (no registry
-	// digest). It does not stand for a snapshot field: the containers are linked to its blocks by image ID
-	// (linkLocalImages), and a missing, old or invalid item only leaves those containers "not scanned".
-	KeyDockerImagePkgs = "patchsight.docker.image.pkgs"
-	KeyOS              = "system.sw.os.get"
+	KeyOS         = "system.sw.os.get"
 	// KeyPacman and KeyPacmanUpgradable are the package list and the pending upgrades of an Arch
 	// Linux host. They take the place of KeyDpkg and KeyUpgradable on a host whose OS is Arch Linux
 	// (see viaPacman in refresh): every later step (stale and truncated lists, clocks) uses the dpkg names.
@@ -69,6 +66,9 @@ const (
 	// KeyKmod is the kernel module, DKMS and NIC driver list of the host (JSON, docs/ZABBIX-KEYS.md
 	// "kmod"). It goes to the kmod tables (see kmod.go), not into the host snapshot.
 	KeyKmod = "patchsight.kmod"
+	// KeyGit is the list of git checkouts of the host (tab separated, docs/ZABBIX-KEYS.md "git"). It goes to the
+	// git_checkouts table (see maingit.go), not into the host snapshot, and is read only with Collector.GitCheckouts.
+	KeyGit = "patchsight.git.checkouts"
 )
 
 // canonKey maps an RPM item key to the dpkg key it stands for (any other key to itself).
@@ -327,10 +327,15 @@ type Collector struct {
 	// Kmod turns on the read of KeyKmod ([kmod] enabled). KmodMaxAge is how old a list may be.
 	Kmod       bool
 	KmodMaxAge time.Duration
+	// GitCheckouts turns on the read of KeyGit ([mainsoftware] git_checkouts): the git checkouts that are
+	// candidates for the main software of a host.
+	GitCheckouts bool
 	// AppPlugins keeps the plugin rows of the lang item ([app_plugins] enabled). Off: they are dropped.
 	AppPlugins bool
 	Log        *slog.Logger
 	now        func() time.Time // tests; nil = time.Now
+	// warned keeps a condition that lasts over many cycles (a host that is off) from warning every cycle.
+	warned logonce.Tracker
 }
 
 // Run refreshes immediately and then every interval until ctx is done.
@@ -364,6 +369,9 @@ var errStore = errors.New("store snapshot")
 func (c *Collector) Once(ctx context.Context) error {
 	err := c.refresh(ctx)
 	defer c.Store.Checkpoint(ctx) // fold the cycle's WAL back (non-blocking)
+	if err == nil {
+		c.warned.EndCycle(c.Log) // conditions that did not return in this cycle are over
+	}
 	reason := ""
 	switch {
 	case err == nil:
@@ -439,12 +447,12 @@ func (c *Collector) refresh(ctx context.Context) error {
 		}
 	}
 	var uninv []store.UninvHost
-	localRes := map[string]*inventory.LocalImages{} // host name -> its patchsight.docker.image.pkgs item (valid and current only)
-	cryptoRes := map[string]cryptoItem{}            // host name -> its patchsight.crypto.host item (only with c.CryptoAgent)
-	fwRes := map[string]cryptoItem{}                // host name -> its patchsight.firmware item (only with c.Firmware)
-	kmodRes := map[string]cryptoItem{}              // host name -> its patchsight.kmod item (only with c.Kmod)
+	cryptoRes := map[string]cryptoItem{} // host name -> its patchsight.crypto.host item (only with c.CryptoAgent)
+	fwRes := map[string]cryptoItem{}     // host name -> its patchsight.firmware item (only with c.Firmware)
+	kmodRes := map[string]cryptoItem{}   // host name -> its patchsight.kmod item (only with c.Kmod)
+	gitRes := map[string]cryptoItem{}    // host name -> its patchsight.git.checkouts item (only with c.GitCheckouts)
 	if len(ids) > 0 {
-		want := []string{KeyRpm, KeyRpmUpdates, KeyRpmOrigin, KeyDpkg, KeyUpgradable, KeyPacman, KeyPacmanUpgradable, KeyApk, KeyApkUpgradable, KeyReboot, KeyVirt, KeyVirtMachine, KeyBundle, KeyDocker, KeyDockerImagePkgs, KeyOS, KeyOrigin, KeyUnmanagedFiles, KeyUnmanagedProcs, KeyLang}
+		want := []string{KeyRpm, KeyRpmUpdates, KeyRpmOrigin, KeyDpkg, KeyUpgradable, KeyPacman, KeyPacmanUpgradable, KeyApk, KeyApkUpgradable, KeyReboot, KeyVirt, KeyVirtMachine, KeyBundle, KeyDocker, KeyOS, KeyOrigin, KeyUnmanagedFiles, KeyUnmanagedProcs, KeyLang}
 		if c.CryptoAgent {
 			want = append(want, KeyCrypto)
 		}
@@ -456,6 +464,9 @@ func (c *Collector) refresh(ctx context.Context) error {
 		}
 		if c.Kmod {
 			want = append(want, KeyKmod)
+		}
+		if c.GitCheckouts {
+			want = append(want, KeyGit)
 		}
 		items, err := c.Src.Items(ctx, ids, want)
 		if err != nil {
@@ -538,9 +549,6 @@ func (c *Collector) refresh(ctx context.Context) error {
 				it.Key, viaApk = KeyUpgradable, true
 			}
 			base := canonKey(it.Key)
-			if base == KeyDockerImagePkgs {
-				return c.readLocalImages(snap, it, latest, localRes)
-			}
 			if base == KeyCrypto {
 				cryptoRes[snap.Name] = c.readCryptoItem(it, latest)
 				return nil
@@ -551,6 +559,10 @@ func (c *Collector) refresh(ctx context.Context) error {
 			}
 			if base == KeyKmod {
 				kmodRes[snap.Name] = c.readCryptoItem(it, latest)
+				return nil
+			}
+			if base == KeyGit {
+				gitRes[snap.Name] = c.readCryptoItem(it, latest)
 				return nil
 			}
 			checked := base == KeyDpkg || base == KeyUpgradable || slices.Contains(coverageKeys, base)
@@ -614,7 +626,7 @@ func (c *Collector) refresh(ctx context.Context) error {
 				// The machine type follows the same rule (an old "kvm" of a host moved to hardware).
 				age := c.clock().Sub(clock)
 				if clock.IsZero() || age > MaxItemAge || age < -futureTolerance {
-					c.Log.Warn("virt value stale or without usable timestamp, type unknown",
+					c.warned.Warn(c.Log, "virt\x00"+snap.Name+"\x00"+it.Key, "virt value stale or without usable timestamp, type unknown",
 						"host", snap.Name, "key", it.Key, "clock", clock, "limit", MaxItemAge)
 					return nil
 				}
@@ -702,7 +714,6 @@ func (c *Collector) refresh(ctx context.Context) error {
 	}
 	out := make([]store.HostSnapshot, 0, len(keep))
 	for _, h := range keep {
-		c.linkLocalImages(ctx, snaps[h.ID], localRes[snaps[h.ID].Name])
 		out = append(out, *snaps[h.ID])
 	}
 	if err := c.Store.ReplaceSnapshot(ctx, out); err != nil {
@@ -731,6 +742,13 @@ func (c *Collector) refresh(ctx context.Context) error {
 			names[i] = out[i].Name
 		}
 		c.ingestKmod(ctx, names, kmodRes)
+	}
+	if c.GitCheckouts {
+		names := make([]string, len(out))
+		for i := range out {
+			names[i] = out[i].Name
+		}
+		c.ingestGit(ctx, names, gitRes)
 	}
 	return nil
 }
@@ -777,7 +795,7 @@ func (c *Collector) apply(s *store.HostSnapshot, rk, val string) {
 				// A container line that cannot be read is a container that is
 				// never listed and never scanned: not "none found".
 				c.Log.Warn("container list has unreadable lines, treated as not covered", "host", s.Name, "key", key, "rejected_lines", r.Rejected)
-				s.Truncated = appendOnce(s.Truncated, key)
+				cut(s, key, store.CutBadLines, r.Rejected)
 			}
 		}
 	case KeyOrigin, KeyRpmOrigin:
@@ -792,7 +810,7 @@ func (c *Collector) apply(s *store.HostSnapshot, rk, val string) {
 				// A dropped origin row is a package whose origin is never
 				// checked (it could be outside the distribution): not clean.
 				c.Log.Warn("origin list has unreadable lines, treated as not covered", "host", s.Name, "key", key, "rejected_lines", o.Rejected)
-				s.Truncated = appendOnce(s.Truncated, key)
+				cut(s, key, store.CutBadLines, o.Rejected)
 			}
 		}
 	case KeyUnmanagedFiles, KeyUnmanagedProcs:
@@ -804,16 +822,23 @@ func (c *Collector) apply(s *store.HostSnapshot, rk, val string) {
 		if r, err = parse(val); err == nil {
 			*dst, s.Rejected = &r, s.Rejected+r.Rejected
 			if r.Truncated { // the host cut its list: shown, but not fully covered
-				s.Truncated = appendOnce(s.Truncated, key)
+				code := store.CutAgentCap
+				switch r.CutReason {
+				case inventory.CutTime:
+					code = store.CutAgentTime
+				case inventory.CutUnreadable:
+					code = store.CutUnreadableCap
+				}
+				cut(s, key, code, r.CutListed)
 			}
 			if r.Rejected > 0 {
 				// A dropped path is an unmanaged program that is never shown:
 				// the list is incomplete, not "none found".
 				c.Log.Warn("unmanaged list has unreadable lines, treated as not covered", "host", s.Name, "key", key, "rejected_lines", r.Rejected)
-				s.Truncated = appendOnce(s.Truncated, key)
+				cut(s, key, store.CutBadLines, r.Rejected)
 			}
 			if len(r.Unreadable) > 0 { // paths without read permission: not scanned, never clean
-				s.Truncated = appendOnce(s.Truncated, key)
+				cut(s, key, store.CutUnreadable, len(r.Unreadable))
 				for _, p := range r.Unreadable {
 					s.Unreadable = append(s.Unreadable, store.UnreadablePath{Source: key, Path: p})
 				}
@@ -827,7 +852,7 @@ func (c *Collector) apply(s *store.HostSnapshot, rk, val string) {
 			}
 			s.Rejected += l.Rejected
 			if len(l.Unreadable) > 0 {
-				s.Truncated = appendOnce(s.Truncated, key)
+				cut(s, key, store.CutUnreadable, len(l.Unreadable))
 				for _, p := range l.Unreadable {
 					s.Unreadable = append(s.Unreadable, store.UnreadablePath{Source: key, Path: p})
 				}
@@ -835,7 +860,7 @@ func (c *Collector) apply(s *store.HostSnapshot, rk, val string) {
 			if l.Rejected > 0 {
 				// A row that cannot be read is a package that is never matched: not "none found".
 				c.Log.Warn("lang list has unreadable rows, treated as not covered", "host", s.Name, "key", key, "rejected_lines", l.Rejected)
-				s.Truncated = appendOnce(s.Truncated, key)
+				cut(s, key, store.CutBadLines, l.Rejected)
 			}
 			if age := c.clock().Sub(l.GeneratedAt); age > MaxLangAge || age < -time.Hour {
 				// Unknown, not "none": the host's list is too old (or from the future).
@@ -852,7 +877,12 @@ func (c *Collector) apply(s *store.HostSnapshot, rk, val string) {
 				// A row that cannot be read, a list cut at the host's cap or a directory that the agent could
 				// not search: an application may be missing, so the source is not fully covered.
 				c.Log.Warn("sandboxed list incomplete, treated as not fully covered", "host", s.Name, "key", key, "rejected_lines", sc.Rejected, "truncated", sc.Truncated)
-				s.Truncated = appendOnce(s.Truncated, key)
+				if sc.Rejected > 0 {
+					cut(s, key, store.CutBadLines, sc.Rejected)
+				}
+				if sc.Truncated {
+					cut(s, key, store.CutAgentCap, 0)
+				}
 			}
 			s.Sandboxed = &sc
 		}
@@ -889,7 +919,12 @@ func (c *Collector) checkPackageList(s *store.HostSnapshot, itemKey, key string,
 	if rejected > 0 || packages == 0 {
 		c.Log.Warn("package list incomplete or empty, treated as not covered", "host", s.Name, "key", itemKey,
 			"rejected_lines", rejected, "packages", packages, "absent", absent)
-		s.Truncated = appendOnce(s.Truncated, key)
+		if rejected > 0 {
+			cut(s, key, store.CutBadLines, rejected)
+		}
+		if packages == 0 {
+			cut(s, key, store.CutEmptyList, 0)
+		}
 	}
 }
 
@@ -899,7 +934,7 @@ func (c *Collector) setUpgradable(s *store.HostSnapshot, r inventory.Result[inve
 	s.Upgradable, s.Rejected = r.Items, s.Rejected+r.Rejected
 	if r.Absent {
 		c.Log.Warn("update list says the package manager is absent, treated as not covered", "host", s.Name, "key", rk)
-		s.Truncated = appendOnce(s.Truncated, key)
+		cut(s, key, store.CutAbsent, 0)
 	}
 }
 
@@ -963,11 +998,6 @@ func (c *Collector) itemReadError(ctx context.Context, s *store.HostSnapshot, it
 		it.Key = KeyUpgradable
 	}
 	base := canonKey(it.Key)
-	if base == KeyDockerImagePkgs {
-		// The optional image list: without it the locally built containers of the host stay "not scanned".
-		c.Log.Warn("image package list not readable, locally built images are not scanned", "host", s.Name, "key", it.Key, "err", err)
-		return nil
-	}
 	got[base] = true
 	c.markStale(s, base, "history read failed", "err", err)
 	if viaPacman {
@@ -986,7 +1016,11 @@ func (c *Collector) itemError(s *store.HostSnapshot, key, val string, err error)
 		// item carries is unknown, not clean: it is listed on the host and
 		// turns its coverage state to unknown.
 		c.Log.Warn("item value probably truncated, treated as not covered", "host", s.Name, "key", key, "bytes", len(val), "limit", inventory.TruncatedAtBytes)
-		s.Truncated = appendOnce(s.Truncated, key)
+		if errors.Is(err, inventory.ErrTooLarge) {
+			cut(s, key, store.CutTooLarge, len(val))
+		} else {
+			cut(s, key, store.CutZabbixLimit, len(val))
+		}
 		s.Rejected++
 	case errors.Is(err, inventory.ErrBadEncoding) || errors.Is(err, inventory.ErrBadHeader):
 		// A damaged compressed value, an empty one or one without the
@@ -996,16 +1030,21 @@ func (c *Collector) itemError(s *store.HostSnapshot, key, val string, err error)
 		// so it is not mistaken for a header format problem.
 		if script, status, ok := inventory.AgentFailure(val); ok && errors.Is(err, inventory.ErrBadHeader) {
 			c.Log.Warn("agent script failed on the host, treated as not covered (its stderr is the item value in Zabbix)", "host", s.Name, "key", key, "script", script, "exit_status", status)
+			cut(s, key, store.CutAgentFailed, 0)
 		} else {
 			c.Log.Warn("item value unreadable, treated as not covered", "host", s.Name, "key", key, "bytes", len(val), "err", err)
+			if errors.Is(err, inventory.ErrBadEncoding) {
+				cut(s, key, store.CutDecode, 0)
+			} else {
+				cut(s, key, store.CutNoHeader, 0)
+			}
 		}
-		s.Truncated = appendOnce(s.Truncated, key)
 		s.Rejected++
 	case err != nil && (key == KeyDpkg || key == KeyUpgradable):
 		// Any other error (too many rows, ...) also leaves the package list
 		// empty: that is not "no packages" and not clean.
 		c.Log.Warn("package item rejected, treated as not covered", "host", s.Name, "key", key, "bytes", len(val), "err", err)
-		s.Truncated = appendOnce(s.Truncated, key)
+		cut(s, key, store.CutRejected, 0)
 		s.Rejected++
 	case err != nil:
 		// Coverage items, the OS and the reboot flag: the snapshot field stays
@@ -1015,6 +1054,18 @@ func (c *Collector) itemError(s *store.HostSnapshot, key, val string, err error)
 	}
 }
 
+// cut marks the item key as not fully covered and records why (the host page shows the reason). A second
+// reason for the same item is kept too.
+func cut(s *store.HostSnapshot, key, code string, n int) {
+	s.Truncated = appendOnce(s.Truncated, key)
+	for _, c := range s.Cuts {
+		if c.Item == key && c.Code == code {
+			return
+		}
+	}
+	s.Cuts = append(s.Cuts, store.ItemCut{Item: key, Code: code, N: n})
+}
+
 func appendOnce(list []string, key string) []string {
 	if slices.Contains(list, key) {
 		return list
@@ -1022,13 +1073,13 @@ func appendOnce(list []string, key string) []string {
 	return append(list, key)
 }
 
-// markStale records a stale checked item on the host and logs one warning.
+// markStale records a stale checked item on the host and logs one warning (debug while it stays stale).
 func (c *Collector) markStale(s *store.HostSnapshot, key, why string, extra ...any) {
 	if slices.Contains(s.Stale, key) {
 		return
 	}
 	s.Stale = append(s.Stale, key)
-	c.Log.Warn("inventory item stale, host not fully covered", append([]any{"host", s.Name, "key", key, "reason", why}, extra...)...)
+	c.warned.Warn(c.Log, "stale\x00"+s.Name+"\x00"+key, "inventory item stale, host not fully covered", append([]any{"host", s.Name, "key", key, "reason", why}, extra...)...)
 }
 
 func (c *Collector) clock() time.Time {

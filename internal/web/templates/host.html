@@ -28,11 +28,11 @@
 {{if .CanApprove}}{{if .NoInstall}}<div class="approve"><button type="button" disabled aria-disabled="true">Approve: nothing to install</button></div>
 {{else}}<form class="approve" method="post" action="/proposals/{{.Proposal.ID}}/approve"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">Approve and start</button></form>{{end}}
 {{else if and $.ApprovalsOn .Approvable}}<small>Only admins can approve.</small>{{end}}</div>
-{{if .NoInstall}}{{if $.ApprovalsOn}}<p class="cb warn" role="note"><strong>Nothing to install.</strong> The package manager (apt, or checkupdates on Arch Linux) offers none of the target versions on this host (candidate: none). Run <code>apt-get update</code> (Arch Linux: <code>pacman -Syu</code>) on the host, or wait until the repository carries the fix.</p>{{end}}{{end}}
+{{if .NoInstall}}{{if $.ApprovalsOn}}<p class="cb warn" role="note">The package manager (apt, or checkupdates on Arch Linux) offers none of the target versions on this host (candidate: none). Run <code>apt-get update</code> (Arch Linux: <code>pacman -Syu</code>) on the host, or wait until the repository carries the fix.</p>{{end}}{{end}}
 {{if .Top}}<div class="tw"><table class="dense plain"><tr><th>Package</th><th>CVEs fixed</th><th>Installed to target</th></tr>
-{{template "planrows" .Top}}</table></div>
+{{template "planrows" (planctx .Top $.ApprovalsOn .NoInstall)}}</table></div>
 {{if .More}}<details class="fold"><summary>{{len .More}} more package{{if ne (len .More) 1}}s{{end}}</summary><div class="tw"><table class="dense plain"><tr><th>Package</th><th>CVEs fixed</th><th>Installed to target</th></tr>
-{{template "planrows" .More}}</table></div></details>{{end}}{{end}}
+{{template "planrows" (planctx .More $.ApprovalsOn .NoInstall)}}</table></div></details>{{end}}{{end}}
 {{if .Command}}<div class="cb"><small>Command to run on the host (what the playbook does)</small><pre class="cmd"><code>{{.Command}}</code></pre>
 {{if .Skipped}}<small>Not in the command (name or version failed validation): {{range $i, $p := .Skipped}}{{if $i}}, {{end}}{{$p}}{{end}}</small>{{end}}</div>{{end}}
 {{if .Hints}}<div class="cb"><small>Afterwards:</small><ul>{{range .Hints}}<li>{{.Text}} <small>({{range $i, $p := .Pkgs}}{{if $i}}, {{end}}{{$p}}{{end}})</small>{{if .Command}}<pre class="cmd"><code>{{.Command}}</code></pre>{{end}}</li>{{end}}</ul></div>{{end}}
@@ -60,20 +60,18 @@
 
 {{with $.HostCrypto}}<section class="card" id="crypto" aria-label="Cryptography"><div class="ch"><h2>Cryptography</h2><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span><span class="cnt">{{len .Eps}} endpoint{{if ne (len .Eps) 1}}s{{end}}{{if .LastProbe}} &middot; last scan {{ts .LastProbe}}{{end}}</span><span class="sp"></span><a href="/cryptography">All cryptography endpoints</a></div>
 {{if .Reason}}<p class="cb warn" role="note"><strong>No cryptography result for this host.</strong> {{.Reason}} UNKNOWN means not covered: it is not clean.</p>{{end}}
-{{if .Eps}}<div class="tw"><table class="compact"><tr><th class="num">Port</th><th>Protocol</th><th>Worst verdict</th><th>Key</th><th>Last scan</th></tr>
+{{if .Eps}}<details class="fold"><summary>Show the {{len .Eps}} endpoint{{if ne (len .Eps) 1}}s{{end}}</summary><div class="tw"><table class="compact"><tr><th class="num">Port</th><th>Protocol</th><th>Worst verdict</th><th>Key</th><th>Last scan</th></tr>
 {{range .Eps}}<tr><td class="num" data-label="Port"><a href="/cryptography/endpoints/{{.ID}}" title="All observations of this endpoint">{{.Port}}</a></td><td class="wr" data-label="Protocol">{{.Protocol}}{{if .SNI}}<br><small>{{.SNI}}</small>{{end}}</td><td data-label="Worst verdict"><span class="chip {{.Class}}"{{if .Hint}} title="{{.Hint}}"{{end}}>{{.Verdict}}</span>{{if .Plain}}<br><small>plaintext: no TLS</small>{{else if and .QV (not .PQ)}}<br><small>quantum-vulnerable</small>{{end}}{{if eq .Status "error"}}<br><small>not readable</small>{{end}}</td><td class="wr" data-label="Key">{{if .Key}}{{.Key}}{{else if .Plain}}none (not encrypted){{else}}<span class="unk">unknown</span>{{end}}</td><td data-label="Last scan">{{ts .LastProbe}}</td></tr>
-{{end}}</table></div>{{end}}
+{{end}}</table></div></details>{{end}}
 </section>{{end}}
 
 {{with $.HostFirmware}}<section class="card" id="firmware" aria-label="Firmware"><div class="ch"><h2>Firmware</h2>{{if .Covered}}<span class="cnt">{{len .Rows}} component{{if ne (len .Rows) 1}}s{{end}}{{if .Host.SysProduct}} &middot; {{.Host.SysVendor}} {{.Host.SysProduct}}{{end}} &middot; last scan {{ts .Host.Generated}}</span>{{end}}<span class="sp"></span><a href="/firmware?host={{$.Host.Name}}">All firmware</a></div>
-{{if .Virtual}}<p class="cb">This is a virtual machine ({{.Host.Virt}}): no firmware, nothing to check.</p>{{end}}
+{{if .Virtual}}<p class="cb">This is a virtual machine ({{.Host.Virt}}): it reports no firmware here, and PatchSight does not check it.</p>{{end}}
 {{if .Reason}}<p class="cb warn" role="note"><strong>No current firmware data for this host.</strong> {{.Reason}} The firmware is unknown, it is not up to date.</p>{{end}}
-{{if .Rows}}<div class="tw"><table class="compact"><tr><th>Component</th><th>Vendor</th><th>Model</th><th>Version</th><th>Date</th>{{if .Match}}<th>CVE check</th>{{end}}</tr>
+{{if .Rows}}<details class="fold"><summary>Show the {{len .Rows}} component{{if ne (len .Rows) 1}}s{{end}}</summary><div class="tw"><table class="compact"><tr><th>Component</th><th>Vendor</th><th>Model</th><th>Version</th><th>Date</th>{{if .Match}}<th>CVE check</th>{{end}}</tr>
 {{range .Rows}}<tr><td class="wr" data-label="Component">{{.Name}}<br><small>{{.KindLabel}}</small></td><td class="wr" data-label="Vendor">{{if .Vendor}}{{.Vendor}}{{else}}&ndash;{{end}}</td><td class="wr" data-label="Model">{{if .Model}}{{.Model}}{{else}}&ndash;{{end}}</td><td class="ver wr" data-label="Version">{{.Version}}</td><td data-label="Date">{{if .Date}}{{.Date}}{{else}}&ndash;{{end}}</td>{{with .Match}}<td class="wr" data-label="CVE check"><strong>{{.StatusTxt}}</strong>{{if .CPE}}<br><small><code>{{.CPE}}</code>, {{.Confidence}}{{if eq .Origin "auto"}} (guess){{end}}</small>{{end}}{{if .Findings}}<br>{{range .Findings}}<a href="/cves/{{.VulnID | pathesc}}"><code>{{.VulnID}}</code></a> <span class="sev-{{.Severity}}">{{.Severity}}</span> {{end}}{{else if eq .Status "matched"}}<br><small>no known CVE as of the last feed data</small>{{end}}</td>{{end}}</tr>
-{{end}}</table></div>{{if .Match}}<p class="cb"><small>Firmware CVEs come from NVD by CPE. <a href="/firmware/matching">Firmware matching</a> shows and corrects the CPE of each model. "Not covered" means unknown, not clean.</small></p>{{end}}{{end}}
-{{if .Changes}}<div class="tw"><table class="compact"><tr><th>Time</th><th>Component</th><th>Change</th><th>Version</th></tr>
-{{range .Changes}}<tr><td data-label="Time">{{ts .Time}}</td><td class="wr" data-label="Component">{{.Name}}<br><small>{{.KindLabel}}</small></td><td data-label="Change">{{.What}}</td><td class="ver wr" data-label="Version">{{if .OldVersion}}{{.OldVersion}} &rarr; {{end}}{{if .NewVersion}}{{.NewVersion}}{{else}}removed{{end}}</td></tr>
-{{end}}</table></div>{{end}}
+{{end}}</table></div></details>{{if .Match}}<p class="cb"><small>Firmware CVEs come from NVD by CPE. <a href="/firmware/matching">Firmware matching</a> shows and corrects the CPE of each model. "Not covered" means unknown, not clean.</small></p>{{end}}{{end}}
+{{if .Changes}}<p class="cb"><small>{{len .Changes}} recent firmware change{{if ne (len .Changes) 1}}s{{end}}, newest {{ts (index .Changes 0).Time}}. <a href="/firmware?host={{$.Host.Name}}#changes">Show the changes</a></small></p>{{end}}
 </section>{{end}}
 
 {{if $.Kernels}}<section class="card" id="kernels"><div class="ch"><h2>Kernels</h2><span class="cnt">{{len $.Kernels}} installed</span></div>

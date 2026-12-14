@@ -12,6 +12,7 @@ import (
 // cellHostsUnused lists the fields of CombinedFilter that the kept result of actCellHostsAt does not
 // depend on, with the reason. A new field must be added here or to cellHostsKeyFields.
 var cellHostsUnused = map[string]string{
+	"statusCutoff": "only the keyed read of the table Affected here (sort affstatus) uses it",
 	"Host":         "applied after the kept result, to the host names",
 	"Hosts":        "applied after the kept result, to the host names",
 	"Query":        "cells do not hold a search text; the caller reads the rows",

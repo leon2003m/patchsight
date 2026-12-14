@@ -1,5 +1,5 @@
 {{define "content"}}
-<p>Software outside the package manager that an admin identified: path, product and version. PatchSight matches each product against the NVD by CPE, like an external asset. An entry that nobody confirmed stays <strong>not covered</strong> on the host page. Confirm an entry on the <em>Software</em> tab of a host (filter Unmanaged).</p>
+<p>Software outside the package manager that an admin identified: path, product and version. PatchSight matches each product against the NVD by CPE, like an external asset. An entry that nobody confirmed stays <strong>not covered</strong> on the host page. Confirm an entry on the <em>Software</em> tab of a host (filter Unknown software). All files and programs that are not confirmed yet are on <a href="/unmanaged">Unknown software</a>.</p>
 {{if .ConfList}}
 <div class="card tw"><table>
 <tr><th>Path</th><th>Product</th><th>Version</th><th>Host</th><th>Status</th><th>Open CVEs</th><th>Last confirmed</th></tr>
@@ -12,5 +12,5 @@
 <td class="num" data-sort="{{if .Stale}}0{{else if .Checked}}{{.Open}}{{else}}-1{{end}}">{{if .Stale}}<span class="mut">&mdash;</span>{{else if not .Checked}}<span class="chip chip-unk">not matched yet</span>{{else if .Open}}<strong>{{.Open}}</strong> open{{else}}covered (confirmed), no known CVEs{{end}}</td>
 <td data-sort="{{.ConfirmedAt}}">{{ts .ConfirmedAt}} by {{.ConfirmedBy}}</td></tr>
 {{end}}</table></div>
-{{else}}<p>No unmanaged software is confirmed yet.</p>{{end}}
+{{else}}<p>No unknown software is confirmed yet. See <a href="/unmanaged">Unknown software</a> for the candidates.</p>{{end}}
 {{end}}

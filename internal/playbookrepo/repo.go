@@ -364,7 +364,7 @@ func (c *Checker) get(ctx context.Context, u string, limit int64) ([]byte, error
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return nil, fmt.Errorf("access denied (HTTP %d): the repository needs a read token (playbook_repo.token_file) or the token cannot read it", resp.StatusCode)
 	case resp.StatusCode == http.StatusNotFound:
-		return nil, errors.New("not found (HTTP 404): check playbook_repo.repo, branch and dir")
+		return nil, errors.New("not found (HTTP 404): check playbook_repo.repo, the branch, and the file or directory path")
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		return nil, fmt.Errorf("HTTP status %d (redirects are not followed: use the final api_url)", resp.StatusCode)
 	default:
@@ -378,6 +378,20 @@ func (c *Checker) get(ctx context.Context, u string, limit int64) ([]byte, error
 		return nil, errTooLarge
 	}
 	return b, nil
+}
+
+// RawFile reads one file of the repository (read only, same token, no redirects).
+// path is relative to the repository root and must pass ValidFilePath. The
+// errors carry no URL and no token.
+func (c *Checker) RawFile(ctx context.Context, path string, limit int64) ([]byte, error) {
+	if !ValidFilePath(path) {
+		return nil, errors.New("unacceptable file path")
+	}
+	u, err := c.url("raw", path)
+	if err != nil {
+		return nil, err
+	}
+	return c.get(ctx, u, limit)
 }
 
 // cleanErr makes an error fit for the UI and the log (one line, bounded).
@@ -561,9 +575,25 @@ func (c *Checker) Recommend(n Need) []Rec {
 // (a template may name the path relative to its own repository root).
 func SamePlaybook(tpl, repoPath string) bool { return samePlaybook(tpl, repoPath) }
 
-func samePlaybook(tpl, repoPath string) bool {
-	tpl = strings.TrimPrefix(tpl, "./")
-	return tpl != "" && (tpl == repoPath || strings.HasSuffix(repoPath, "/"+tpl) || strings.HasSuffix(tpl, "/"+repoPath))
+func samePlaybook(tpl, repoPath string) bool { return playbook.SamePlaybook(tpl, repoPath) }
+
+// PlaybookPaths lists the playbook files of the last good read (playbook.RepoLister).
+// ok is false until a read worked, and while the last try failed or was cut short.
+func (c *Checker) PlaybookPaths() ([]string, bool, string) {
+	s := c.snapshot()
+	switch {
+	case !s.attempted:
+		return nil, false, "the playbook repository has not been read yet"
+	case s.err != "":
+		return nil, false, s.err
+	case s.lastOK.IsZero():
+		return nil, false, "the playbook repository has not been read yet"
+	}
+	out := make([]string, 0, len(s.files))
+	for _, f := range s.files {
+		out = append(out, f.Path)
+	}
+	return out, true, ""
 }
 
 // link is the Semaphore page of a template: configured url, project id and the

@@ -250,3 +250,58 @@ func TestPerTenantCapSurvivesRestart(t *testing.T) {
 		t.Fatalf("tenant b blocked by a after restart: %v", err)
 	}
 }
+
+// A start that waits for a slow Semaphore must not hold up the other starts, and the
+// limit still counts the slow one.
+func TestSlowStartDoesNotBlockOthersAndStillCounts(t *testing.T) {
+	var n atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			<-release // the first call hangs
+		}
+		w.Header().Set("X-Semaphore-Task-Id", "1")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	sem, err := semaphore.New(semaphore.Config{
+		BaseURL: srv.URL, ProjectID: 1, StatusToken: secret.New("t"),
+		Templates:  map[string]semaphore.Template{"os": {Alias: "alias-os-1", HMACSecret: secret.New("h"), AllowedVars: []string{semaphore.VarHost}}},
+		HostExists: func(context.Context, string) (bool, error) { return true, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New(Options{Sem: sem, Enabled: true, KillSwitchPath: filepath.Join(t.TempDir(), "KILL"), MaxPerHour: 2})
+	ctx := context.Background()
+	first := make(chan error, 1)
+	go func() { _, err := r.Start(ctx, "os", vars); first <- err }()
+	for n.Load() == 0 { // the first start is in the HTTP call now
+		time.Sleep(time.Millisecond)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := r.Start(ctx, "os", vars); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a second start waited for the slow first one")
+	}
+	// two starts are counted (one is still running): the third is over the limit
+	if _, err := r.Start(ctx, "os", vars); !errors.Is(err, ErrRateLimit) {
+		t.Fatalf("want ErrRateLimit, got %v", err)
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+}

@@ -53,7 +53,7 @@ func (s *Store) fillImageFixable(ctx context.Context, sc Scope, hosts []HostSumm
 SELECT c.host, SUM(d.n) FROM containers c
   JOIN image_scans s ON s.digest = c.image_digest AND s.ok = 1
   JOIN digest_counts d ON d.digest = c.image_digest AND d.hasfix = 1
-WHERE c.ref_ok=1 AND `+hostScopeSQL("c.host", "?1")+` GROUP BY c.host`, scan, sc.json())
+WHERE c.ref_ok=1 AND `+hostScopeSQL("c.host", "?1")+` AND (?2='' OR c.host IN (SELECT value FROM json_each(?2))) GROUP BY c.host`, scan, sc.json(), sc.names)
 	if err != nil {
 		return err
 	}
@@ -61,8 +61,8 @@ WHERE c.ref_ok=1 AND `+hostScopeSQL("c.host", "?1")+` GROUP BY c.host`, scan, sc
 	for _, r := range rs {
 		by[r.host] = r.n
 	}
-	fixedAssessed := strings.Replace(imageAssessedCounts, "GROUP BY c.host, f.severity", "WHERE f.hasfix=1 GROUP BY c.host", 1)
-	as, err := queryAll(ctx, s.q(), `SELECT host, SUM(n) FROM (`+fixedAssessed+`) GROUP BY host`, scan, s.nowStr())
+	fixedAssessed := strings.Replace(imageAssessedCounts, "GROUP BY c.host, f.severity", "WHERE f.hasfix=1 AND (?2='' OR c.host IN (SELECT value FROM json_each(?2))) GROUP BY c.host", 1)
+	as, err := queryAll(ctx, s.q(), `SELECT host, SUM(n) FROM (`+fixedAssessed+`) GROUP BY host`, scan, s.nowStr(), sc.names)
 	if err != nil {
 		return err
 	}

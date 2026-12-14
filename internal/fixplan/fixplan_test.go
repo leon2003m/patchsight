@@ -234,7 +234,8 @@ func TestSummaryWith(t *testing.T) {
 			"upgrade 2 packages: curl, openssl; kernel: upgrade metapackage + reboot (2); remove 1 obsolete package: libssl1.1"},
 		{"mixed in a container", []store.ProposalTarget{up, k1, rm}, &Opts{Apt: ap, Container: "docker"},
 			"upgrade 1 package: curl; remove 1 obsolete package: libssl1.1; 1 kernel package without effect (container)"},
-		{"no data: old text, even for kernel and obsolete packages", []store.ProposalTarget{up, k1, rm}, nil, "upgrade 3 packages: curl, linux-image-6.1.0-18-amd64, libssl1.1"},
+		{"empty host data: kernel and obsolete packages are not upgrades", []store.ProposalTarget{up, k1, rm}, &Opts{}, "upgrade 1 package: curl; kernel: upgrade metapackage + reboot (1); remove 1 obsolete package: libssl1.1"},
+		{"nil opts: kernel apart, no remove advice without host data", []store.ProposalTarget{up, k1, rm}, nil, "upgrade 2 packages: curl, libssl1.1; kernel: upgrade metapackage + reboot (1)"},
 		{"no fixed version: stays an upgrade", []store.ProposalTarget{tg("9", "foo", "1", "", "LOW")}, &Opts{Apt: ap}, "upgrade 1 package: foo"},
 	}
 	for _, c := range cases {

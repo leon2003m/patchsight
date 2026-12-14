@@ -76,8 +76,13 @@ func OpenReadPool(w *Store, conns int) (*Store, error) {
 	}
 	r := &Store{
 		db: db, now: w.now, path: w.path, analysisOnly: w.analysisOnly, advisories: w.advisories,
-		auditKey: w.auditKey, auditFailed: w.auditFailed, histCheck: w.histCheck, assessExpiry: w.assessExpiry, vexOn: w.vexOn, vexEPSS: w.vexEPSS, parkDays: w.parkDays, fakeClock: w.fakeClock, thirdOn: w.thirdOn, hist: w.hist, funnelWait: w.funnelWait,
+		auditKey: w.auditKey, auditFailed: w.auditFailed, histCheck: w.histCheck, assessExpiry: w.assessExpiry, vexOn: w.vexOn, vexEPSS: w.vexEPSS, parkDays: w.parkDays, fakeClock: w.fakeClock, thirdOn: w.thirdOn, hist: w.hist, funnelWait: w.funnelWait, owner: w, hdr: w.hdr, hdrOn: w.hdrOn, hdrW: w,
 	}
 	w.reader = r
 	return r, nil
 }
+
+// PoolWait is the total time that callers have waited for a free connection of this handle since
+// it was opened. A caller that takes the value before and after a request knows how much of the
+// request time went into waiting for a connection (the pool is shared, so it is an upper bound).
+func (s *Store) PoolWait() time.Duration { return s.db.Stats().WaitDuration }

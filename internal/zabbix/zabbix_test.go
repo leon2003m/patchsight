@@ -195,3 +195,27 @@ func TestHostsInterfaceIPs(t *testing.T) {
 		t.Errorf("web2: %v", hosts[1].IPs)
 	}
 }
+
+// TestHostsOnlyMonitored: host.get asks Zabbix for monitored hosts only. A
+// disabled host (status 1) counts as retired, like a deleted host.
+func TestHostsOnlyMonitored(t *testing.T) {
+	var params map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Params map[string]any `json:"params"`
+		}
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &req)
+		params = req.Params
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","result":[{"hostid":"1","host":"web1"}],"id":1}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := New(srv.URL, secret.New(tok), time.Second, nil)
+	if _, err := c.Hosts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f, ok := params["filter"].(map[string]any)
+	if !ok || f["status"] != "0" {
+		t.Fatalf("host.get params = %v, want filter status 0 (monitored only)", params)
+	}
+}

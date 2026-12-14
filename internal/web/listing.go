@@ -16,7 +16,7 @@ import (
 // data-serversort, which sortable.js leaves alone.
 
 // pageSizes is the whitelist of the "Items per page" selector (query param per).
-var pageSizes = []int{25, 50, 100, 250, 500}
+var pageSizes = []int{5, 10, 25, 50, 100, 250, 500}
 
 // maxListPage bounds the page number (an offset of a huge page is no use).
 const maxListPage = 100000
@@ -24,10 +24,11 @@ const maxListPage = 100000
 // listCol is one sortable column. Key is the whitelisted ?sort= value ("" = not sortable).
 type listCol struct {
 	Key, Label string
-	Num        bool // right-aligned numeric column
-	DescFirst  bool // the first click sorts descending (counts, ages)
-	BarOnly    bool // a sort key that is no column: shown in the sort bar only
-	NoSort     bool // a link or button column: no sort, header class nosort (the rule test skips it)
+	Title      string // tooltip of the header
+	Num        bool   // right-aligned numeric column
+	DescFirst  bool   // the first click sorts descending (counts, ages)
+	BarOnly    bool   // a sort key that is no column: shown in the sort bar only
+	NoSort     bool   // a link or button column: no sort, header class nosort (the rule test skips it)
 }
 
 // listSpec describes one paged table.
@@ -45,6 +46,7 @@ type listParams struct {
 	Sort     string
 	Desc     bool
 	Explicit bool // ?sort= named a known column
+	perSet   bool // ?per= named a valid page size
 	Per      int
 	Page     int
 }
@@ -73,7 +75,7 @@ func parseList(q url.Values, spec listSpec) listParams {
 		p.Per = phonePageSize
 	}
 	if n, err := strconv.Atoi(q.Get("per")); err == nil && slices.Contains(pageSizes, n) {
-		p.Per = n
+		p.Per, p.perSet = n, true
 	}
 	n, _ := strconv.Atoi(q.Get("page"))
 	p.Page = min(max(n, 1), maxListPage)
@@ -91,6 +93,7 @@ func (p listParams) DirName() string {
 // listHead is one rendered column header.
 type listHead struct {
 	Label string
+	Title string
 	Num   bool
 	URL   template.URL
 	Aria  string // ascending, descending or "" (not the sort column)
@@ -126,12 +129,14 @@ type ListView struct {
 	// PerName and Anchor serve pages with several tables: the name of the
 	// page-size parameter ("" = per) and the fragment the page-size form returns to.
 	PerName, Anchor string
+	// Touched: the request names a sort, a page or a page size of this table (a folded table opens then).
+	Touched bool
 }
 
 // view builds the view model. filters are the other query params (q, kind, ...)
 // that every link keeps; empty values are dropped.
 func (p listParams) view(filters url.Values, total int) *ListView {
-	v := &ListView{Path: p.spec.Path, Total: total, Page: p.Page, Pages: max((total+p.Per-1)/p.Per, 1)}
+	v := &ListView{Path: p.spec.Path, Total: total, Page: p.Page, Pages: max((total+p.Per-1)/p.Per, 1), Touched: p.Explicit || p.Page > 1 || p.perSet}
 	if total > 0 && p.Offset() < total {
 		v.First, v.Last = p.Offset()+1, min(p.Offset()+p.Per, total)
 	}
@@ -168,7 +173,7 @@ func (p listParams) view(filters url.Values, total int) *ListView {
 		v.HasBarOnly = v.HasBarOnly || c.BarOnly
 	}
 	for _, c := range p.spec.Cols {
-		h := listHead{Label: c.Label, Num: c.Num, NoSort: c.NoSort, BarOnly: c.BarOnly}
+		h := listHead{Label: c.Label, Title: c.Title, Num: c.Num, NoSort: c.NoSort, BarOnly: c.BarOnly}
 		if c.Key == "" {
 			// a column that is not sortable: plain header
 		} else if c.Key == p.Sort {

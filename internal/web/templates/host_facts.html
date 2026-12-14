@@ -6,15 +6,18 @@
 <p class="cb"><small>A fact is a short statement about this host (for example <code>gitlab.public_repos</code> = <code>false</code>) that an assessment relies on.
 When a fact changes, is revoked or expires, every assessment that relies on it goes back to under investigation and a chat alert goes out.</small></p>
 {{if .Facts}}<div class="tw"><table data-serversort class="dense"><tr>{{template "sorthead" .List}}</tr>
-{{range .Facts}}<tr><td class="mono lead" data-label="Key"><code>{{.Key}}</code></td><td class="mono wr" data-label="Value">{{.Value}}</td><td data-label="Source"><span class="src">{{.Source}}</span></td><td class="wr" data-label="Confirmed by">{{.ConfirmedBy}}</td><td data-label="Confirmed">{{ts .ConfirmedAt}}</td><td data-label="Expires">{{ts .ExpiresAt}}</td>
+{{range .Facts}}<tr><td class="mono lead" data-label="Key"><code>{{.Key}}</code></td><td class="mono wr" data-label="Value">{{.Value}}</td><td data-label="Source"><span class="src">{{.Source}}</span></td><td class="wr" data-label="Confirmed by">{{.ConfirmedBy}}</td><td data-label="Confirmed">{{ts .ConfirmedAt}}</td><td data-label="Expires">{{if .ExpiresAt}}{{ts .ExpiresAt}}{{else}}never{{end}}</td>
 <td class="lnkcell" data-label="Action">{{if $.Admin}}<form method="post" action="{{$b}}/facts"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="action" value="revoke"><input type="hidden" name="key" value="{{.Key}}"><button type="submit" class="lnkbtn">Revoke</button></form>{{end}}</td></tr>
 {{end}}</table></div>{{else}}<p class="cb mut">None.</p>{{end}}
 {{if .Admin}}<details class="fold"><summary>Add or change a fact</summary>
 <form class="approve" method="post" action="{{$b}}/facts">
 <input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="set">
-<label>Key <input name="key" maxlength="64" pattern="[a-z0-9][a-z0-9_.\-]{0,63}" required placeholder="gitlab.public_repos"></label>
-<label>Value <input name="value" maxlength="200" required></label>
-<label>Expires in days <input name="expiry_days" type="number" min="1" max="{{.MaxDays}}" placeholder="{{.DefaultDays}}"></label>
+<label>Fact <select name="key_choice" id="fact-key"><option value="">Choose a fact</option>{{range .KnownFacts}}<optgroup label="{{.Name}}">{{range .Facts}}<option value="{{.Key}}" data-values="{{.AllowedValues}}">{{.Label}} ({{.Key}})</option>{{end}}</optgroup>{{end}}<option value="custom">Custom key&hellip;</option></select></label>
+<label data-fact="custom-key">Custom key <small>(only used when &ldquo;Custom key&rdquo; is chosen)</small> <input name="key" maxlength="64" pattern="[a-z0-9][a-z0-9_.\-]{0,63}" placeholder="gitlab.public_repos"></label>
+<label data-fact="value-select">Value <select name="value_choice" id="fact-value"><option value="">Other value (type it below)</option>{{range .KnownValues}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select></label>
+<label data-fact="value-text">Other value <small>(only used when no value is chosen above)</small> <input name="value" maxlength="200"></label>
+<label>Expires in days <input id="fact-days" name="expiry_days" type="number" min="1" max="{{.MaxDays}}" placeholder="{{.DefaultDays}}"></label>
+<label class="chk"><input type="checkbox" name="never_expires" value="1"> Never expires (valid until revoked)</label>
 <button type="submit">Record or change fact</button></form></details>{{end}}</section>
 
 <section class="card" id="assessed"><div class="ch"><h2>Assessed not affected</h2><span class="cnt">{{len $hp.Assessments}}</span></div>

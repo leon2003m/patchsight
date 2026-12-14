@@ -98,6 +98,7 @@ cache_dir = "/data/trivy-cache"
 scan_interval = "6h"            # every host is rescanned at least this often; also
                                 # when its package set or the DB changed (checked every minute)
 timeout = "2m"                  # per host scan
+scan_start_delay = "3m"         # the first scan pass waits this long after a start; "0s" = at once
 park_no_fix_days = 30           # a finding with no fix for more than this many days is "parked":
                                 # it leaves the default /vulns list and the open counts of the
                                 # host list, host page and overview, and is listed under
@@ -374,6 +375,10 @@ allowed_vars = ["target_host", "stack", "image_tag"]
 [update_coverage]
 enabled = false
 template_id = 1                 # the Semaphore template that runs the OS update
+# Or, with no Semaphore connection at all (read only): read the inventory files from the Git repository
+# of [playbook_repo] below (needs playbook_repo.enabled = true). Use either template_id or git_inventories.
+# git_inventories = ["inventories/prod.ini"]   # INI, or YAML for .yml/.yaml
+# git_limit = "linux:!legacy"                   # the --limit of the update playbook; empty = all hosts
 # Inventories of type "file" live in a repository, not in the Semaphore API: give a URL
 # template to read the raw file ({path} = the inventory path in the repository). https only.
 # file_url = "https://git.example.org/org/inventory/raw/branch/main/{path}"
@@ -482,6 +487,11 @@ enabled = false
 # host as "not scanned". PatchSight connects to no host for this. Off by default.
 [kmod]
 enabled = false
+# Main software of a host: new feature and security releases of the software that a host is for (docs/REFERENCE.md,
+# "Main software of a host"). Container images and vendor packages need no setting. A git checkout needs the Zabbix item
+# patchsight.git.checkouts (docs/ZABBIX-KEYS.md). PatchSight connects to no host for it. Off by default.
+[mainsoftware]
+git_checkouts = false
 # agent_max_age = "48h"         # 6h..720h; a list older than this makes the host not covered
 # network_probe = true          # Not set = the PatchSight network probe still runs (old behaviour) and a warning is logged.
                                 # Set false after the Zabbix agent rollout (hosts then send their own data). true = on.
@@ -585,6 +595,12 @@ listen = "unix:/run/patchsight/mcp.sock"   # must differ from listen and status_
 allow_nonloopback = false
 # allow_tcp_listen = false      # TCP address needs true (lab only), same reason as the UI listener
 allowed_origins = []            # browser origins allowed to call it; MCP clients send no Origin
+# OAuth discovery (RFC 9728, docs/MCP.md): serve /.well-known/oauth-protected-resource[/mcp] and name it in the
+# WWW-Authenticate header of a 401. Off when the block is missing. https URLs only, no query or fragment.
+# [mcp.resource_metadata]
+# resource = "https://patchsight-mcp.example/mcp"
+# authorization_servers = ["https://keycloak.example/realms/patchsight"]
+# scopes_supported = ["openid", "email", "groups"]
 
 # Plugins, themes and modules of web applications (WordPress, Drupal, Nextcloud, ...), reported by the lang job
 # of the hosts when it runs with PW_PLUGINS=1 (docs/ZABBIX-KEYS.md). No advisory source exists for them yet:

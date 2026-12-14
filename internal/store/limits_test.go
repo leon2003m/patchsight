@@ -13,7 +13,7 @@ func TestScanLimitsCoverage(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	clean := func(name string, lang *inventory.LangScan) HostSnapshot {
-		return HostSnapshot{Name: name, ZabbixID: name, Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{},
+		return HostSnapshot{Name: name, ZabbixID: name, PackagesAt: s.now(), Origin: &inventory.Origins{Known: true}, Files: &inventory.Result[string]{},
 			Procs: &inventory.Result[string]{}, ContainersKnown: true, Lang: lang}
 	}
 	if err := s.ReplaceSnapshot(ctx, []HostSnapshot{clean("a", &inventory.LangScan{}), clean("b", &inventory.LangScan{}), clean("c", &inventory.LangScan{Truncated: true})}); err != nil {

@@ -343,7 +343,7 @@ func (s *Store) appViews(ctx context.Context, host string) ([]AppView, error) {
 				return nil, err
 			}
 		}
-		if host != "" && p.UpdateCheck {
+		if p.UpdateCheck {
 			if rels, err = s.Releases(ctx); err != nil {
 				return nil, err
 			}

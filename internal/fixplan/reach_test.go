@@ -139,13 +139,13 @@ func TestBuildObsoleteReleasePackagesAreRemoved(t *testing.T) {
 				}
 				continue
 			}
-			if u.Action != ActionRemove || u.Clear || !strings.Contains(u.Note, "older release") {
+			if u.Action != ActionRemove || u.Clear || !strings.Contains(u.Note, "other release line") {
 				t.Errorf("%s: %+v", u.Pkg, u)
 			}
 		}
 	}
 	for i, h := range p.Hints {
-		if strings.HasPrefix(h.Text, "Left over") {
+		if strings.HasPrefix(h.Text, "Other release line") {
 			removeHint = &p.Hints[i]
 		}
 	}

@@ -116,3 +116,36 @@ func TestByoExamplesUseSocketWithAuth(t *testing.T) {
 		}
 	}
 }
+
+// A service with a memory limit must not use swap on top: the cgroup then kills the process instead of
+// the VM thrashing. The app services must also set GOMEMLIMIT below their limit.
+func TestMemswapEqualsMemLimit(t *testing.T) {
+	files, _ := filepath.Glob("compose*.yaml")
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c struct {
+			Services map[string]struct {
+				MemLimit     string            `yaml:"mem_limit"`
+				MemswapLimit string            `yaml:"memswap_limit"`
+				Environment  map[string]string `yaml:"environment"`
+			} `yaml:"services"`
+		}
+		if err := yaml.Unmarshal(raw, &c); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		for name, svc := range c.Services {
+			if svc.MemLimit == "" {
+				continue
+			}
+			if svc.MemswapLimit != svc.MemLimit {
+				t.Errorf("%s: service %q has mem_limit %q but memswap_limit %q; they must be equal (no swap)", f, name, svc.MemLimit, svc.MemswapLimit)
+			}
+			if (name == "patchsight" || name == "chatbot") && svc.Environment["GOMEMLIMIT"] == "" {
+				t.Errorf("%s: service %q has no GOMEMLIMIT", f, name)
+			}
+		}
+	}
+}

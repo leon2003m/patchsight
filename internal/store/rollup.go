@@ -168,7 +168,7 @@ func (s *Store) rollupFind(ctx context.Context, sc Scope, out map[string]*hostRo
 	now := s.nowStr()
 	rows, err := s.q().QueryContext(ctx, `
 SELECT host, MAX(remote_unauth) FROM findings
- WHERE impact='code-exec' AND NOT `+activeNotAffected1+sc.hostEq("host")+` GROUP BY host`, sc.with(now)...) // #nosec G202 -- constant fragments, every value is bound
+ WHERE impact='code-exec' AND NOT `+activeNotAffected1+` AND NOT `+findingParkedSQL("findings", s.parkCutoff())+sc.hostEq("host")+` GROUP BY host`, sc.with(now)...) // #nosec G202 -- constant fragments, every value is bound
 	if err != nil {
 		return err
 	}
@@ -276,12 +276,18 @@ SELECT host, MAX(remote_unauth) FROM findings
 func (s *Store) rollupPkg(ctx context.Context, sc Scope, out map[string]*hostRollup) error {
 	type pkgDelta struct{ vuln, remote int }
 	delta := map[string]pkgDelta{}
+	// A package is open when it has a deb finding that is neither assessed not_affected nor
+	// parked (park.go), the same rule as the /vulns list. host_pkg_stats counts every package with a
+	// finding, so the packages with an assessed or a parked finding are corrected here.
+	parked := findingParkedSQL("findings", s.parkCutoff())
+	parkedF := findingParkedSQL("f", s.parkCutoff())
 	drows, err := s.q().QueryContext(ctx, `
 SELECT t.host,
-  (CASE WHEN EXISTS (SELECT 1 FROM findings WHERE findings.host=t.host AND findings.pkg=t.pkg AND findings.ecosystem='deb' AND NOT `+activeNotAffected1+`) THEN 0 ELSE -1 END) * (SELECT COUNT(*) FROM packages WHERE packages.host=t.host AND packages.name=t.pkg),
-  ((CASE WHEN EXISTS (SELECT 1 FROM findings WHERE findings.host=t.host AND findings.pkg=t.pkg AND findings.ecosystem='deb' AND findings.remote_unauth=1 AND NOT `+activeNotAffected1+`) THEN 1 ELSE 0 END)
+  (CASE WHEN EXISTS (SELECT 1 FROM findings WHERE findings.host=t.host AND findings.pkg=t.pkg AND findings.ecosystem='deb' AND NOT `+activeNotAffected1+` AND NOT `+parked+`) THEN 0 ELSE -1 END) * (SELECT COUNT(*) FROM packages WHERE packages.host=t.host AND packages.name=t.pkg),
+  ((CASE WHEN EXISTS (SELECT 1 FROM findings WHERE findings.host=t.host AND findings.pkg=t.pkg AND findings.ecosystem='deb' AND findings.remote_unauth=1 AND NOT `+activeNotAffected1+` AND NOT `+parked+`) THEN 1 ELSE 0 END)
    - (CASE WHEN EXISTS (SELECT 1 FROM findings WHERE findings.host=t.host AND findings.pkg=t.pkg AND findings.ecosystem='deb' AND findings.remote_unauth=1) THEN 1 ELSE 0 END)) * (SELECT COUNT(*) FROM packages WHERE packages.host=t.host AND packages.name=t.pkg)
-FROM (SELECT DISTINCT f.host AS host, f.pkg AS pkg FROM findings f JOIN (`+currentNotAffected1+`) ON na_host=f.host AND na_vuln=f.vuln_id WHERE f.ecosystem='deb'`+sc.hostEq("f.host")+`) t`, sc.with(s.nowStr())...) // #nosec G202 -- constant fragments, every value is bound
+FROM (SELECT f.host AS host, f.pkg AS pkg FROM findings f JOIN (`+currentNotAffected1+`) ON na_host=f.host AND na_vuln=f.vuln_id WHERE f.ecosystem='deb'`+sc.hostEq("f.host")+`
+      UNION SELECT f.host, f.pkg FROM findings f WHERE f.ecosystem='deb' AND `+parkedF+sc.hostEq("f.host")+`) t`, sc.with(s.nowStr())...) // #nosec G202 -- constant fragments, every value is bound, the park cutoff is digits and punctuation
 	if err != nil {
 		return err
 	}
@@ -431,7 +437,18 @@ func (s *Store) computeFor(ctx context.Context, sc Scope, hosts []string, parts 
 func (s *Store) refreshRollups(ctx context.Context, tx *sql.Tx, hosts []string, parts rollupPart) error {
 	st := *s
 	st.txq = tx
-	return st.refreshRollupsIn(ctx, tx, hosts, parts)
+	if err := st.refreshRollupsIn(ctx, tx, hosts, parts); err != nil {
+		return err
+	}
+	if parts&(partFind|partSplit|partImg) != 0 { // the stored header of /vulns and /fix reads what these parts read
+		if err := bumpHeaderGen(ctx, tx, hosts); err != nil {
+			return err
+		}
+	}
+	if parts&rollupAssess == rollupAssess { // an assessment changed: count the packages of its findings again
+		return s.refreshPackageVuln(ctx, tx)
+	}
+	return nil
 }
 
 type rollupRow struct {
@@ -780,4 +797,14 @@ func (s *Store) VerifyRollups(ctx context.Context) ([]string, error) {
 	}
 	slices.Sort(bad)
 	return bad, nil
+}
+
+// findingParkedSQL is the parked test (park.go) on a row of the findings table with the
+// given alias: no fixed version and first seen before the cutoff. "0" when parking is off.
+// The cutoff is built from digits and fixed punctuation, so it is inlined.
+func findingParkedSQL(alias, cutoff string) string {
+	if cutoff == "" {
+		return "0"
+	}
+	return "(" + alias + ".fixed_version='' AND " + alias + ".first_seen<'" + cutoff + "')"
 }

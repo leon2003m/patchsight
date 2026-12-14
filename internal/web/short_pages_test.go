@@ -33,7 +33,7 @@ func TestDefaultPageSize25(t *testing.T) {
 	t.Parallel()
 	e := locationEnv(t)
 	n := 0
-	for _, path := range []string{"/vulns", "/vulns?view=findings", "/proposals", "/overdue"} {
+	for _, path := range []string{"/vulns", "/vulns?view=findings", "/proposals", "/fix/overdue"} {
 		body := do(e, "GET", path, viewer, nil).Body.String()
 		i := strings.Index(body, `class="pagesize"`)
 		if i < 0 {

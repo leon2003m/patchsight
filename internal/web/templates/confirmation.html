@@ -1,6 +1,6 @@
 {{define "content"}}
 {{with .Conf}}{{$c := .C}}
-<p><a href="/confirmations">All confirmed unmanaged software</a>{{if $c.Host}} &middot; <a href="/hosts/{{$c.Host | pathesc}}/software?origin=unmanaged">{{$c.Host}}</a>{{end}}</p>
+<p><a href="/confirmations">All confirmed software</a>{{if $c.Host}} &middot; <a href="/hosts/{{$c.Host | pathesc}}/software?origin=unmanaged">{{$c.Host}}</a>{{end}}</p>
 <div class="card"><div class="ch"><h2>{{$c.Product}} {{$c.Version}}</h2></div><div class="cb">
 <p><strong>Last confirmed {{ts $c.ConfirmedAt}} by {{$c.ConfirmedBy}}.</strong>{{if ne $c.CreatedAt $c.ConfirmedAt}} First confirmed {{ts $c.CreatedAt}} by {{$c.CreatedBy}}.{{end}}</p>
 <p>{{if eq $c.Kind "file"}}File{{else if eq $c.Kind "kmod"}}Kernel module{{else}}Program{{end}} <code>{{$c.Path}}</code> on {{if $c.Host}}host {{$c.Host}}{{else}}every host of tenant {{$c.TenantID}}{{end}}. CPE <code>{{$c.CPEPart}}:{{$c.CPEVendor}}:{{$c.CPEProduct}}</code>. The product and version are the admin's statement: PatchSight does not check them on the host.</p>

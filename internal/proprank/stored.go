@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"patchsight/internal/fixplan"
@@ -31,6 +34,13 @@ import (
 //     fingerprint.
 //   - the age of host data (apt "usable" turns false with time): a full re-rank
 //     every maxAge, done by the background Refresher.
+//
+// In the server only the background Refresher runs Ensure. The request paths
+// (List, Page, Of with a Refresher) read the stored ranks only and never wait for
+// a ranking run: an open proposal without a stored rank is listed after the
+// ranked ones (ranking pending), and Status tells the pages that the shown order
+// is older than the data. Without a Refresher (tests, one-shot commands) the
+// request paths run Ensure themselves, as before.
 
 // RankStore is the part of the store the stored ranking needs. *store.Store has it.
 type RankStore interface {
@@ -55,6 +65,10 @@ type Fingerprinter interface {
 const rankBatch = 50
 
 var ensureMu sync.Mutex
+
+// runningSince is the start (Unix nanoseconds) of the Ensure run that computes
+// ranks now; 0 = none.
+var runningSince atomic.Int64
 
 // Now is the clock of Ensure (tests).
 var Now = time.Now
@@ -114,6 +128,7 @@ func Ensure(ctx context.Context, rs RankStore, src Source, maxAge time.Duration)
 	fp = fmt.Sprintf("%s|%d", fp, st.Epoch)
 	now := Now()
 	full := st.FP != fp || st.RankedAt.IsZero() || (maxAge > 0 && now.Sub(st.RankedAt) > maxAge)
+	defer runningSince.Store(0)
 	var after int64
 	for {
 		in, err := rs.ProposalsToRank(ctx, full, after, rankBatch)
@@ -122,6 +137,9 @@ func Ensure(ctx context.Context, rs RankStore, src Source, maxAge time.Duration)
 		}
 		if len(in) == 0 {
 			break
+		}
+		if after == 0 {
+			runningSince.Store(Now().UnixNano())
 		}
 		after = in[len(in)-1].ID
 		rows, revs, err := rankInputs(ctx, rs, src, in)
@@ -202,30 +220,47 @@ type Row struct {
 
 // Item is the ranked item of the row (Proposal without targets).
 func (r Row) Item() Item {
-	return Item{Proposal: r.Proposal, Rank: r.Position, Keys: r.Keys, OpenTotal: r.OpenTotal}
+	return Item{Proposal: r.Proposal, Rank: r.Position, Keys: r.Keys, OpenTotal: r.OpenTotal, Pending: r.Pending()}
 }
 
 // List is one window of the proposal list, ordered by q, from the stored ranks.
 // Only the rows of the window are read; targets are not decoded. Total is the
 // number of proposals of the whole list.
-func List(ctx context.Context, rs RankStore, src Source, sc store.Scope, q store.RankQuery) (rows []Row, total int, err error) {
-	if err := Ensure(ctx, rs, src, 0); err != nil {
-		return nil, 0, err
+//
+// With bg nil, List first brings the stored ranks up to date (Ensure). With a
+// background Refresher it only reads: an open row without a stored rank has Keys
+// nil (ranking pending, listed after the ranked ones) and wakes bg.
+func List(ctx context.Context, rs RankStore, src Source, bg *Refresher, sc store.Scope, q store.RankQuery) (rows []Row, total int, err error) {
+	if bg == nil {
+		if err := Ensure(ctx, rs, src, 0); err != nil {
+			return nil, 0, err
+		}
 	}
 	rps, total, err := rs.RankedProposalsPageScoped(ctx, sc, q)
 	if err != nil {
 		return nil, 0, err
 	}
+	pending := false
 	for _, rp := range rps {
-		rows = append(rows, Row{RankedProposal: rp, Keys: KeysOfRank(rp.Rank)})
+		r := Row{RankedProposal: rp, Keys: KeysOfRank(rp.Rank)}
+		pending = pending || r.Pending()
+		rows = append(rows, r)
+	}
+	if bg != nil && pending {
+		bg.Kick()
 	}
 	return rows, total, nil
 }
 
+// Pending is true for an open proposal whose rank is not computed yet.
+func (r Row) Pending() bool {
+	return r.State == store.StateOpen && r.Keys == nil
+}
+
 // pageStored is Page over the stored ranks: the window of the order, with the
 // full proposals (targets) of the window's rows only.
-func pageStored(ctx context.Context, rs RankStore, src Source, sc store.Scope, includeAll bool, limit, offset int) ([]Item, int, error) {
-	rows, total, err := List(ctx, rs, src, sc, store.RankQuery{IncludeAll: includeAll, Limit: limit, Offset: offset})
+func pageStored(ctx context.Context, rs RankStore, src Source, bg *Refresher, sc store.Scope, includeAll bool, limit, offset int) ([]Item, int, error) {
+	rows, total, err := List(ctx, rs, src, bg, sc, store.RankQuery{IncludeAll: includeAll, Limit: limit, Offset: offset})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -249,9 +284,11 @@ func pageStored(ctx context.Context, rs RankStore, src Source, sc store.Scope, i
 }
 
 // ofStored is Of over the stored ranks.
-func ofStored(ctx context.Context, rs RankStore, src Source, sc store.Scope, p store.Proposal) (Item, error) {
-	if err := Ensure(ctx, rs, src, 0); err != nil {
-		return Item{}, err
+func ofStored(ctx context.Context, rs RankStore, src Source, bg *Refresher, sc store.Scope, p store.Proposal) (Item, error) {
+	if bg == nil {
+		if err := Ensure(ctx, rs, src, 0); err != nil {
+			return Item{}, err
+		}
 	}
 	rp, ok, err := rs.RankedProposalScoped(ctx, sc, p.ID)
 	if err != nil {
@@ -261,40 +298,124 @@ func ofStored(ctx context.Context, rs RankStore, src Source, sc store.Scope, p s
 	if ok && p.State == store.StateOpen && rp.Rank != nil {
 		it.Rank, it.Keys = rp.Position, KeysOfRank(rp.Rank)
 	}
+	if bg != nil && p.State == store.StateOpen && it.Keys == nil {
+		it.Pending = true
+		bg.Kick()
+	}
 	return it, nil
 }
 
-// Refresher keeps the stored ranks current in the background, so a request
-// rarely has to compute anything: it runs Ensure every Every (default one
-// minute), with a full re-rank when the data is older than MaxAge (default ten
-// minutes: the age of host data changes what counts as usable).
+// Status is the state of the stored ranking, for the note on the pages.
+type Status struct {
+	// RankedAt is the end of the last full ranking (zero = never).
+	RankedAt time.Time
+	// Running: a ranking run computes ranks now, since Since.
+	Running bool
+	Since   time.Time
+	// Outdated: an inventory refresh changed ranking data after RankedAt (the
+	// epoch moved). The background run takes the change soon.
+	Outdated bool
+}
+
+// StatusOf reads the state of the stored ranking (one small read, no wait).
+func StatusOf(ctx context.Context, rs RankStore) (Status, error) {
+	st, err := rs.RankState(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	out := Status{RankedAt: st.RankedAt}
+	if ns := runningSince.Load(); ns != 0 {
+		out.Running, out.Since = true, time.Unix(0, ns)
+	}
+	ep := ""
+	if i := strings.LastIndexByte(st.FP, '|'); i >= 0 {
+		ep = st.FP[i+1:]
+	}
+	out.Outdated = st.RankedAt.IsZero() || ep != strconv.FormatInt(st.Epoch, 10)
+	return out, nil
+}
+
+// Refresher keeps the stored ranks current in the background, so that no
+// request computes ranks. It runs Ensure:
+//   - soon after Kick (an inventory refresh that changed ranking data, a feed
+//     refresh, a request that saw a proposal without a stored rank); kicks
+//     within Settle are taken together into one run;
+//   - every Every (default 15 seconds) as a safety check: a run with no changed
+//     input only reads the fingerprint (exposure file and feed changes are found
+//     here too);
+//   - with a full re-rank when the last one is older than MaxAge (default ten
+//     minutes: the age of host data changes what counts as usable).
+//
+// Only one ranking run happens at a time (Ensure holds ensureMu). Each batch of
+// ranks is its own short write transaction, so readers never wait.
 type Refresher struct {
 	Store  RankStore
 	Source Source
 	Every  time.Duration
 	MaxAge time.Duration
+	// Settle is the wait after the first Kick (default two seconds).
+	Settle time.Duration
 	Log    *slog.Logger
+
+	kickOnce sync.Once
+	kick     chan struct{}
+}
+
+func (r *Refresher) kickCh() chan struct{} {
+	r.kickOnce.Do(func() { r.kick = make(chan struct{}, 1) })
+	return r.kick
+}
+
+// Kick asks for a ranking run soon. It never blocks; a nil Refresher ignores it.
+func (r *Refresher) Kick() {
+	if r == nil {
+		return
+	}
+	select {
+	case r.kickCh() <- struct{}{}:
+	default:
+	}
 }
 
 // Run blocks until ctx is done.
 func (r *Refresher) Run(ctx context.Context) {
-	every, maxAge := r.Every, r.MaxAge
+	every, maxAge, settle := r.Every, r.MaxAge, r.Settle
 	if every <= 0 {
-		every = time.Minute
+		every = 15 * time.Second
 	}
 	if maxAge <= 0 {
 		maxAge = 10 * time.Minute
 	}
+	if settle <= 0 {
+		settle = 2 * time.Second
+	}
+	kick := r.kickCh()
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
+		start := time.Now()
 		if err := Ensure(ctx, r.Store, r.Source, maxAge); err != nil && ctx.Err() == nil && r.Log != nil {
 			r.Log.Error("rank proposals", "err", err)
+		} else if d := time.Since(start); d > 5*time.Second && r.Log != nil {
+			r.Log.Info("proposals ranked", "duration", d.Round(time.Millisecond).String())
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-kick:
+			// take the kicks of the next moments into the same run
+			w := time.NewTimer(settle)
+			select {
+			case <-ctx.Done():
+				w.Stop()
+				return
+			case <-w.C:
+			}
+			select {
+			case <-kick:
+			default:
+			}
 		}
 	}
 }

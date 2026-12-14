@@ -105,8 +105,12 @@ type Fact struct {
 	Source           string
 	ConfirmedBy      string
 	ConfirmedAt      string
-	ExpiresAt        string
+	ExpiresAt        string // "" = never expires (valid until revoked)
 }
+
+// Current reports whether the fact counts at now (Store.nowStr layout): it has
+// no expiry, or its expiry is after now.
+func (f Fact) Current(now string) bool { return f.ExpiresAt == "" || f.ExpiresAt > now }
 
 // FactInput is a fact recorded together with an assessment.
 type FactInput struct{ Key, Value string }
@@ -354,7 +358,7 @@ func (s *Store) assessTx(ctx context.Context, tx *sql.Tx, sc Scope, actor string
 		if err != nil {
 			return Assessment{}, err
 		}
-		if exp <= now {
+		if !(Fact{ExpiresAt: exp}).Current(now) {
 			return Assessment{}, invalid("the assessment relies on a fact that has expired")
 		}
 		keys[k] = true
@@ -425,8 +429,12 @@ func hostExistsTx(ctx context.Context, tx *sql.Tx, host string) error {
 	return nil
 }
 
+// FactNeverExpires, as the days of SetFactScoped, records a fact without an
+// expiry (valid until revoked). It is stored as an empty expires_at.
+const FactNeverExpires = -1
+
 // SetFactScoped records or changes a fact of a host (days: 0 = the default
-// expiry, else 1..365). It reports whether an existing fact got a different
+// expiry, else 1..365, FactNeverExpires = no expiry). It reports whether an existing fact got a different
 // value; every current assessment that relies on it goes back to
 // under_investigation and a chat alert is queued. Confirming the same value
 // again only renews the expiry.
@@ -437,9 +445,11 @@ func (s *Store) SetFactScoped(ctx context.Context, sc Scope, actor, host, key, v
 	if value, err = normalizeFactValue(value); err != nil {
 		return false, err
 	}
-	expires, err := s.expiryFor(days)
-	if err != nil {
-		return false, err
+	var expires string // "" = never
+	if days != FactNeverExpires {
+		if expires, err = s.expiryFor(days); err != nil {
+			return false, err
+		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -595,7 +605,7 @@ func (s *Store) reopenDependentsTx(ctx context.Context, tx *sql.Tx, host, key, w
 // no alert.
 func (s *Store) SweepAssessments(ctx context.Context) (reopened int, err error) {
 	type hk struct{ host, key string }
-	expired, err := queryAll(ctx, s.q(), `SELECT host,key FROM host_facts WHERE expires_at<=?1 AND instr(host,'#')=0 ORDER BY host,key`,
+	expired, err := queryAll(ctx, s.q(), `SELECT host,key FROM host_facts WHERE expires_at<>'' AND expires_at<=?1 AND instr(host,'#')=0 ORDER BY host,key`,
 		func(r *sql.Rows, v *hk) error { return r.Scan(&v.host, &v.key) }, s.nowStr())
 	if err != nil {
 		return 0, err
@@ -621,7 +631,7 @@ func (s *Store) expireFact(ctx context.Context, host, key string) (int, error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, `DELETE FROM host_facts WHERE host=?1 AND key=?2 AND expires_at<=?3`, host, key, s.nowStr())
+	res, err := tx.ExecContext(ctx, `DELETE FROM host_facts WHERE host=?1 AND key=?2 AND expires_at<>'' AND expires_at<=?3`, host, key, s.nowStr())
 	if err != nil {
 		return 0, err
 	}

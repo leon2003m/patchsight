@@ -79,6 +79,22 @@ type Trivy struct {
 	canaryMu sync.Mutex
 	canaryDB string
 	canary   map[string]bool
+
+	// gate lets one trivy process run at a time. The host scanner and the image scanner share one
+	// *Trivy, so together they never start two (~0.6 GB each) inside the container limit.
+	gateOnce sync.Once
+	gate     chan struct{}
+}
+
+// acquire waits for the one trivy slot. It returns a release func, or the context error.
+func (t *Trivy) acquire(ctx context.Context) (func(), error) {
+	t.gateOnce.Do(func() { t.gate = make(chan struct{}, 1) })
+	select {
+	case t.gate <- struct{}{}:
+		return func() { <-t.gate }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // DBStatus describes the local vulnerability DB.
@@ -180,6 +196,11 @@ func (r *Report) keepDescription(id, raw string) string {
 
 // Scan runs `trivy sbom` offline on the SBOM and returns the parsed report.
 func (t *Trivy) Scan(ctx context.Context, sbom []byte) (Report, error) {
+	release, err := t.acquire(ctx) // wait outside the timeout: waiting must not use up the scan's time
+	if err != nil {
+		return Report{}, err
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, t.Timeout)
 	defer cancel()
 	// Private directory (0700) holds the SBOM (0600); it is also the working

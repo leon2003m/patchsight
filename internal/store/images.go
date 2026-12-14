@@ -51,7 +51,7 @@ func LimitText(code string) string {
 	case LimitNoOS:
 		return "no operating system and no packages could be detected in the image: nothing was checked"
 	case LimitLocalOSOnly:
-		return "the image is scanned from the package list that the host reported (locally built, or not available at the registry): only the OS packages are scanned. Language packages, binaries copied into the image and other files in the image are not scanned"
+		return "the image was scanned from the package list that the host reported: only the OS packages were scanned. Language packages, binaries copied into the image and other files in the image were not scanned"
 	case LimitLangTruncated:
 		return "the host cut its Python/npm list at the limit: not every package was checked"
 	}
@@ -72,7 +72,7 @@ const MaxImageFindingsShown = 200
 const NotInRegistryPrefix = "image not in registry"
 
 // NotInRegistryHint is the fixed sentence the UI shows for ImageMissing.
-const NotInRegistryHint = "Image not in the registry (built locally, or removed from the registry): push it to a scanned registry or redeploy the container on a registry image"
+const NotInRegistryHint = "Image not in the registry: push it to a scanned registry or redeploy the container on a registry image"
 
 // containerNotScanned is a SQL condition on a row c of containers: no
 // successful scan covers the container. Skipped, pending and failed all
@@ -757,6 +757,7 @@ func (s *Store) PruneImages(ctx context.Context) error {
   OR (ok=0 AND NOT EXISTS(SELECT 1 FROM (`+imageRefUnion+`) u WHERE u.image_digest=image_ref_scans.digest AND u.scan_ref=image_ref_scans.ref))`); err != nil {
 		return err
 	}
+	// Package lists of locally built images: older versions wrote them, current versions only remove them.
 	if _, err = s.db.ExecContext(ctx, `DELETE FROM local_image_pkgs WHERE digest NOT IN (SELECT image_digest FROM containers WHERE scan_ref<>'')`); err != nil {
 		return err
 	}

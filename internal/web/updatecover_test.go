@@ -41,7 +41,7 @@ func TestUpdateCoverageUI(t *testing.T) {
 	e := newLeakEnv(t)
 	e.srv.updateCover = fakeCover{"alpha-web": updatecover.Covered, "alpha-db": updatecover.NotCovered, "bravo-web": updatecover.Unknown}
 	b := do(e.env, "GET", "/hosts", uGViewer, nil).Body.String()
-	for _, s := range []string{">Auto-update</th>", "NOT COVERED", "covered", "unknown", "/hosts?update=missing"} {
+	for _, s := range []string{"Auto-update</a></th>", "NOT COVERED", "covered", "unknown", "/hosts?update=missing"} {
 		if !strings.Contains(b, s) {
 			t.Errorf("hosts page lacks %q", s)
 		}

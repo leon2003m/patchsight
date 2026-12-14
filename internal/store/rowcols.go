@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 )
 
@@ -320,9 +321,32 @@ func (s *Store) colsGet(ctx context.Context, f CombinedFilter, build bool) *rowC
 	if cur == nil && !wide() {
 		return nil
 	}
-	h.build.Lock() // one refresh at a time: the others wait for it and use its copy
+	// The refresh runs on its own context and goroutine: a request that leaves (its deadline passed, or the
+	// browser went away) stops waiting, but the refresh goes on and the next request finds the copy. A build
+	// on a cold database needs more than a request may take; run under the request, it would be cut off
+	// every time and never finish.
+	bctx, bcancel := context.WithTimeout(context.WithoutCancel(ctx), rowColsBuildMax)
+	resc := make(chan *rowCols, 1)
+	go func() {
+		defer bcancel()
+		resc <- s.colsRefresh(bctx, h, wide)
+	}()
+	select {
+	case c := <-resc:
+		return c
+	case <-ctx.Done():
+		return nil
+	}
+}
+
+// rowColsBuildMax is the time limit of one refresh of the copy.
+const rowColsBuildMax = 10 * time.Minute
+
+// colsRefresh brings the copy up to date (one refresh at a time: the others wait for it and use its copy).
+func (s *Store) colsRefresh(ctx context.Context, h *rowColsHolder, wide func() bool) *rowCols {
+	h.build.Lock()
 	defer h.build.Unlock()
-	cur, dv, ok = h.state(ctx, s.path)
+	cur, dv, ok := h.state(ctx, s.path)
 	if !ok {
 		return nil
 	}

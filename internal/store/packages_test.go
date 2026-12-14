@@ -19,14 +19,14 @@ func pkgFixture(t *testing.T) *Store {
 	s := open(t)
 	gen := time.Now().UTC()
 	err := s.ReplaceSnapshot(context.Background(), []HostSnapshot{
-		{Name: "a1", ZabbixID: "1", TenantID: "a", Packages: []inventory.Package{pkg("libssl3", "3.0.1", "openssl"), pkg("curl", "7.1", "curl")},
+		{Name: "a1", ZabbixID: "1", PackagesAt: time.Now(), TenantID: "a", Packages: []inventory.Package{pkg("libssl3", "3.0.1", "openssl"), pkg("curl", "7.1", "curl")},
 			Lang: &inventory.LangScan{GeneratedAt: gen, Packages: []inventory.LangPackage{{Ecosystem: "pypi", Name: "requests", Version: "2.30", Path: "/x", Count: 1}}}},
-		{Name: "a2", ZabbixID: "2", TenantID: "a", Packages: []inventory.Package{pkg("libssl3", "3.0.2", "openssl"), pkg("curl", "7.1", "curl")},
+		{Name: "a2", ZabbixID: "2", PackagesAt: time.Now(), TenantID: "a", Packages: []inventory.Package{pkg("libssl3", "3.0.2", "openssl"), pkg("curl", "7.1", "curl")},
 			Lang: &inventory.LangScan{GeneratedAt: gen, Truncated: true, Packages: []inventory.LangPackage{{Ecosystem: "npm", Name: "Requests-Lite", Version: "1.0", Path: "/y", Count: 1}}}},
-		{Name: "b1", ZabbixID: "3", TenantID: "b", Packages: []inventory.Package{pkg("bonly", "1", "bonly"), pkg("libssl3", "3.0.9", "openssl")}},
+		{Name: "b1", ZabbixID: "3", PackagesAt: time.Now(), TenantID: "b", Packages: []inventory.Package{pkg("bonly", "1", "bonly"), pkg("libssl3", "3.0.9", "openssl")}},
 		// stale package list: its packages must not be included, but counted
-		{Name: "a3", ZabbixID: "4", TenantID: "a", Stale: []string{keyPackages}, Packages: []inventory.Package{pkg("staleonly", "1", "staleonly"), pkg("curl", "6.0", "curl")}},
-		{Name: "a4", ZabbixID: "5", TenantID: "a", Truncated: []string{keyPackages}, Packages: []inventory.Package{pkg("cutonly", "1", "cutonly")}},
+		{Name: "a3", ZabbixID: "4", PackagesAt: time.Now(), TenantID: "a", Stale: []string{keyPackages}, Packages: []inventory.Package{pkg("staleonly", "1", "staleonly"), pkg("curl", "6.0", "curl")}},
+		{Name: "a4", ZabbixID: "5", PackagesAt: time.Now(), TenantID: "a", Truncated: []string{keyPackages}, Packages: []inventory.Package{pkg("cutonly", "1", "cutonly")}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +130,7 @@ func TestPackageInventoryBounds(t *testing.T) {
 		for j := 0; j < 3; j++ {
 			ps = append(ps, pkg(fmt.Sprintf("p%03d-%d", i, j), "1", "x"))
 		}
-		snaps = append(snaps, HostSnapshot{Name: fmt.Sprintf("h%03d", i), ZabbixID: fmt.Sprint(i), TenantID: "a", Packages: ps})
+		snaps = append(snaps, HostSnapshot{Name: fmt.Sprintf("h%03d", i), ZabbixID: fmt.Sprint(i), PackagesAt: time.Now(), TenantID: "a", Packages: ps})
 	}
 	if err := s.ReplaceSnapshot(ctx, snaps); err != nil {
 		t.Fatal(err)
@@ -174,7 +174,7 @@ func TestPackageInventoryFleetSize(t *testing.T) {
 		for j := 0; j < perHost; j++ {
 			ps = append(ps, pkg(fmt.Sprintf("pkg%04d", j), fmt.Sprintf("1.%d", (i+j)%4), fmt.Sprintf("src%04d", j/2)))
 		}
-		snaps = append(snaps, HostSnapshot{Name: fmt.Sprintf("h%02d", i), ZabbixID: fmt.Sprint(i), TenantID: "a", Packages: ps})
+		snaps = append(snaps, HostSnapshot{Name: fmt.Sprintf("h%02d", i), ZabbixID: fmt.Sprint(i), PackagesAt: time.Now(), TenantID: "a", Packages: ps})
 	}
 	if err := s.ReplaceSnapshot(ctx, snaps); err != nil {
 		t.Fatal(err)

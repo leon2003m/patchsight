@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,5 +128,106 @@ func TestNoSensitiveLeak(t *testing.T) {
 	}
 	if !strings.Contains(body, `"critical":1`) || !strings.Contains(body, `"awaiting_approval":1`) {
 		t.Errorf("counts missing: %s", body)
+	}
+}
+
+// slowSrc is a source that can be made slow or broken, and counts its reads.
+type slowSrc struct {
+	mu    sync.Mutex
+	hs    []store.HostStatus
+	err   error
+	block chan struct{} // when set, HostStatus waits for it to be closed
+	reads atomic.Int32
+}
+
+func (f *slowSrc) set(hs []store.HostStatus, err error, block chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hs, f.err, f.block = hs, err, block
+}
+
+func (f *slowSrc) HostStatus(ctx context.Context) ([]store.HostStatus, error) {
+	f.reads.Add(1)
+	f.mu.Lock()
+	hs, err, block := f.hs, f.err, f.block
+	f.mu.Unlock()
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return hs, err
+}
+
+func TestSnapshotRequestsNeverWaitForTheDatabase(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	src := &slowSrc{hs: []store.HostStatus{{Name: "web1", ScanState: store.ScanNever, CoverageState: store.StateUnknown}}}
+	h := HandlerSnapshot(ctx, 20*time.Millisecond, src, Health{}, fixed, nil)
+	if w := do(h, "GET", "/api/v1/status"); w.Code != 200 || !strings.Contains(w.Body.String(), `"web1"`) {
+		t.Fatalf("first request: %d %s", w.Code, w.Body.String())
+	}
+	// The database now hangs: the next builds of the loop block, the requests still answer at once
+	// with the last snapshot.
+	block := make(chan struct{})
+	src.set(src.hs, nil, block)
+	time.Sleep(100 * time.Millisecond)
+	reads := src.reads.Load()
+	start := time.Now()
+	for i := 0; i < 50; i++ {
+		if w := do(h, "GET", "/api/v1/status"); w.Code != 200 || !strings.Contains(w.Body.String(), `"web1"`) {
+			t.Fatalf("request %d: %d", i, w.Code)
+		}
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("50 requests took %v while the database hangs", d)
+	}
+	if n := src.reads.Load(); n > reads+1 {
+		t.Errorf("requests read the database: %d reads, was %d", n, reads)
+	}
+	close(block)
+}
+
+func TestSnapshotFollowsTheDataAndKeepsTheLastGoodOne(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	src := &slowSrc{hs: []store.HostStatus{{Name: "old", ScanState: store.ScanNever, CoverageState: store.StateUnknown}}}
+	h := HandlerSnapshot(ctx, 20*time.Millisecond, src, Health{}, fixed, nil)
+	do(h, "GET", "/api/v1/status")
+	src.set([]store.HostStatus{{Name: "new", ScanState: store.ScanNever, CoverageState: store.StateUnknown}}, nil, nil)
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(do(h, "GET", "/api/v1/status").Body.String(), `"new"`) {
+		if time.Now().After(deadline) {
+			t.Fatal("the loop never built the new data")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// A build error keeps the last good snapshot.
+	src.set(nil, errors.New("db gone"), nil)
+	time.Sleep(100 * time.Millisecond)
+	w := do(h, "GET", "/api/v1/status")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"new"`) {
+		t.Errorf("after a build error: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSnapshotFirstRequestErrorAndTenantAndMethod(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := HandlerSnapshot(ctx, time.Hour, &slowSrc{err: errors.New("db path /secret")}, Health{}, fixed, []string{"a"})
+	if w := do(h, "GET", "/api/v1/status"); w.Code != 500 || strings.Contains(w.Body.String(), "secret") {
+		t.Errorf("first request with a broken database: %d %q", w.Code, w.Body.String())
+	}
+	if w := do(h, "POST", "/api/v1/status"); w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST: %d", w.Code)
+	}
+	if w := do(h, "GET", "/api/v1/status/tenant/b"); w.Code != http.StatusNotFound {
+		t.Errorf("unknown tenant: %d", w.Code)
+	}
+	// slowSrc is no ScopedSource: the tenant endpoint answers 404, as without the snapshot.
+	if w := do(h, "GET", "/api/v1/status/tenant/a"); w.Code != http.StatusNotFound {
+		t.Errorf("tenant without a scoped source: %d", w.Code)
 	}
 }

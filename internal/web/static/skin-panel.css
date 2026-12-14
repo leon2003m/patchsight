@@ -55,6 +55,7 @@
 /* ===== Sidebar ===== */
 :root[data-skin="panel"] nav { background: var(--side); border-right: 1px solid var(--sideline); color: var(--sidefg); padding: 12px 12px; }
 :root[data-skin="panel"] nav a { height: 40px; padding: 0 12px; margin: 2px 0; border-left: 0; border-radius: var(--rad-s); color: var(--sidefg); font-weight: 500; }
+:root[data-skin="panel"] nav .navgrp { padding: 14px 12px 4px; color: var(--sidefg); opacity: .8; }
 :root[data-skin="panel"] nav a:hover { background: var(--sideline); color: var(--sidehi); }
 :root[data-skin="panel"] nav a.on { background: var(--sideon); color: #fff; }
 :root[data-skin="panel"] nav :focus-visible { outline-color: var(--sidehi); }

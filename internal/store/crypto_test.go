@@ -291,3 +291,32 @@ func TestDoctorFactsNotCovered(t *testing.T) {
 		t.Errorf("first: %+v", n)
 	}
 }
+
+func TestCryptoKexListKeepsSeparatorInName(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	ctx := context.Background()
+	err := s.RecordCryptoProbe(ctx, CryptoProbeIn{OwnerKind: CryptoOwnerHost, Owner: "h1", At: cryptoT0, Probed: 1, Endpoints: []CryptoEndpointIn{
+		cryptoEP(443, CryptoObsIn{Category: "kex", Algorithm: "odd|name"}, CryptoObsIn{Category: "kex", Algorithm: "x25519"}),
+		cryptoEP(444, CryptoObsIn{Category: "protocol", Algorithm: "tls1.3"}),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg, err := s.ListCryptoEndpointsKex(ctx, AllScope, CryptoFilter{}, CryptoSort{}, CryptoPage{})
+	if err != nil || len(pg.Rows) != 2 {
+		t.Fatalf("%+v %v", pg, err)
+	}
+	for _, r := range pg.Rows {
+		switch r.Port {
+		case 443:
+			if len(r.Kex) != 2 || (r.Kex[0] != "odd|name" && r.Kex[1] != "odd|name") {
+				t.Fatalf("kex split wrong: %q", r.Kex)
+			}
+		case 444:
+			if r.Kex != nil {
+				t.Fatalf("no kex expected: %q", r.Kex)
+			}
+		}
+	}
+}

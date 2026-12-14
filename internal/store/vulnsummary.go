@@ -288,6 +288,9 @@ func (s *Store) VerifyAggregates(ctx context.Context) ([]string, error) {
 	if err := s.verifyFunnelUnits(ctx, tx, cmp); err != nil {
 		return nil, err
 	}
+	if err := s.verifyFunnelPicks(ctx, tx, &bad); err != nil {
+		return nil, err
+	}
 	if err := s.verifyContainerSeen(ctx, tx, &bad); err != nil {
 		return nil, err
 	}

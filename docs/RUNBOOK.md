@@ -143,7 +143,7 @@ requests use https, except where you set `allow_http` (lab only).
 | Vendor CSAF advisories (`[[csaf_provider]]`) | the host of each provider `url`, or only the host of `mirror_url` if you set it | Get advisories of device makers. |
 | Application advisories (`[advisories]`) | `api.github.com`; with `packagist = true` also `repo.packagist.org` | Get advisories for applications that Trivy does not know. |
 | Semaphore (`semaphore.url`, with a status token) | your Semaphore host | Read the template list (playbook check, update coverage). With `semaphore.enabled = true` it also starts tasks. |
-| Update coverage (`[update_coverage]`) | your Semaphore host; the host of `file_url` if you set it | Read the update inventory. |
+| Update coverage (`[update_coverage]`) | your Semaphore host and the host of `file_url` if you set it; or, with `git_inventories`, only the host of `[playbook_repo] api_url` | Read the update inventory. |
 | Playbook repository (`[playbook_repo]`) | the host of `api_url` (your Forgejo or Gitea) | Read the playbook files. |
 | Local AI (`[llm]`) | the host of `llm.url`. The default is `http://127.0.0.1:8086`, the same machine. | Add display text and ask questions about CVEs. |
 
@@ -807,7 +807,7 @@ Why: these features are off by default. Each one adds an outbound connection (se
 
 Why: it finds hosts that PatchSight scans but the automatic OS update job never reaches (a stale inventory, or a `--limit` that leaves them out).
 
-- PatchSight reads the update template and its inventory from Semaphore with the read-only status token.
+- PatchSight reads the update template and its inventory from Semaphore with the read-only status token. Or, with `git_inventories`, it reads the inventory files from the Git repository of `[playbook_repo]` (read only) and does not connect to Semaphore. Use the Git source when Semaphore is in a network that PatchSight cannot reach. `git_limit` is the `--limit` pattern of the update playbook.
 - It parses the Ansible inventory (INI and YAML, `[a:b]` ranges, `:children`, `ansible_host`). It applies `--limit` or `-l` (host and group names, `all`, `!x`, `&x`, separated by comma or colon).
 - It matches the hosts by name. Short name against FQDN, case-insensitive. Or by Zabbix name, or by any known IP. When both names have a domain, the domains must be the same: an inventory entry `db.example.org` does not cover the host `db.other.example`.
 - Inventories of type `file` need `update_coverage.file_url` (with `{path}`). They can use a read token file.
@@ -1124,9 +1124,18 @@ PatchSight keeps derived tables (counts, sort data, host summaries, history). Th
 |---|---|---|
 | `history` | the history tables | at start and once a day (only with `[history] enabled`) |
 | `rollups` | the host summaries of the host list | 10 minutes after the start, then once a day (about 0.1 s) |
-| `aggregates` | the derived tables of `/vulns` (counts, sort data, first-seen dates) | 10 minutes after the start, then once a week from 03:00 UTC |
+| `aggregates` | the derived tables of `/vulns` (counts, sort data, first-seen dates) | at a start that applied a migration; otherwise in the 03:xx UTC hour, in a week in which it has not finished yet |
 
 The `aggregates` check rebuilds the tables in a write transaction and rolls it back. That takes 14 s on a fleet like the lab (40,000 findings), 18 s at 60,000 and about 3 minutes at 300,000 findings, and it would block every other write. So PatchSight runs it on a private copy of the database, made from the read side with `VACUUM INTO`. The copy is in the directory of the database file and is removed at the end. Keep free space of the size of the database there.
+
+PatchSight stores the time and the result of the last `aggregates` run in the database (`history_state`, key `check_run:aggregates`). PatchSight stores "running" before the copy starts. A restart without a migration does not run the check. The stored run decides:
+
+- Passed in this UTC week: the check waits for next week.
+- Found differences in this UTC week: the check does not run again this week. The restart shows the differences again (banner, status API, `patchsight doctor`). The details are in the log of that run.
+- Still "running" in this UTC week: the last run did not finish (crash or OOM). The check does not run again this week, to avoid a crash loop. It shows as not ok.
+- No run, an older run, "running" from an older week, skipped or could not run: the check is due. It runs in the next 03:xx UTC hour, never at another time of day. This also holds after a restore from an old backup.
+
+If the disk has too little free space, the check is skipped and stored as "skipped", not as "passed". PatchSight tries again every day in the 03:xx UTC hour. Before each run, PatchSight removes old copies of a dead process. `patchsight doctor` shows this in the line `consistency` (WARN: skipped, found differences, could not run, did not finish, or no finished run for more than 8 days). A check that found differences does not run again in the same week: after a repair, run `patchsight -verify` to check the result at once.
 
 A failed check has three signs:
 
@@ -1142,7 +1151,7 @@ The command reads the default config file (`-config` names another one). With `-
 
 ### The kill switch
 
-The kill switch is the file `/data/KILL`. If the file exists, PatchSight does not start tasks. This is a V2 function. In V1 PatchSight starts nothing, so the switch changes nothing. You need no restart to use it.
+The kill switch is the file `/data/KILL`. If the file exists, PatchSight starts no task. With Semaphore off (the default), PatchSight starts no task anyway, so the switch changes nothing. You need no restart to use it.
 
 1. To turn it on, create the file with a throwaway container:
 
@@ -1286,7 +1295,7 @@ Run `patchsight doctor` (see INSTALL.md, "Check the install"). Two groups of lin
 To skip a host that you keep off, do nothing: it shows as offline. To skip a host that runs, add its name to
 `[cryptography] exclude` (docs/CONFIG.md).
 
-**The feed lines.** `feed-exploit` (KEV and EPSS), `feed-vendor` (Debian, Red Hat, Ubuntu), `feed-arch` (Arch Security Tracker) and `feed-firmware`.
+**The feed lines.** `feed-exploit` (KEV and EPSS), `feed-vendor` (Debian, Red Hat, Ubuntu), `feed-arch` (Arch Security Tracker), `feed-vex` (VEX repositories), `feed-coverage-git` (update coverage read from Git) and `feed-firmware`.
 
 - The doctor reads the refresh state in the database. It makes no network call.
 - OK: the last fetch worked, and it is not older than 2 times `refresh`.
@@ -1307,6 +1316,9 @@ To skip a host that you keep off, do nothing: it shows as offline. To skip a hos
   are HTTP 404. An answer with no verdict rows (for example a fix that is already released) is not a 404.
   Answers stored before this check existed have no recorded type. The doctor does not count them. The base URL may be wrong. Check `[vendor] redhat_url` or `ubuntu_url`.
 - `feed-arch` is a WARN until the first fetch worked, also when no Arch Linux host exists. Open outbound HTTPS to `security.archlinux.org`.
+- `feed-coverage-git` shows only with `[update_coverage] git_inventories`. It is a WARN until the first read of the inventory files worked, when the last good read is older than 2 times `[update_coverage] refresh`, or when the last read failed. The text of the error names the file and the reason (for example HTTP 404: wrong path, branch or repository; HTTP 403: the read token cannot read the repository). While it is a WARN, every host shows "unknown" in the update coverage column, never "covered". Open outbound HTTPS to the host of `[playbook_repo] api_url`.
+- `feed-vex` is a WARN until the first download worked, when the last download is older than 2 times `[vex] refresh`, or when the last try failed. Open outbound HTTPS to the host of `[vex] repo_urls`. Until the first download works, the maintainer VEX statements of repositories are not applied.
+- `digest` is a WARN while a send of the weekly digest keeps failing in the current week, and for 2 weeks after a week with no digest sent. Check the mail server or the Matrix homeserver. The job retries with a growing wait (at most 6 hours) until the week ends (docs/CONFIG.md, `[notify.digest]`).
 - `not configured`: the feed URL is empty (or `[firmware] enabled = false`). This is OK.
 - `feed-firmware` has no outbound host. The hosts send the data in the Zabbix item `patchsight.firmware`. The line
   is a WARN when the newest host data is older than `[firmware] agent_max_age`.
@@ -1372,6 +1384,15 @@ Run `docker compose ... logs oauth2-proxy`.
   - Anything else is the stderr of Trivy.
   - The host page and `scan_state` show the failure. An error that mentions `tmp` means that the `/tmp` tmpfs was removed.
 - `image scan failed` or images "not scanned": only with `[images]`. It is not part of this deployment.
+
+### Memory on a small VM
+
+- A VM with 2 to 3 GB of RAM is enough for about 25 hosts. Give the VM no more swap than you accept.
+- PatchSight runs one Trivy process at a time. It needs about 0.6 GB. The first scan pass waits `scan_start_delay` (default `3m`) after a start.
+- The consistency check of the derived tables copies the database. It does this at a start only after a migration. Otherwise it runs once a week, in the 03:xx UTC hour. It needs free disk space of the size of the database and its WAL. When the space is too small, it skips the copy and logs a warning.
+- At each start and before each weekly check run, PatchSight removes `pw-verify-*` copies that a dead process left in the data directory. It removes only entries that have not changed for 30 minutes, because the old service can still run during a restart. `patchsight -verify` makes its copy in a folder `pw-cliverify-*`. The service removes such a folder after 24 hours.
+- The compose files set `memswap_limit` equal to `mem_limit`. A service over its limit is stopped and restarted. It does not swap. They also set `GOMEMLIMIT` for `patchsight` and `chatbot`. If you change `mem_limit`, change `GOMEMLIMIT` to about 70% of it.
+- The page cache matters too. The database file should fit in the RAM that is left after the containers.
 
 ### Volume permissions after a restore or a manual copy
 

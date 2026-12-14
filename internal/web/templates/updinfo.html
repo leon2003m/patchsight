@@ -1,0 +1,8 @@
+{{define "updchips"}}{{range .Chips}}<span class="chip {{.Class}}">{{.Label}}</span> {{end}}{{end}}
+{{define "updwhy"}}{{if .A.ByVersion}}<br><small>{{.A.Source}}</small>{{end}}{{range .A.SummaryLines}}<br><small>{{.}}</small>{{end}}
+<details class="more"><summary>Why</summary>
+<p><small>Labels: {{.A.Source}}.</small></p>
+<ul>{{range .A.Evidence}}<li><strong>{{.FlagText}}</strong> <small>({{.Source}}{{if .Version}}, release {{.Version}}{{end}})</small>{{if .Unverified}} <em>unverified: no quote from the release notes confirms this label</em>{{end}}{{range .Quotes}}<br><q>{{.}}</q>{{end}}</li>{{end}}</ul>
+{{if .A.NoNotes}}<p><small>No release notes: {{range $i, $v := .A.NoNotes}}{{if $i}}, {{end}}{{$v}}{{end}}.</small></p>{{end}}
+{{if not .A.ByVersion}}<p><small>The AI text is a help to read the release notes. It is never an action and it never lowers a security label that advisory data sets.</small></p>{{end}}
+</details>{{end}}

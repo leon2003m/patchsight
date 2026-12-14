@@ -17,11 +17,11 @@ func TestHostAptsUsableAndCandidates(t *testing.T) {
 		{Name: "bash", Current: "1", Candidate: "1.1"},
 	}
 	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{
-		{Name: "a", ZabbixID: "1", Upgradable: up},
-		{Name: "stale", ZabbixID: "2", Stale: []string{keyUpgradable}, Upgradable: up},
-		{Name: "trunc", ZabbixID: "3", Truncated: []string{keyUpgradable}},
-		{Name: "pkgstale", ZabbixID: "4", Stale: []string{keyPackages}},
-		{Name: "empty", ZabbixID: "5"}, // nothing to upgrade is data, not a gap
+		{Name: "a", ZabbixID: "1", PackagesAt: *e.clock, Upgradable: up},
+		{Name: "stale", ZabbixID: "2", PackagesAt: *e.clock, Stale: []string{keyUpgradable}, Upgradable: up},
+		{Name: "trunc", ZabbixID: "3", PackagesAt: *e.clock, Truncated: []string{keyUpgradable}},
+		{Name: "pkgstale", ZabbixID: "4", PackagesAt: *e.clock, Stale: []string{keyPackages}},
+		{Name: "empty", ZabbixID: "5", PackagesAt: *e.clock}, // nothing to upgrade is data, not a gap
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestHostAptScopedHidesOtherTenants(t *testing.T) {
 	e := newPropEnv(t)
 	ctx := context.Background()
 	if err := e.s.ReplaceSnapshot(ctx, []HostSnapshot{
-		{Name: "a", ZabbixID: "1", TenantID: "t1", Upgradable: []inventory.Upgradable{{Name: "curl", Current: "1", Candidate: "2"}}},
+		{Name: "a", ZabbixID: "1", PackagesAt: *e.clock, TenantID: "t1", Upgradable: []inventory.Upgradable{{Name: "curl", Current: "1", Candidate: "2"}}},
 	}); err != nil {
 		t.Fatal(err)
 	}

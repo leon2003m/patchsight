@@ -21,14 +21,14 @@ func cryptoFixture(t *testing.T) *Store {
 		return []inventory.Container{{Name: "app", ImageRef: "registry.example.test/app:1", ImageDigest: digest, State: "running", ScanRef: "registry.example.test/app@" + digest}}
 	}
 	err := s.ReplaceSnapshot(context.Background(), []HostSnapshot{
-		{Name: "host-a", ZabbixID: "1", TenantID: "t1", Lang: lang("pypi", "cryptography", "41.0.7"), ContainersKnown: true, Containers: ctrOn(digA),
+		{Name: "host-a", ZabbixID: "1", PackagesAt: time.Now(), TenantID: "t1", Lang: lang("pypi", "cryptography", "41.0.7"), ContainersKnown: true, Containers: ctrOn(digA),
 			Packages: []inventory.Package{pkg("libssl3", "3.0.11-1~deb12u2", "openssl"), pkg("openssl", "3.0.11-1~deb12u2", "openssl"), pkg("curl", "7.1", "curl")}},
-		{Name: "host-b", ZabbixID: "2", TenantID: "t1", Lang: lang("npm", "node-forge", "1.3.1"),
+		{Name: "host-b", ZabbixID: "2", PackagesAt: time.Now(), TenantID: "t1", Lang: lang("npm", "node-forge", "1.3.1"),
 			Packages: []inventory.Package{pkg("libssl3", "3.0.13-1~deb12u1", "openssl"), pkg("libgnutls30", "3.7.9-2", "gnutls28"), pkg("openssh-server", "1:9.2p1-2", "openssh")}},
-		{Name: "host-c", ZabbixID: "3", TenantID: "t2", Lang: lang("pypi", "pyOpenSSL", "23.2.0"), ContainersKnown: true, Containers: ctrOn(digB),
+		{Name: "host-c", ZabbixID: "3", PackagesAt: time.Now(), TenantID: "t2", Lang: lang("pypi", "pyOpenSSL", "23.2.0"), ContainersKnown: true, Containers: ctrOn(digB),
 			Packages: []inventory.Package{pkg("libssl3", "3.0.11-1~deb12u2", "openssl"), pkg("libssl-dev", "3.0.11-1~deb12u2", "openssl")}},
 		// stale list: counted, not read
-		{Name: "host-d", ZabbixID: "4", TenantID: "t1", Stale: []string{keyPackages}, Packages: []inventory.Package{pkg("libssl3", "1.1.1", "openssl")}},
+		{Name: "host-d", ZabbixID: "4", PackagesAt: time.Now(), TenantID: "t1", Stale: []string{keyPackages}, Packages: []inventory.Package{pkg("libssl3", "1.1.1", "openssl")}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -239,7 +239,7 @@ func TestCryptoLibrariesLockfileEcosystems(t *testing.T) {
 	lp := func(eco, name, ver string) inventory.LangPackage {
 		return inventory.LangPackage{Ecosystem: eco, Name: name, Version: ver, Path: "/srv/x", Count: 1}
 	}
-	err := s.ReplaceSnapshot(ctx, []HostSnapshot{{Name: "host-a", ZabbixID: "1", TenantID: "t1",
+	err := s.ReplaceSnapshot(ctx, []HostSnapshot{{Name: "host-a", ZabbixID: "1", PackagesAt: time.Now(), TenantID: "t1",
 		Packages: []inventory.Package{pkg("curl", "7.1", "curl")},
 		Lang: &inventory.LangScan{GeneratedAt: time.Now().UTC(), Packages: []inventory.LangPackage{
 			lp("cargo", "ring", "0.17.5"), lp("cargo", "rustls", "0.21.0"), lp("cargo", "openssl", "0.10.60"), lp("cargo", "serde", "1.0.1"),

@@ -67,10 +67,39 @@ type Source interface {
 	GetInventory(ctx context.Context, id int) (semaphore.InventoryDef, error)
 }
 
+// GitReader reads one file of the Ansible repository, read only
+// (*playbookrepo.Checker). path is relative to the repository root. The errors
+// must carry no URL and no token.
+type GitReader interface {
+	RawFile(ctx context.Context, path string, limit int64) ([]byte, error)
+}
+
+// Status is the state of the last refresh, for the diagnostics.
+type Status struct {
+	// Mode is "git" or "semaphore": where the update job's inventory comes from.
+	Mode      string
+	Attempted bool
+	LastOK    time.Time // zero = never
+	LastTry   time.Time
+	Err       string // reason of the last failure, "" = the last try worked
+}
+
 // Options configures a Checker.
 type Options struct {
+	// Source and TemplateID: the Semaphore way (read the update template and its
+	// inventory). Exactly one of Source and Git must be set.
 	Source     Source
 	TemplateID int
+	// Git, GitInventories and GitLimit: the Git way, with no Semaphore at all.
+	// GitInventories are the inventory files (relative repository paths, all
+	// merged); GitLimit is the host pattern the update playbook runs with
+	// ("" = every host of the inventories).
+	Git            GitReader
+	GitInventories []string
+	GitLimit       string
+	// Report (optional) is called after every refresh with its result; errText
+	// is "" when it worked. The text is safe to store and to show.
+	Report func(ctx context.Context, errText string)
 	// FileURL is the URL template for file inventories; "{path}" is replaced
 	// by the inventory's path in the repository. Empty = file inventories
 	// are "unknown".
@@ -97,6 +126,7 @@ type Checker struct {
 type snapshot struct {
 	at      time.Time
 	checked bool
+	lastOK  time.Time
 	err     string // non-empty: nothing could be decided
 	covered map[string]bool
 	all     *Inventory
@@ -134,8 +164,15 @@ const maxLoggedHosts = 50
 func (c *Checker) Refresh(ctx context.Context) {
 	s := c.compute(ctx)
 	c.mu.Lock()
+	s.lastOK = c.st.lastOK
+	if s.err == "" {
+		s.lastOK = s.at
+	}
 	c.st = s
 	c.mu.Unlock()
+	if c.o.Report != nil {
+		c.o.Report(ctx, s.err)
+	}
 	if s.err != "" {
 		c.o.Log.Warn("update coverage: refresh failed, all hosts unknown", "reason", s.err)
 		c.logCounts(ctx)
@@ -177,46 +214,32 @@ func (c *Checker) compute(ctx context.Context) snapshot {
 		s.err = fmt.Sprintf(format, a...)
 		return s
 	}
-	tpl, err := c.o.Source.GetTemplate(ctx, c.o.TemplateID)
-	if err != nil {
-		return fail("reading the update template: %s", errText(err))
+	var parts []part
+	var limit string
+	var err error
+	if c.o.Git != nil {
+		parts, limit, err = c.gitParts(ctx)
+	} else {
+		parts, limit, err = c.semaphoreParts(ctx)
 	}
-	if tpl.InventoryID <= 0 {
-		return fail("the update template has no inventory")
-	}
-	limit, _, err := LimitFromArgs(tpl.Arguments)
 	if err != nil {
 		return fail("%s", errText(err))
 	}
-	invDef, err := c.o.Source.GetInventory(ctx, tpl.InventoryID)
-	if err != nil {
-		return fail("reading the inventory: %s", errText(err))
-	}
-	var text string
-	yamlFmt := false
-	switch invDef.Type {
-	case "static":
-		text = invDef.Inventory
-	case "static-yaml":
-		text, yamlFmt = invDef.Inventory, true
-	case "file":
-		text, err = c.fetchFile(ctx, invDef.Inventory)
-		if err != nil {
-			return fail("fetching the file inventory: %s", errText(err))
+	inv := newInventory()
+	for _, p := range parts {
+		var one *Inventory
+		var perr error
+		if p.yaml {
+			one, perr = ParseYAML(p.text)
+		} else {
+			one, perr = ParseINI(p.text)
 		}
-		lp := strings.ToLower(invDef.Inventory)
-		yamlFmt = strings.HasSuffix(lp, ".yml") || strings.HasSuffix(lp, ".yaml")
-	default:
-		return fail("inventory type %q is not supported", safeToken(invDef.Type))
-	}
-	var inv *Inventory
-	if yamlFmt {
-		inv, err = ParseYAML(text)
-	} else {
-		inv, err = ParseINI(text)
-	}
-	if err != nil {
-		return fail("inventory not understood: %s", errText(err))
+		if perr != nil {
+			return fail("inventory not understood: %s", errText(perr))
+		}
+		if merr := inv.merge(one); merr != nil {
+			return fail("inventory not understood: %s", errText(merr))
+		}
 	}
 	cov, err := ApplyLimit(inv, limit)
 	if err != nil {
@@ -230,6 +253,114 @@ func (c *Checker) compute(ctx context.Context) snapshot {
 		}
 	}
 	return s
+}
+
+// part is the text of one inventory and whether it is YAML (else INI).
+type part struct {
+	text string
+	yaml bool
+}
+
+// semaphoreParts reads the update template and its inventory from Semaphore.
+func (c *Checker) semaphoreParts(ctx context.Context) ([]part, string, error) {
+	if c.o.Source == nil {
+		return nil, "", errors.New("no update coverage source is configured")
+	}
+	tpl, err := c.o.Source.GetTemplate(ctx, c.o.TemplateID)
+	if err != nil {
+		return nil, "", fmt.Errorf("reading the update template: %s", errText(err))
+	}
+	if tpl.InventoryID <= 0 {
+		return nil, "", errors.New("the update template has no inventory")
+	}
+	limit, _, err := LimitFromArgs(tpl.Arguments)
+	if err != nil {
+		return nil, "", err
+	}
+	invDef, err := c.o.Source.GetInventory(ctx, tpl.InventoryID)
+	if err != nil {
+		return nil, "", fmt.Errorf("reading the inventory: %s", errText(err))
+	}
+	switch invDef.Type {
+	case "static":
+		return []part{{invDef.Inventory, false}}, limit, nil
+	case "static-yaml":
+		return []part{{invDef.Inventory, true}}, limit, nil
+	case "file":
+		text, err := c.fetchFile(ctx, invDef.Inventory)
+		if err != nil {
+			return nil, "", fmt.Errorf("fetching the file inventory: %s", errText(err))
+		}
+		return []part{{text, isYAMLPath(invDef.Inventory)}}, limit, nil
+	}
+	return nil, "", fmt.Errorf("inventory type %q is not supported", safeToken(invDef.Type))
+}
+
+// gitParts reads the configured inventory files from the repository (read
+// only). Any file that cannot be read makes the whole answer "unknown": a
+// partial inventory could wrongly report a host as not covered or covered.
+func (c *Checker) gitParts(ctx context.Context) ([]part, string, error) {
+	if len(c.o.GitInventories) == 0 {
+		return nil, "", errors.New("no inventory file is configured (update_coverage.git_inventories)")
+	}
+	limit := strings.TrimSpace(c.o.GitLimit)
+	if err := ValidLimit(limit); err != nil {
+		return nil, "", fmt.Errorf("update_coverage.git_limit: %w", err)
+	}
+	var parts []part
+	for _, path := range c.o.GitInventories {
+		if !ValidRepoPath(path) {
+			return nil, "", fmt.Errorf("unacceptable inventory path %q", safeToken(path))
+		}
+		b, err := c.o.Git.RawFile(ctx, path, maxInventoryBytes)
+		if err != nil {
+			return nil, "", fmt.Errorf("reading inventory file %s from the repository: %s", path, errText(err))
+		}
+		parts = append(parts, part{string(b), isYAMLPath(path)})
+	}
+	return parts, limit, nil
+}
+
+func isYAMLPath(p string) bool {
+	lp := strings.ToLower(p)
+	return strings.HasSuffix(lp, ".yml") || strings.HasSuffix(lp, ".yaml")
+}
+
+// ValidRepoPath reports whether p is an acceptable inventory path inside the
+// repository: relative, no "..", no query, fragment or backslash.
+func ValidRepoPath(p string) bool {
+	if p == "" || len(p) > 255 || strings.Contains(p, "..") || strings.HasPrefix(p, "/") || strings.HasSuffix(p, "/") ||
+		strings.ContainsAny(p, "?#\\") || strings.Contains(p, "//") {
+		return false
+	}
+	for _, r := range p {
+		if r < 33 || r > 126 {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidLimit reports whether a host pattern is one ApplyLimit understands
+// ("" = every host).
+func ValidLimit(limit string) error {
+	if strings.TrimSpace(limit) == "" {
+		return nil
+	}
+	_, err := ApplyLimit(newInventory(), limit)
+	return err
+}
+
+// Status returns the state of the last refresh. It never does I/O.
+func (c *Checker) Status() Status {
+	c.mu.RLock()
+	s := c.st
+	c.mu.RUnlock()
+	mode := "semaphore"
+	if c.o.Git != nil {
+		mode = "git"
+	}
+	return Status{Mode: mode, Attempted: s.checked, LastOK: s.lastOK, LastTry: s.at, Err: s.err}
 }
 
 func (c *Checker) fetchFile(ctx context.Context, path string) (string, error) {

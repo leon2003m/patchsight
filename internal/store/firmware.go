@@ -71,7 +71,7 @@ type FirmwareSort struct {
 type FirmwareCover struct {
 	Hosts      int // all hosts in scope
 	Reporting  int // hosts with current firmware data
-	Virtual    int // virtual machines (no firmware, not flagged)
+	Virtual    int // virtual machines (report no firmware, not flagged)
 	NotCovered int // no item, item unusable or data too old
 }
 
@@ -310,6 +310,8 @@ func (so FirmwareSort) order() string {
 func (s *Store) ListFirmware(ctx context.Context, sc Scope, f FirmwareFilter, so FirmwareSort, pg CryptoPage) (CryptoRowsPage[FirmwareRow], error) {
 	a := f.build(sc)
 	a.raw(`i.host IN (SELECT host FROM firmware_hosts WHERE status='ok')`)
+	// only hosts of the inventory, like FirmwareCoverage: the header count and the rows are the same hosts
+	a.raw(`i.host IN (SELECT name FROM hosts)`)
 	return cryptoPage(ctx, s, "firmware_items i", firmwareCols, so.order(), a, pg, scanFirmwareRow)
 }
 

@@ -28,13 +28,24 @@ func (s *Server) Routes() []Route {
 		{http.MethodGet, "/hosts/{name}/facts", RoleViewer, s.handleHostFacts},
 		{http.MethodGet, "/hosts/{name}/history", RoleViewer, s.handleHostHistory},
 		{http.MethodGet, "/hosts/{name}/report", RoleViewer, s.handleHostReport},
+		{http.MethodGet, "/fix", RoleViewer, s.handleFix},
+		{http.MethodGet, "/fix/kev", RoleViewer, s.handleFixKEV},
 		{http.MethodGet, "/vulns", RoleViewer, s.handleVulns},
 		{http.MethodGet, "/cves/{id}", RoleViewer, s.handleCVE},
+		{http.MethodGet, "/cves/{id}/hosts", RoleViewer, cveSectionRedirect("affected")},
+		{http.MethodGet, "/cves/{id}/timeline", RoleViewer, s.handleCVETimeline},
+		{http.MethodGet, "/cves/{id}/assessment", RoleViewer, cveSectionRedirect("assessments")},
 		{http.MethodGet, "/packages", RoleViewer, s.handlePackages},
 		{http.MethodGet, "/package", RoleViewer, s.handlePackageDetail},
+		{http.MethodGet, "/package/history", RoleViewer, s.handlePackageHistory},
 		{http.MethodGet, "/containers", RoleViewer, s.handleContainers},
 		{http.MethodGet, "/images/{digest}", RoleViewer, s.handleImage},
+		{http.MethodGet, "/unmanaged", RoleViewer, s.handleUnmanaged},
+		{http.MethodGet, "/app-updates", RoleViewer, s.handleAppUpdates},
 		{http.MethodGet, "/sources", RoleViewer, s.handleSources},
+		{http.MethodGet, "/whats-new", RoleViewer, s.handleWhatsNew},
+		// The only POST for viewers: it stores a display preference of the caller's browser (a cookie).
+		{http.MethodPost, "/whats-new/seen", RoleViewer, s.handleWhatsNewSeen},
 		{http.MethodGet, "/sources/{origin}", RoleViewer, s.handleSource},
 		{http.MethodGet, "/history", RoleViewer, s.handleHistoryOverview},
 		{http.MethodGet, "/history/package", RoleViewer, s.handleHistoryPackage},
@@ -51,8 +62,10 @@ func (s *Server) Routes() []Route {
 		// Contextual assessment: independent of the approvals switch (it starts nothing).
 		{http.MethodGet, "/hosts/{name}/assess", RoleViewer, s.handleAssess},
 		{http.MethodPost, "/hosts/{name}/assess", RoleAdmin, s.handleAssessSave},
+		{http.MethodPost, "/hosts/{name}/purge", RoleAdmin, s.handlePurgeHost},
 		{http.MethodPost, "/hosts/{name}/facts", RoleAdmin, s.handleFact},
 		{http.MethodPost, "/hosts/{name}/apps/repo", RoleAdmin, s.handleAppRepo},
+		{http.MethodPost, "/hosts/{name}/main-software", RoleAdmin, s.handleMainSoftware},
 		// Confirmed unmanaged software: product and version of a path outside the package manager.
 		{http.MethodGet, "/hosts/{name}/confirm", RoleAdmin, s.handleConfirmForm},
 		{http.MethodPost, "/hosts/{name}/confirm", RoleAdmin, s.handleConfirmSave},
@@ -87,9 +100,11 @@ func (s *Server) Routes() []Route {
 				Route{http.MethodPost, "/firmware/matching/remove", RoleAdmin, s.handleFirmwareMatchingRemove})
 		}
 	}
-	// The overdue list exists only when [sla] is on.
+	// The overdue tab of To fix exists only when [sla] is on; the old /overdue URL redirects to it.
 	if s.sla != nil {
-		rs = append(rs, Route{http.MethodGet, "/overdue", RoleViewer, s.handleOverdue})
+		rs = append(rs,
+			Route{http.MethodGet, "/fix/overdue", RoleViewer, s.handleOverdue},
+			Route{http.MethodGet, "/overdue", RoleViewer, handleOverdueOld})
 	}
 	// External assets exist only when assets_file is set.
 	if s.assets {

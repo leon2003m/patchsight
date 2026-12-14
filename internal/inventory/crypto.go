@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	"unicode/utf8"
 )
 
 // Limits of the patchsight.crypto.host item (the agent script keeps well below them).
@@ -14,6 +15,11 @@ const (
 	MaxCryptoCertFiles = 100
 	MaxCryptoList      = 300
 	maxCryptoString    = 512
+	// MaxCryptoSANs is how many subject alternative names of a certificate are kept (the network
+	// probe keeps the same number). Further names only trim descriptive text, never a finding.
+	MaxCryptoSANs = 5
+	// maxCryptoShortList caps the descriptive lists a host can make long (untested versions, notes).
+	maxCryptoShortList = 16
 	// CryptoFormat is the only format version the parser reads.
 	CryptoFormat = 1
 )
@@ -163,9 +169,11 @@ func (c *CryptoScan) check() error {
 // clip cuts every free text to a safe length.
 func (c *CryptoScan) clip() {
 	cut := func(s *string) {
-		if len(*s) > maxCryptoString {
-			*s = (*s)[:maxCryptoString]
+		v := printable(*s)
+		if len(v) > maxCryptoString {
+			v = cutRunes(v, maxCryptoString)
 		}
+		*s = v
 	}
 	cutAll := func(l []string) {
 		for i := range l {
@@ -178,9 +186,10 @@ func (c *CryptoScan) clip() {
 		cut(&c.OpenSSL.Settings[i].K)
 		cut(&c.OpenSSL.Settings[i].V)
 	}
-	for _, l := range [][]string{c.SSH.Kex, c.SSH.Ciphers, c.SSH.MACs, c.SSH.HostKeyAlgorithms, c.SSH.PubkeyAcceptedAlgorithms, c.Errors, c.TLS.UntestedVersions} {
+	for _, l := range [][]string{c.SSH.Kex, c.SSH.Ciphers, c.SSH.MACs, c.SSH.HostKeyAlgorithms, c.SSH.PubkeyAcceptedAlgorithms, c.Errors} {
 		cutAll(l)
 	}
+	c.TLS.UntestedVersions = shortList(c.TLS.UntestedVersions, cut)
 	for i := range c.SSH.HostKeys {
 		cut(&c.SSH.HostKeys[i].Type)
 		cut(&c.SSH.HostKeys[i].Fingerprint)
@@ -188,6 +197,9 @@ func (c *CryptoScan) clip() {
 	clipCert := func(k *CryptoCert) {
 		for _, s := range []*string{&k.Alg, &k.Curve, &k.SigAlg, &k.Fingerprint, &k.Subject, &k.Issuer, &k.NotAfter} {
 			cut(s)
+		}
+		if len(k.SANs) > MaxCryptoSANs {
+			k.SANs = k.SANs[:MaxCryptoSANs]
 		}
 		cutAll(k.SANs)
 	}
@@ -199,7 +211,7 @@ func (c *CryptoScan) clip() {
 		cut(&p.Reason)
 		cutAll(p.Versions)
 		cutAll(p.Groups)
-		cutAll(p.Notes)
+		p.Notes = shortList(p.Notes, cut)
 		for j := range p.Suites {
 			cut(&p.Suites[j].Version)
 			cut(&p.Suites[j].Name)
@@ -213,4 +225,37 @@ func (c *CryptoScan) clip() {
 		cut(&c.CertFiles[i].Path)
 		clipCert(&c.CertFiles[i].Cert)
 	}
+}
+
+// shortList cleans a list that only holds descriptive text: empty entries and duplicates go, at most
+// maxCryptoShortList entries stay. It never touches a list that carries a verdict.
+func shortList(l []string, cut func(*string)) []string {
+	if len(l) == 0 {
+		return l
+	}
+	out := make([]string, 0, min(len(l), maxCryptoShortList))
+	seen := make(map[string]bool, maxCryptoShortList)
+	for i := range l {
+		if len(out) >= maxCryptoShortList {
+			break
+		}
+		cut(&l[i])
+		if l[i] == "" || seen[l[i]] {
+			continue
+		}
+		seen[l[i]] = true
+		out = append(out, l[i])
+	}
+	return out
+}
+
+// cutRunes cuts s to at most n bytes on a rune boundary.
+func cutRunes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

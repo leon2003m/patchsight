@@ -410,7 +410,7 @@ func (s *Store) aggsOf(ctx context.Context, f CombinedFilter, src baseSource, id
 // of the filter. all is the live aggregation when the source is live (so the
 // headline can reuse it). ov is the overlay of the exception CVEs over all (live source only), which the headline
 // reuses when it reads the same filter.
-func (s *Store) pageAggs(ctx context.Context, f CombinedFilter, src baseSource, exc []excRow, spec CVESpec) (page []*cveAgg, total int, all, ov map[string]*cveAgg, err error) {
+func (s *Store) pageAggs(ctx context.Context, f CombinedFilter, src baseSource, exc []excRow, spec CVESpec, hb *hdrBody) (page []*cveAgg, total int, all, ov map[string]*cveAgg, err error) {
 	ids := excVulns(exc)
 	need := spec.Offset + spec.Limit
 	if src.none || src.live || src.mat {
@@ -440,21 +440,32 @@ func (s *Store) pageAggs(ctx context.Context, f CombinedFilter, src baseSource, 
 		if err := s.fillSortKeys(ctx, f, spec, merged); err != nil {
 			return nil, 0, nil, nil, err
 		}
+		if spec.KEVOnly {
+			merged = slices.DeleteFunc(merged, func(a *cveAgg) bool { return !a.KEV })
+		}
 		total = len(merged)
 		merged = topAggs(merged, need, func(a, b *cveAgg) int { return cmpAgg(spec, a, b) })
 		return cut(merged, spec.Offset, need), total, all, res, nil
 	}
-	base, err := s.summaryAggs(ctx, src, ids)
-	if err != nil {
-		return nil, 0, nil, nil, err
-	}
-	res, err := s.overlay(ctx, f, false, base, exc)
-	if err != nil {
-		return nil, 0, nil, nil, err
+	// the overlay of the exception CVEs does not depend on the sort or the page: the stored header keeps it
+	res := hb.ovCopy()
+	if res == nil {
+		base, err := s.summaryAggs(ctx, src, ids)
+		if err != nil {
+			return nil, 0, nil, nil, err
+		}
+		if res, err = s.overlay(ctx, f, false, base, exc); err != nil {
+			return nil, 0, nil, nil, err
+		}
+		hb.ovPut(res)
 	}
 	ij, _ := json.Marshal(ids)
 	var n int
-	if err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM cve_agg s WHERE s.sc=?1 AND s.vuln_id NOT IN (SELECT value FROM json_each(?2))`,
+	kevCond := ""
+	if spec.KEVOnly {
+		kevCond = ` AND s.kev=1`
+	}
+	if err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM cve_agg s WHERE s.sc=?1 AND s.vuln_id NOT IN (SELECT value FROM json_each(?2))`+kevCond,
 		src.scopes[0], string(ij)).Scan(&n); err != nil {
 		return nil, 0, nil, nil, err
 	}
@@ -464,14 +475,14 @@ func (s *Store) pageAggs(ctx context.Context, f CombinedFilter, src baseSource, 
 	// res row that belongs before the fetched rows is never inside the page).
 	e := 0
 	for _, a := range res {
-		if a.N > 0 {
+		if a.N > 0 && (!spec.KEVOnly || a.KEV) {
 			e++
 		}
 	}
 	skip := max(0, spec.Offset-e)
 	var rows []cveAgg
 	if need > 0 {
-		if rows, err = queryAll(ctx, s.q(), `SELECT `+aggCols+` FROM cve_agg s WHERE s.sc=?1 AND s.vuln_id NOT IN (SELECT value FROM json_each(?2))`+
+		if rows, err = queryAll(ctx, s.q(), `SELECT `+aggCols+` FROM cve_agg s WHERE s.sc=?1 AND s.vuln_id NOT IN (SELECT value FROM json_each(?2))`+kevCond+
 			summaryOrderSQL(spec)+` LIMIT `+itoa(need-skip)+` OFFSET `+itoa(skip), scanAgg, src.scopes[0], string(ij)); err != nil {
 			return nil, 0, nil, nil, err
 		}
@@ -481,7 +492,7 @@ func (s *Store) pageAggs(ctx context.Context, f CombinedFilter, src baseSource, 
 		merged = append(merged, &rows[i])
 	}
 	for _, a := range res {
-		if a.N > 0 {
+		if a.N > 0 && (!spec.KEVOnly || a.KEV) {
 			merged = append(merged, a)
 			n++
 		}
@@ -637,6 +648,16 @@ func (s *Store) listVulns(ctx context.Context, sc Scope, f CombinedFilter, cveVi
 		gl.Combined.Findings = nil
 		return gl, l, err
 	}
+	// The stored header (header_store.go) answers the numbers above the tables of the default view.
+	var hb *hdrBody
+	if !spec.noHdr && !spec.KEVOnly && hdrDefault(f) { // the KEV tab counts KEV CVEs only
+		hb = s.loadHeader(ctx, sc)
+	}
+	if hb != nil && spec.HeaderOnly {
+		if fn, ok := hb.funnelFor(spec.Funnel); ok {
+			return CVEGroupList{CVEs: hb.CVEs, Findings: hb.Findings, ActNow: hb.ActNow, Funnel: fn, EPSSFloor: s.thirdEPSSFloor(), KEVData: hb.KEV, EPSSData: hb.EPSS}, CombinedList{}, nil
+		}
+	}
 	var comb CombinedList
 	var exc []excRow
 	var err error
@@ -652,9 +673,32 @@ func (s *Store) listVulns(ctx context.Context, sc Scope, f CombinedFilter, cveVi
 	// The funnel ignores the search text and the flag filters, so its exception rows are another read than the
 	// rows of the page. It does not wait for the page rows: it starts with the request (section 27).
 	fx := s.startFunnelExc(ctx, sc, f)
-	f.early = func(ef CombinedFilter, ex []excRow) { hdr = s.startHeader(ctx, sc, ef, ex, rowSpec, fx) }
+	f.early = func(ef CombinedFilter, ex []excRow) { hdr = s.startHeader(ctx, sc, ef, ex, rowSpec, fx, hb) }
 	if cveView {
-		comb, exc, f, err = s.listCombinedPage(ctx, sc, f, 0, 0)
+		// The CVE view reads no rows of the list, only the counts and the exception rows. For the default view they are
+		// kept for the row of the stored header (header_store.go): the pass is made once for each state of the inputs.
+		var kept *hdrExc
+		if hb != nil && s.hdr != nil {
+			kept = s.hdr.excFor(hb)
+		}
+		if kept != nil {
+			comb, exc, f = kept.comb, kept.exc, kept.f
+			f.cache = &rowCache{}
+			f.early = nil
+			hb.kept, hb.st = kept, s.hdr
+		} else {
+			var k *hdrExc
+			if hb != nil && s.hdr != nil {
+				k = &hdrExc{} // set before the header goroutines start (the early hook); filled and kept below
+				hb.kept, hb.st = k, s.hdr
+			}
+			comb, exc, f, err = s.listCombinedPage(ctx, sc, f, 0, 0)
+			if err == nil && k != nil {
+				k.comb, k.exc, k.f = comb, exc, f
+				k.f.cache, k.f.early = nil, nil
+				s.hdr.keepExc(hb, k)
+			}
+		}
 	} else {
 		comb, exc, f, err = s.listCombinedPage(ctx, sc, f, spec.Offset, spec.Limit)
 	}
@@ -672,7 +716,7 @@ func (s *Store) listVulns(ctx context.Context, sc Scope, f CombinedFilter, cveVi
 		return CVEGroupList{}, CombinedList{}, err
 	}
 	if hdr == nil {
-		hdr = s.startHeader(ctx, sc, f, exc, rowSpec, fx)
+		hdr = s.startHeader(ctx, sc, f, exc, rowSpec, fx, hb)
 	}
 	rows := comb
 	comb.Findings = nil
@@ -681,6 +725,10 @@ func (s *Store) listVulns(ctx context.Context, sc Scope, f CombinedFilter, cveVi
 		return CVEGroupList{}, CombinedList{}, err
 	}
 	out.CVEs, out.Groups, out.Funnel, out.KEVData, out.EPSSData = hdr.total, hdr.groups, hdr.funnel, hdr.kevData, hdr.epssData
+	if hdr.act != nil {
+		out.ActNow = *hdr.act
+		return out, rows, nil
+	}
 	hero := &hdr.hero
 	out.ActNow = ActNowCounts{CVEs: hero.CVEs, Hosts: hdr.hosts, Severity: map[string]int{}, Findings: hero.Findings,
 		OSUpdate: hero.OS, Image: hero.Img, Manual: hero.Manual, NoFix: hero.NoFix}
@@ -738,6 +786,8 @@ type vulnsHeader struct {
 	hosts    int
 	kevData  bool
 	epssData bool
+	// act is the headline from the stored header (nil: hero and hosts hold it)
+	act *ActNowCounts
 }
 
 func (h *vulnsHeader) wait() error { return h.par.Wait() }
@@ -745,8 +795,22 @@ func (h *vulnsHeader) wait() error { return h.par.Wait() }
 // startHeader reads the CVE side of the page for the filter f (scope set) and the exception rows exc in
 // goroutines, and returns at once: the funnel, the act-now host count, and the CVE rows with the
 // headline. Inside a transaction (one connection) it reads them one after the other before it returns.
-func (s *Store) startHeader(ctx context.Context, sc Scope, f CombinedFilter, exc []excRow, spec CVESpec, fx *funnelExc) *vulnsHeader {
+func (s *Store) startHeader(ctx context.Context, sc Scope, f CombinedFilter, exc []excRow, spec CVESpec, fx *funnelExc, hb *hdrBody) *vulnsHeader {
 	h := &vulnsHeader{}
+	if hb != nil {
+		// the stored header: the headline, the counts and the funnel are read, not made; only the CVE rows of the page are
+		h.act, h.total, h.kevData, h.epssData = &hb.ActNow, hb.CVEs, hb.KEV, hb.EPSS
+		if fn, ok := hb.funnelFor(spec.Funnel); ok {
+			h.funnel = fn
+			if spec.Limit > 0 {
+				h.par.Go(func() error { return s.headerCVEs(ctx, sc, f, f, exc, spec, h, hb) })
+			}
+			if fx != nil {
+				_, _ = fx.wait()
+			}
+			return h
+		}
+	}
 	fan := s.canFan(3)
 	run := func(fn func() error) {
 		if fan {
@@ -758,19 +822,29 @@ func (s *Store) startHeader(ctx context.Context, sc Scope, f CombinedFilter, exc
 	// the headline reads the filter without the priority
 	hf := f
 	hf.Priority = ""
+	if spec.Lean {
+		if fx != nil { // the early read of the exception rows of the funnel is not needed: let it end
+			run(func() error { _, err := fx.wait(); return err })
+		}
+		run(func() error { return s.headerCVEs(ctx, sc, f, hf, exc, spec, h, nil) })
+		return h
+	}
 	run(func() (err error) {
 		if fx != nil {
 			fexc, err := fx.wait()
 			if err != nil {
 				return err
 			}
-			h.funnel, err = s.funnel(ctx, sc, f, fexc, true)
+			h.funnel, err = s.funnel(ctx, sc, f, fexc, true, spec.Funnel)
 			return err
 		}
-		h.funnel, err = s.funnel(ctx, sc, f, exc, funnelReusesExc(f))
+		h.funnel, err = s.funnel(ctx, sc, f, exc, funnelReusesExc(f), spec.Funnel)
 		return err
 	})
 	run(func() error {
+		if hb != nil {
+			return nil // the stored headline holds the host count
+		}
 		src, err := s.sourceFor(ctx, sc, hf)
 		if err != nil {
 			return err
@@ -782,21 +856,41 @@ func (s *Store) startHeader(ctx context.Context, sc Scope, f CombinedFilter, exc
 		h.hosts, err = s.actHosts(ctx, hf, src.none, exc, k)
 		return err
 	})
-	run(func() error { return s.headerCVEs(ctx, sc, f, hf, exc, spec, h) })
+	run(func() error {
+		if hb != nil && spec.Limit <= 0 {
+			return nil // no CVE rows are asked for
+		}
+		return s.headerCVEs(ctx, sc, f, hf, exc, spec, h, hb)
+	})
 	return h
 }
 
 // headerCVEs reads the CVE rows of the page, the CVE count and the headline.
-func (s *Store) headerCVEs(ctx context.Context, sc Scope, f, hf CombinedFilter, exc []excRow, spec CVESpec, h *vulnsHeader) error {
+func (s *Store) headerCVEs(ctx context.Context, sc Scope, f, hf CombinedFilter, exc []excRow, spec CVESpec, h *vulnsHeader, hb *hdrBody) error {
+	stored := hb != nil
 	src, err := s.sourceFor(ctx, sc, f)
 	if err != nil {
 		return err
 	}
-	page, total, all, ov, err := s.pageAggs(ctx, f, src, exc, spec)
+	page, total, all, ov, err := s.pageAggs(ctx, f, src, exc, spec, hb)
 	if err != nil {
 		return err
 	}
+	if stored { // the stored header holds the headline and the feed flags: only the CVE rows of the page are made
+		var err error
+		h.groups, err = s.fillGroups(ctx, f, exc, page)
+		return err
+	}
 	h.total = total
+	if spec.Lean {
+		var kn, en int
+		if err := s.q().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM kev), EXISTS (SELECT 1 FROM epss)`).Scan(&kn, &en); err != nil {
+			return err
+		}
+		h.kevData, h.epssData = kn == 1, en == 1
+		h.groups, err = s.fillGroups(ctx, f, exc, page)
+		return err
+	}
 	hsrc := src
 	if f.Priority != "" {
 		if hsrc, err = s.sourceFor(ctx, sc, hf); err != nil {

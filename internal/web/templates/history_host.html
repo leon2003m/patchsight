@@ -3,38 +3,51 @@
 {{with .HistHost}}
 <p><small>What changed on this host in a date range, and when each finding was opened or fixed. Every time is a window, never a point: a package change happened between two inventory refreshes, a finding appeared or disappeared between two scans. A gap in the inventory or the scans is shown as a gap and means <strong>unknown</strong>, never clean.{{if .Recording}} History is recorded since {{.Recording}}; rows marked backfilled were rebuilt later and are less precise.{{end}}</small></p>
 {{if .GoneNote}}<div class="note warn">{{.GoneNote}}</div>{{end}}
+{{if .Purge}}<details class="card fold" id="purge"><summary>Purge this host</summary>
+<p>Purge deletes all data of this host: its history, findings, assessments, facts, proposals and confirmations. You cannot undo this. The audit log keeps one entry with the counts of the deleted rows. Type the host name to confirm.</p>
+<form method="post" action="{{.Base}}/purge"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><label>Host name <input type="text" name="confirm_name" required autocomplete="off"></label> <button type="submit">Purge all data of this host</button></form>
+</details>{{end}}
 <form method="get" action="{{.Base}}/history" class="filter">{{range .Hidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<label>From <input type="text" inputmode="numeric" pattern="\d{4}-\d{2}-\d{2}" placeholder="yyyy-mm-dd" maxlength="10" size="10" title="Date as yyyy-mm-dd, for example 2026-11-23" name="from" value="{{.From}}"></label> <label>To <input type="text" inputmode="numeric" pattern="\d{4}-\d{2}-\d{2}" placeholder="yyyy-mm-dd" maxlength="10" size="10" title="Date as yyyy-mm-dd, for example 2026-11-23" name="to" value="{{.To}}"></label> <button type="submit">Show</button> <small>{{.RangeText}} (UTC, both days included)</small></form>
 
-<h2 id="open-days">Open at the same time, by severity</h2>
+<div class="seg subnav l2 hchips" role="group" aria-label="History sections">{{range .Tabs}}<a href="{{.URL}}"{{if .On}} class="on" aria-current="page"{{end}}>{{.Label}} <span class="tb">{{.Count}}</span></a>{{end}}</div>
+<details class="card fold hsec{{if eq .View "days"}} cur{{end}}" id="open-days" open><summary><h2>Open at the same time, by severity</h2></summary>
 {{if .DayTotal}}<div class="card chartcard"><div class="body">
 {{template "sevblock" .Sev}}
 <details class="how"><summary>How to read this chart</summary><div class="howbody"><p>Each point is one snapshot day in the range: the findings (one CVE and package) that were open together on {{.Host}} at the end of that day. Click a day to see which CVEs were open on that day, with when each was opened and closed and for how long.</p></div></details>
 </div></div>
+<details class="fold chartdata"{{if .DaysV.Touched}} open{{end}}><summary>Data of the chart ({{.DaysV.Total}} rows)</summary>
 {{template "pagesize" .DaysV}}
 <div class="card tw"><table data-serversort><tr>{{template "sorthead" .DaysV}}</tr>
 {{range .DayRows}}<tr><td><a href="{{.URL}}">{{.Day}}</a></td>{{range .Sev}}<td class="num">{{.}}</td>{{end}}<td class="num">{{.Total}}</td></tr>
 {{end}}</table></div>{{template "pager" .DaysV}}
+</details>
 {{else}}<p>No daily snapshot of this host exists in this range.</p>{{end}}
 
-<h2 id="pkg-changes">Package changes ({{.PkgTotal}})</h2>
+</details>
+
+<details class="card fold hsec{{if eq .View "pkgs"}} cur{{end}}" id="pkg-changes"{{if eq .View "pkgs"}} open{{end}}><summary><h2>Package changes ({{.PkgTotal}})</h2></summary>
 {{if .PkgTotal}}{{template "pagesize" .Pkg}}
-<div class="card tw"><table data-serversort>
+<div class="card tw"><table data-serversort data-card="Observed,Package,Change,Kind">
 <tr>{{template "sorthead" .Pkg}}</tr>
 {{range .PkgRows}}<tr><td>{{.Observed}}</td><td><a href="{{.NameURL}}">{{.Name}}</a>{{if .Arch}} <small>{{.Arch}}</small>{{end}}</td><td>{{.Kind}}</td><td>{{.Change}}{{if .Backfilled}} <small class="tag" title="Rebuilt later from a past PatchSight fix: the times are approximate (from the approval to the re-scan that confirmed it), not from an inventory diff.">(backfilled)</small>{{end}}</td><td><small>{{.Window}}</small></td><td class="num">{{.Fixed}}</td><td>{{.Run}}</td><td class="txt"><small>{{.Notes}}</small></td></tr>
 {{end}}</table></div>
 {{template "pager" .Pkg}}
 {{else}}<p>No package change was recorded in this range.</p>{{end}}
 
-<h2 id="findings">Findings opened and closed ({{.FindTotal}})</h2>
+</details>
+
+<details class="card fold hsec{{if eq .View "findings"}} cur{{end}}" id="findings"{{if eq .View "findings"}} open{{end}}><summary><h2>Findings opened and closed ({{.FindTotal}})</h2></summary>
 {{if .FindTotal}}{{template "pagesize" .Find}}
-<div class="card tw"><table data-serversort>
+<div class="card tw"><table data-serversort data-card="When,Event,CVE,Package,Outcome">
 <tr>{{template "sorthead" .Find}}</tr>
 {{range .FindRows}}<tr><td class="nw">{{.When}}{{if .Window}}<details class="more"><summary>time window</summary><small>{{.Window}}</small></details>{{end}}</td><td>{{.Event}}{{if .Reopened}} <small>(returned)</small>{{end}}{{if .Backfilled}} <small class="tag" title="Rebuilt later from earlier records: the times are approximate.">(backfilled)</small>{{end}}</td><td class="nw"><a href="{{.CVEURL}}">{{.CVE}}</a> <small><a href="{{$.HistHost.Base}}/assess?cve={{.CVE}}">assess</a></small></td><td><a href="{{.PkgURL}}">{{.Pkg}}</a></td><td>{{.Installed}}</td><td>{{.FixedIn}}</td><td class="txt">{{.Outcome}}</td><td class="txt"><small>{{.By}}</small></td></tr>
 {{end}}</table></div>
 {{template "pager" .Find}}
 {{else}}<p>No finding was opened or closed in this range.</p>{{end}}
 
-<h2 id="events">Containers and host events ({{.EventTotal}})</h2>
+</details>
+
+<details class="card fold hsec{{if eq .View "events"}} cur{{end}}" id="events"{{if eq .View "events"}} open{{end}}><summary><h2>Containers and host events ({{.EventTotal}})</h2></summary>
 {{if .EventTotal}}{{template "pagesize" .Ev}}
 <div class="card tw"><table data-serversort>
 <tr>{{template "sorthead" .Ev}}</tr>
@@ -42,5 +55,6 @@
 {{end}}</table></div>
 {{template "pager" .Ev}}
 {{else}}<p>No container or host event was recorded in this range.</p>{{end}}
+</details>
 {{end}}
 {{end}}

@@ -119,7 +119,7 @@ func (e *histEnv) get(t *testing.T, h map[string][]string, path string, want int
 func TestHistoryCVEPage(t *testing.T) {
 	t.Parallel()
 	e := newHistEnv(t)
-	b := e.get(t, histA, "/history/cve?id=CVE-2026-5000", 200)
+	b := e.get(t, histA, "/cves/CVE-2026-5000/timeline", 200)
 	for _, s := range []string{"First seen", "alpha-1", "alpha-2", "Data of the chart", `class="hchart"`, "Lives per host", "Lives per container"} {
 		if !strings.Contains(b, s) {
 			t.Errorf("tenant a page lacks %q", s)
@@ -134,26 +134,23 @@ func TestHistoryCVEPage(t *testing.T) {
 	if svg := histSVG(b); strings.Contains(svg, "NaN") || strings.Contains(svg, "style=") || strings.Contains(svg, "<script") {
 		t.Error("chart must be plain svg: no NaN, inline style or script")
 	}
-	g := e.get(t, histG, "/history/cve?id=CVE-2026-5000", 200)
+	g := e.get(t, histG, "/cves/CVE-2026-5000/timeline", 200)
 	if !strings.Contains(g, "bravo-1") || !strings.Contains(g, "Affected so far: 4 host(s)") {
 		t.Error("global viewer sees the whole fleet")
 	}
 	// the image side
-	c := e.get(t, histA, "/history/cve?id=CVE-2026-6000", 200)
+	c := e.get(t, histA, "/cves/CVE-2026-6000/timeline?show=containers", 200)
 	if !strings.Contains(c, "web") || !strings.Contains(c, "registry.example/shared") || strings.Contains(c, "bravo-1") {
 		t.Errorf("container side wrong")
 	}
-	for _, p := range []string{"/history/cve", "/history/cve?id=", "/history/cve?id=CVE-NONE-0000", "/history/cve?id=CVE-2026-5000&mode=bogus"} {
-		e.get(t, histA, p, 200)
-	}
-	if b := e.get(t, histA, "/history/cve?id=CVE-NONE-0000", 200); !strings.Contains(b, "No history for CVE-NONE-0000") {
-		t.Error("unknown id")
-	}
-	for _, p := range []string{"/history/cve?id=../x", "/history/cve?id=a%20b", "/history/cve?id=CVE-2026-5000&date=yesterday", "/history/cve?id=CVE-2026-5000&date=2026-13-45",
+	e.get(t, histA, "/cves/CVE-2026-5000/timeline?mode=bogus", 200)
+	// an id with no record in scope has no page (the same 404 as an unknown id); the old URL still redirects
+	e.get(t, histA, "/cves/CVE-NONE-0000/timeline", 404)
+	for _, p := range []string{"/cves/CVE-2026-5000/timeline?date=yesterday", "/cves/CVE-2026-5000/timeline?date=2026-13-45",
 		"/history/day?date=nope"} {
 		e.get(t, histA, p, 400)
 	}
-	if e.get(t, histA, "/history/cve?id=CVE-2026-5000&mode=exposed", 200) == "" {
+	if e.get(t, histA, "/cves/CVE-2026-5000/timeline?mode=exposed", 200) == "" {
 		t.Error("exposed")
 	}
 }
@@ -162,24 +159,25 @@ func TestHistoryCVELeak(t *testing.T) {
 	t.Parallel()
 	e := newHistEnv(t)
 	for _, p := range []string{
-		"/history/cve?id=CVE-2026-5001", "/history/cve?id=CVE-2026-5001&mode=exposed", "/history/cve?id=CVE-2026-5001&date=" + e.day(3),
-		"/history/cve?id=CVE-2026-6001", "/history/cve?id=CVE-2026-6001&date=" + e.day(3) + "&mode=exposed",
+		"/cves/CVE-2026-5001/timeline", "/cves/CVE-2026-5001/timeline?mode=exposed", "/cves/CVE-2026-5001/timeline?date=" + e.day(3),
+		"/cves/CVE-2026-6001/timeline", "/cves/CVE-2026-6001/timeline?date=" + e.day(3) + "&mode=exposed",
 	} {
-		b := e.get(t, histA, p, 200)
-		if !strings.Contains(b, "No history for CVE-2026-") {
-			t.Errorf("%s: tenant a must see no history of tenant b's CVE", p)
-		}
+		b := e.get(t, histA, p, 404) // nothing in scope: the page does not exist for tenant a
 		for _, bad := range []string{"bravo", "zz-b", "zzb", "hchart", "First seen", "Affected so far", "host(s) and", "At most"} {
 			if strings.Contains(b, bad) {
 				t.Errorf("%s leaks %q", p, bad)
 			}
 		}
-		if bb := e.get(t, histB, p, 200); !strings.Contains(bb, "bravo-1") {
+		pb := p
+		if strings.Contains(p, "6001") && !strings.Contains(p, "date=") { // a container CVE: its lives are in the containers table
+			pb += "?show=containers"
+		}
+		if bb := e.get(t, histB, pb, 200); !strings.Contains(bb, "bravo-1") {
 			t.Errorf("%s: tenant b sees nothing of its own CVE", p)
 		}
 	}
 	// a user with no tenant sees nothing at all
-	for _, p := range []string{"/history/cve?id=CVE-2026-5000", "/history/day?date=" + e.day(3)} {
+	for _, p := range []string{"/cves/CVE-2026-5000/timeline", "/history/day?date=" + e.day(3)} {
 		if b := e.get(t, hdr("nobody@x", "unrelated"), p, 403); strings.Contains(b, "alpha-") || strings.Contains(b, "bravo-") {
 			t.Error("no-tenant user sees history")
 		}
@@ -190,6 +188,9 @@ func TestHistoryCVELeak(t *testing.T) {
 		if strings.Contains(d, other) {
 			t.Errorf("day view leaks %q", other)
 		}
+		if strings.Contains(d, "<td>findings") || !strings.Contains(d, "<td>open findings") {
+			t.Error("host state of a day with findings must read \"open findings\"")
+		}
 	}
 }
 
@@ -197,7 +198,7 @@ func TestHistoryCVEDate(t *testing.T) {
 	t.Parallel()
 	e := newHistEnv(t)
 	// day 4: alpha-3 exists but was never scanned: unknown, never clean
-	b := e.get(t, histA, "/history/cve?id=CVE-2026-5000&date="+e.day(4), 200)
+	b := e.get(t, histA, "/cves/CVE-2026-5000/timeline?date="+e.day(4), 200)
 	if !strings.Contains(b, "2 host(s) and 0 container(s) had CVE-2026-5000") || !strings.Contains(b, "1 host(s) and 0 container(s) are unknown") {
 		t.Errorf("counts: %s", regexp.MustCompile(`\d+ host\(s\) and \d+ container\(s\) had[^<]*<strong>[^<]*`).FindString(b))
 	}
@@ -209,28 +210,28 @@ func TestHistoryCVEDate(t *testing.T) {
 		t.Error("alpha-3 listed as affected")
 	}
 	// day 6: alpha-1 was fixed on day 5, alpha-2 still has it
-	b = e.get(t, histA, "/history/cve?id=CVE-2026-5000&date="+e.day(6), 200)
+	b = e.get(t, histA, "/cves/CVE-2026-5000/timeline?date="+e.day(6), 200)
 	hs := b[strings.Index(b, "<h3>Hosts with"):strings.Index(b, "<h3>Containers with")]
 	if strings.Contains(hs, "alpha-1") || !strings.Contains(hs, "alpha-2") {
 		t.Errorf("day 6 hosts: %s", hs)
 	}
 	// day 9: alpha-2 is in a scan gap but the open life is positive evidence: listed with the note
-	b = e.get(t, histA, "/history/cve?id=CVE-2026-5000&date="+e.day(9), 200)
+	b = e.get(t, histA, "/cves/CVE-2026-5000/timeline?date="+e.day(9), 200)
 	if !strings.Contains(b, "host scan failing") {
 		t.Error("gap reason of alpha-2 missing")
 	}
 	// before the recording began
-	b = e.get(t, histA, "/history/cve?id=CVE-2026-5000&date=2020-01-01", 200)
+	b = e.get(t, histA, "/cves/CVE-2026-5000/timeline?date=2020-01-01", 200)
 	if !strings.Contains(b, "No history recorded for this date") || strings.Contains(b, "<h3>Hosts with") {
 		t.Error("date before the recording")
 	}
 	// the future: clamped to now
-	b = e.get(t, histA, "/history/cve?id=CVE-2026-5000&date=2999-01-01", 200)
+	b = e.get(t, histA, "/cves/CVE-2026-5000/timeline?date=2999-01-01", 200)
 	if !strings.Contains(b, "not over yet") {
 		t.Error("future date not clamped")
 	}
 	// exposed mode: baseline lives start with the recording, so day 0 is exposed too
-	b = e.get(t, histA, "/history/cve?id=CVE-2026-5000&mode=exposed&date="+e.day(0), 200)
+	b = e.get(t, histA, "/cves/CVE-2026-5000/timeline?mode=exposed&date="+e.day(0), 200)
 	if !strings.Contains(b, "exposed") || !strings.Contains(b, "alpha-1") {
 		t.Error("exposed mode")
 	}
@@ -271,7 +272,7 @@ func TestHistoryCVESorting(t *testing.T) {
 		for _, id := range []string{tc.id} {
 			for _, col := range tc.cols {
 				for _, dir := range []string{"asc", "desc"} {
-					p := fmt.Sprintf("/history/cve?id=%s%s&tbl=%s&sort=%s&dir=%s&per=25", id, date, tc.tbl, col, dir)
+					p := fmt.Sprintf("/cves/%s/timeline?tbl=%s&sort=%s&dir=%s&per=25%s", id, tc.tbl, col, dir, date)
 					b := e.get(t, histG, p, 200)
 					want := map[string]string{"asc": "ascending", "desc": "descending"}[dir]
 					if !strings.Contains(b, `aria-sort="`+want+`"`) {
@@ -286,13 +287,13 @@ func TestHistoryCVESorting(t *testing.T) {
 	}
 	// the rows really flip
 	for _, tc := range []struct{ id, tbl, col, from, to string }{
-		{"CVE-2026-5000", "hlives", "host", "<h2>Lives per host</h2>", "<h2>Lives per container"},
-		{"CVE-2026-5000", "days", "day", "<h3>Data of the chart</h3>", "<h2>Lives per host"},
+		{"CVE-2026-5000", "hlives", "host", "<h2>Lives per host</h2>", ""},
+		{"CVE-2026-5000", "days", "day", "<h3>Data of the chart</h3>", ""},
 		{"CVE-2026-6000", "clives", "host", "<h2>Lives per container</h2>", ""},
 		{"CVE-2026-5000", "dhosts", "host", "<h3>Hosts with", "<h3>Containers with"},
 	} {
-		asc := histRows(e.get(t, histG, "/history/cve?id="+tc.id+date+"&tbl="+tc.tbl+"&sort="+tc.col+"&dir=asc", 200), tc.from, tc.to)
-		desc := histRows(e.get(t, histG, "/history/cve?id="+tc.id+date+"&tbl="+tc.tbl+"&sort="+tc.col+"&dir=desc", 200), tc.from, tc.to)
+		asc := histRows(e.get(t, histG, "/cves/"+tc.id+"/timeline?tbl="+tc.tbl+"&sort="+tc.col+"&dir=asc"+date, 200), tc.from, tc.to)
+		desc := histRows(e.get(t, histG, "/cves/"+tc.id+"/timeline?tbl="+tc.tbl+"&sort="+tc.col+"&dir=desc"+date, 200), tc.from, tc.to)
 		if len(asc) < 2 || len(asc) != len(desc) {
 			t.Fatalf("%s: %d / %d rows", tc.tbl, len(asc), len(desc))
 		}
@@ -304,16 +305,16 @@ func TestHistoryCVESorting(t *testing.T) {
 		}
 	}
 	// per= pages the table; every header of every table links to a sort
-	b := e.get(t, histG, "/history/cve?id=CVE-2026-5000&tbl=hlives&per=25&sort=host&dir=asc", 200)
-	if n := strings.Count(b, `class="sortlink"`); n < 5+7 {
+	b := e.get(t, histG, "/cves/CVE-2026-5000/timeline?tbl=hlives&per=25&sort=host&dir=asc", 200)
+	if n := strings.Count(b, `class="sortlink"`); n < 8 {
 		t.Errorf("only %d sortable headers", n)
 	}
 	if strings.Contains(b, "<th>Host</th>") || strings.Contains(b, "<th>Closed</th>") {
 		t.Error("unsortable header")
 	}
 	// paging: per=25 keeps all rows of this small fixture on one page; an out-of-range page is empty, not an error
-	e.get(t, histG, "/history/cve?id=CVE-2026-5000&tbl=hlives&page=99999", 200)
-	e.get(t, histG, "/history/cve?id=CVE-2026-5000&tbl=hlives&per=7&sort=zzz&dir=sideways&page=-3", 200)
+	e.get(t, histG, "/cves/CVE-2026-5000/timeline?tbl=hlives&page=99999", 200)
+	e.get(t, histG, "/cves/CVE-2026-5000/timeline?tbl=hlives&per=7&sort=zzz&dir=sideways&page=-3", 200)
 }
 
 func TestHistoryDayPage(t *testing.T) {
@@ -390,10 +391,14 @@ func TestHistoryCVEPageEqualsStore(t *testing.T) {
 							wantU = append(wantU, c.Host+"/"+c.Container)
 						}
 					}
-					path := "/history/cve?id=" + cve + "&date=" + day + "&mode=" + string(mode) + "&per=500"
-					b := e.get(t, tc.h, path, 200)
-					if !strings.Contains(b, "<h3>Hosts with") { // nothing of this CVE visible: the page says so
-						if len(wantH)+len(wantC)+len(wantU) != 0 && !strings.Contains(b, "No history for") && !strings.Contains(b, "No history recorded") {
+					path := "/cves/" + cve + "/timeline?date=" + day + "&mode=" + string(mode) + "&per=500"
+					w := do(e.env, "GET", path, tc.h, nil)
+					b := w.Body.String()
+					if w.Code != 200 && w.Code != 404 {
+						t.Fatalf("GET %s: %d", path, w.Code)
+					}
+					if !strings.Contains(b, "<h3>Hosts with") { // nothing of this CVE visible: the page says so (404), or says no history
+						if len(wantH)+len(wantC)+len(wantU) != 0 && w.Code != 404 && !strings.Contains(b, "No history for") && !strings.Contains(b, "No history recorded") {
 							t.Fatalf("%s: store has answers, page none", path)
 						}
 						continue
@@ -405,7 +410,7 @@ func TestHistoryCVEPageEqualsStore(t *testing.T) {
 					for _, m := range gotCRows {
 						gotC = append(gotC, m[1]+"/"+m[2])
 					}
-					us := b[strings.Index(b, "<h3>Unknown on that date</h3>"):strings.Index(b, "<h2>Affected over time</h2>")]
+					us := b[strings.Index(b, "<h3>Unknown on that date</h3>"):]
 					var gotU []string
 					for _, m := range regexp.MustCompile(`<tr><td><a href="/hosts/([^"]*)">[^<]*</a></td><td>([^<]*)</td><td>`).FindAllStringSubmatch(us, -1) {
 						gotU = append(gotU, m[1]+"/"+m[2])

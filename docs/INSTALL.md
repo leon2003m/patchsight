@@ -189,6 +189,7 @@ These variables change the behavior:
 | `pw_zabbix_hostname` | not set | The host name in Zabbix (`Hostname=`). When set, it replaces an existing `Hostname=` line. When not set, an existing active line stays, and a host with none gets the inventory host name. |
 | `pw_active_only` | `false` | `true` deletes the `Server=` line. This turns passive checks off. Use it only when no other check on the host is passive. |
 | `pw_docker_proxy` | `true` | `false` does not install the Docker socket proxy. The Docker items then stay not covered. The older name `pw_docker_info` still works. |
+| `pw_docker_mode` | `proxy` | `timer` or `cron` installs the Docker snapshot job instead of the socket proxy. See "Docker snapshot" below. `proxy` removes the snapshot job. |
 | `pw_docker_proxy_image` | `wollomatic/socket-proxy:1.14.0@sha256:fead…b045` | The proxy image. It must have a digest (`name[:tag]@sha256:<64 hex>`). Use it for a registry mirror. |
 | `pw_docker_proxy_local_passive` | `false` | `true` accepts that every local user can read the Docker items through a local `Server=` entry (see above). The playbook then prints a warning. The older name `pw_docker_info_local_passive` still works. |
 | `pw_lang_scan` | `false` | `true` also installs and enables the language scan timer (step 4 below). |
@@ -219,6 +220,27 @@ socket proxy. The proxy is the maintained container `wollomatic/socket-proxy`. P
 - The playbook deletes the old Docker info service (`pw-docker-info.socket`, `pw-docker-info.service` and the binary)
   and the old script `pw-docker-image-pkgs.sh`. A second run changes nothing.
 
+#### Docker snapshot
+
+The Docker snapshot job is an alternative to the socket proxy. It needs no proxy container. Set `pw_docker_mode` to
+`timer` or `cron` in the playbook, or use `--docker-mode timer` or `--docker-mode cron` with `install.sh`.
+
+- The system user `pw-docker` (no login shell, no home) is a member of the group of `docker.sock`. Only this user
+  opens `docker.sock`. Do not put the user `zabbix` in that group: that group gives root access.
+- Every 5 minutes, `pw-docker-snapshot.sh` runs as `pw-docker`. It sends the same two list calls as the proxy path
+  and keeps the same fields. It writes the result to `/var/lib/patchsight/docker/containers.txt` (mode 0640). It
+  writes a temporary file first and then moves it, so the agent never reads a partial file.
+- The folder `/var/lib/patchsight/docker` has the owner `pw-docker`, the group `zabbix` and the mode 2750. So the
+  user `zabbix` can read the file but cannot change it.
+- `timer` installs `pw-docker-snapshot.service` and `pw-docker-snapshot.timer` (systemd, with a hardened service).
+  `cron` installs `/etc/cron.d/pw-docker-snapshot`. Errors go to syslog with the tag `pw-docker-snapshot`.
+- The file `/etc/patchsight/docker-snapshot` switches the agent script to the snapshot file. Its first line is the
+  path of the file.
+- When the file is missing, cannot be read, or is older than 20 minutes, the item fails. The host is then "not
+  covered", not "no containers". Check the job with `systemctl status pw-docker-snapshot.service` or in syslog.
+- Both installers stop and disable `pw-docker-proxy.service`. They do not delete the proxy image. `proxy` mode
+  removes the switch file, the timer and the cron file again. A second run changes nothing.
+
 PatchSight does not copy package files out of containers. It scans the images in your registry. A container whose
 image is not in a registry (for example an image built on the host) is "not covered". It is not clean.
 
@@ -248,13 +270,15 @@ runtime. Set `Timeout=30` there.
 
 **Way 2, the install script (no Ansible).** Copy the `lab/agent/` folder to the host. Run the script there as root:
 
-    sh install.sh --server proxy.example.com [--hostname NAME] [--active-only] [--lang-scan] [--crypto-scan] [--root-helper] [--allow-local-passive]
+    sh install.sh --server proxy.example.com [--hostname NAME] [--active-only] [--lang-scan] [--crypto-scan] [--root-helper] [--allow-local-passive] [--docker-mode proxy|timer|cron]
 
 The script does the same steps as the playbook for this one host. `--hostname` replaces an existing `Hostname=` line. Without it, an existing active `Hostname=` line stays,
 and a host with none gets the output of `hostname`. `--active-only` deletes the `Server=` line (passive checks off).
 Without it, `Server=` stays. On a Docker host the script stops before any change when `Server=` admits a local
 address, the same check as the playbook. `--allow-local-passive` accepts the exposure and prints a warning.
-The script does not install the Docker socket proxy. On a Docker host, use the playbook, or do step 4b by hand.
+The script does not install the Docker socket proxy. On a Docker host, use the playbook, do step 4b by hand, or use
+`--docker-mode timer` or `--docker-mode cron` (see "Docker snapshot" above). Without `--docker-mode`, the script
+changes nothing for Docker.
 `--lang-scan` installs the language scan timer. `--crypto-scan` installs the daily cryptography scan timer. `--root-helper` turns on the optional root helper (see "Root helper" above). `--no-restart` stops the agent restart. A second run changes nothing.
 Run the script again after each PatchSight update: a host keeps its old scripts until you do. The item `patchsight.agent.bundle` reports a fingerprint of the installed scripts. PatchSight shows a host with another fingerprint, or without the item, as "agent scripts outdated" (docs/ZABBIX-KEYS.md).
 Do not pipe the script from the network into a shell. Copy the folder and read the script first.
@@ -514,6 +538,14 @@ makes. You can skip the manual steps in sections 3 to 6 when you use the script.
    fails, the script prints the reason and stops before it writes `config.toml`. Fix the address, or use
    `--skip-zabbix-check` (variable `PW_INIT_SKIP_ZABBIX_CHECK=yes`) to skip the test call.
    For an own CA (`--ca-root-file`), the test call uses that CA file.
+
+   More options:
+   - `--base-dir DIR` sets the folder for the secrets, the CA file and `config.toml` (default `/opt/patchsight`).
+   - `--oidc-client-id ID` sets the OIDC client id (default `patchsight`).
+   - `--oidc-public-ca yes|no` tells the script if the OIDC provider has a certificate from a public CA (default `no`).
+   - `--acme-url URL` is the ACME directory address of your own CA (`--tls acme`).
+   - `--acme-cert-hours N` is the certificate lifetime in hours (`--tls acme`, default 24).
+   - `--ca-root-file FILE` is a PEM file with the root certificate of your CA (`--tls acme`).
 
    The profile decides which feeds the new `config.toml` turns on (`--profile`, variable `PW_INIT_PROFILE`):
    - `recommended` (default) turns on the patch history, the exploit feeds (KEV, EPSS), the vendor verdicts and the
@@ -944,10 +976,12 @@ The doctor makes these checks:
 - The status listener is set.
 - The cryptography inventory (when on): a host that runs but has no usable result is a WARN. Hosts that are offline or excluded are listed, but give no WARN.
 - The exploit, vendor and firmware feeds (when on): the last fetch worked and is not older than 2 times `refresh`. A WARN names the host to open for egress. See RUNBOOK.md, section 14.1.
+- The Arch Linux feed (when on): the last fetch worked and is not older than 2 times `refresh`.
+- The weekly check of the derived tables (`consistency`): the doctor shows the result of the last weekly aggregates check.
 - The optional parts (LLM, chat, mail) are configured or not. The doctor sends no message and makes no LLM call.
 
 The exit code is 0 when all checks are OK, 1 when there is a WARN, and 2 when there is a FAIL.
-Add `-json` for machine output. The doctor writes nothing to the database or to Zabbix.
+Add `-json` for machine output. Use `-config FILE` to read another config file. Use `-timeout D` to change the time limit of each check (default 15s). The doctor writes nothing to the database or to Zabbix.
 It never prints a secret. It prints only "token set".
 
 ## 9. Health and status endpoints

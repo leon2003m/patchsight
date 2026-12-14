@@ -62,6 +62,7 @@ services:
       # Trust the system roots of the image plus the operator CA (PW_CA_ROOT_FILE, mounted below).
       # Go reads every certificate file in each SSL_CERT_DIR directory (colon separated list).
       SSL_CERT_DIR: /etc/ssl/certs:/run/ca
+      GOMEMLIMIT: 700MiB            # about 70% of mem_limit: the Go GC works harder before the cgroup kills the process
     tmpfs:
       - /tmp:size=128m,mode=1777    # trivy scans write their SBOM and working files here (root fs is read-only)
     volumes:
@@ -74,6 +75,7 @@ services:
       - zabbix_token
       - audit_key
     mem_limit: 1g
+    memswap_limit: 1g
     cpus: 2
     pids_limit: 256
 
@@ -133,6 +135,7 @@ services:
       timeout: 3s
       retries: 6
     mem_limit: 256m
+    memswap_limit: 256m
     cpus: 1
     pids_limit: 128
 
@@ -186,6 +189,7 @@ services:
       timeout: 3s
       retries: 6
     mem_limit: 256m
+    memswap_limit: 256m
     cpus: 1
     pids_limit: 128
 
@@ -202,6 +206,7 @@ services:
       - pw-status:/run/pwstatus
     command: ["TCP-LISTEN:8081,bind=127.0.0.1,reuseaddr,fork", "UNIX-CONNECT:/run/pwstatus/status.sock"]
     mem_limit: 32m
+    memswap_limit: 32m
     cpus: 0.5
     pids_limit: 64
 
@@ -230,6 +235,7 @@ services:
       - pw-data:/data
       - ${PW_CA_ROOT_FILE:-/dev/null}:/run/ca/root.crt:ro
     mem_limit: 1g
+    memswap_limit: 1g
     cpus: 2
 
   # Manual job, not started by `up`:  docker compose ... run --rm trivy-db
@@ -267,6 +273,7 @@ services:
       - pw-data:/data
       - ${PW_CA_ROOT_FILE:-/dev/null}:/run/ca/root.crt:ro
     mem_limit: 1g
+    memswap_limit: 1g
     cpus: 2
 
 # Secret files live on the host (docs/RUNBOOK.md, "Secrets"). They are bind-mounted read-only at

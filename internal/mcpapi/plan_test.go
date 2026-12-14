@@ -124,14 +124,14 @@ func TestGetProposalFixForKernelABIAndObsoletePackages(t *testing.T) {
 	if u := by["linux-headers-6.8.0-139"]; u.Action != "kernel" || u.FixClear {
 		t.Errorf("kernel: %+v", u)
 	}
-	if u := by["libperl5.36"]; u.Action != "remove" || u.FixClear || !strings.Contains(u.Note, "older release") {
+	if u := by["libperl5.36"]; u.Action != "remove" || u.FixClear || !strings.Contains(u.Note, "other release line") {
 		t.Errorf("obsolete: %+v", u)
 	}
 	if u := by["curl"]; u.Action != "upgrade" || !u.FixClear || u.Note != "" {
 		t.Errorf("curl: %+v", u)
 	}
 	hints := strings.Join(out.Fix.Hints, "\n")
-	for _, must := range []string{"Reboot required (kernel ABI package)", "full-upgrade", "autoremove", "Left over from an older release", "apt-get remove --simulate libperl5.36"} {
+	for _, must := range []string{"Reboot required (kernel ABI package)", "full-upgrade", "autoremove", "Other release line", "apt-get remove --simulate libperl5.36"} {
 		if !strings.Contains(hints, must) {
 			t.Errorf("hints lack %q:\n%s", must, hints)
 		}

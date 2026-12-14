@@ -107,7 +107,7 @@ func (f CombinedFilter) cmpRows(a, b *pageRow) int {
 		c = strings.Compare(a.pkg, b.pkg)
 	case SortSeen:
 		c = strings.Compare(a.seen, b.seen)
-	case SortFix, SortStatus, SortWhyNow, SortVex:
+	case SortFix, SortStatus, SortWhyNow, SortVex, SortDispPkg, SortLoc, SortInst, SortAffStatus:
 		// these are read in key order by pickKeyed and sorted there (combined_keyed.go)
 		c = 0
 	case SortAttack:
@@ -155,7 +155,7 @@ func (s *Store) listCombinedPage(ctx context.Context, sc Scope, f CombinedFilter
 			for i := range l.Findings {
 				rows[i] = rowOfListed(0, 0, &l.Findings[i])
 			}
-			if err := s.keysOfRows(ctx, f.Sort, rows); err != nil {
+			if err := s.keysOfRows(ctx, f.Sort, f.statusCutoff, rows); err != nil {
 				return l, nil, f, err
 			}
 			cmpf := cmpKeyed(f.Desc)

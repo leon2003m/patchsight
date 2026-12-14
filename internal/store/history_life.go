@@ -41,6 +41,9 @@ const (
 	lifeFlagBackfilled = 1
 	lifeFlagReopened   = 2
 	lifeFlagFixApprox  = 4
+	// lifeFlagFixInferred: fix_at is the time PatchSight inferred the fix from the apt candidates
+	// (inferfix.go), not a scan that showed it. A scanner fix clears the flag and moves fix_at.
+	lifeFlagFixInferred = 8
 )
 
 // lifeReopenWindow: a life closed less than this ago and seen again is flagged reopened.
@@ -60,6 +63,7 @@ type lifeRow struct {
 	FixedVersion      string
 	HasFix            bool
 	FixAt             sql.NullInt64
+	Flags             int
 	OpenedAt          int64 // backfill only
 	// userSpace: some binary of the group is not a kernel-source package (IsHostKernelPackage).
 	userSpace bool
@@ -295,7 +299,7 @@ func histGroupFindings(fs []Finding, replaced func(eco string) bool) []lifeRow {
 	return out
 }
 
-const histLifeCols = `id, ecosystem, vuln_id, gs, pkg, installed, sevrank, tier_rank, tier_at, fixed_version, fix_at`
+const histLifeCols = `id, ecosystem, vuln_id, gs, pkg, installed, sevrank, tier_rank, tier_at, fixed_version, fix_at, flags`
 
 // histSyncLives brings the open lives of a host (of one ecosystem, or all but
 // github-repo when eco is "") in line with its current groups cur. Only lives
@@ -306,7 +310,7 @@ func (s *Store) histSyncLives(ctx context.Context, tx *sql.Tx, hostID int64, eco
 	const oq = `SELECT ` + histLifeCols + ` FROM finding_life WHERE host_id=?1 AND closed_at IS NULL AND
  CASE WHEN ?2='' THEN ecosystem<>'github-repo' ELSE ecosystem=?2 END`
 	all, err := queryAllTx(ctx, tx, oq, func(r *sql.Rows, l *lifeRow) error {
-		return r.Scan(&l.ID, &l.Eco, &l.Vuln, &l.GS, &l.Pkg, &l.Installed, &l.SevRank, &l.TierRank, &l.TierAt, &l.FixedVersion, &l.FixAt)
+		return r.Scan(&l.ID, &l.Eco, &l.Vuln, &l.GS, &l.Pkg, &l.Installed, &l.SevRank, &l.TierRank, &l.TierAt, &l.FixedVersion, &l.FixAt, &l.Flags)
 	}, hostID, eco)
 	if err != nil {
 		return err
@@ -333,7 +337,10 @@ func (s *Store) histSyncLives(ctx context.Context, tx *sql.Tx, hostID int64, eco
 			continue
 		}
 		fixAt := o.FixAt
-		if !fixAt.Valid && g.HasFix {
+		flags := o.Flags
+		if g.HasFix && flags&lifeFlagFixInferred != 0 { // the scanner confirms the inferred fix
+			fixAt, flags = sql.NullInt64{Int64: at, Valid: true}, flags&^lifeFlagFixInferred
+		} else if !fixAt.Valid && g.HasFix {
 			fixAt = sql.NullInt64{Int64: at, Valid: true}
 		}
 		tierAt := o.TierAt
@@ -341,11 +348,11 @@ func (s *Store) histSyncLives(ctx context.Context, tx *sql.Tx, hostID int64, eco
 			tierAt = at
 		}
 		if g.SevRank == o.SevRank && g.TierRank == o.TierRank && g.Installed == o.Installed && g.Pkg == o.Pkg &&
-			g.FixedVersion == o.FixedVersion && fixAt == o.FixAt {
+			g.FixedVersion == o.FixedVersion && fixAt == o.FixAt && flags == o.Flags {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE finding_life SET pkg=?, installed=?, sevrank=?, tier_rank=?, tier_at=?, fixed_version=?, fix_at=? WHERE id=?`,
-			g.Pkg, g.Installed, g.SevRank, g.TierRank, tierAt, g.FixedVersion, fixAt, o.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE finding_life SET pkg=?, installed=?, sevrank=?, tier_rank=?, tier_at=?, fixed_version=?, fix_at=?, flags=? WHERE id=?`,
+			g.Pkg, g.Installed, g.SevRank, g.TierRank, tierAt, g.FixedVersion, fixAt, flags, o.ID); err != nil {
 			return err
 		}
 	}

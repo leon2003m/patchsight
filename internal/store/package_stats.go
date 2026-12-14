@@ -143,34 +143,29 @@ func ftsPhrase(q string) string { return `"` + strings.ReplaceAll(q, `"`, `""`) 
 
 // packageInventoryFast answers from package_stats when the host sets match.
 // ok=false means "use the grouped scan". inv already has the host counters.
-func (s *Store) packageInventoryFast(ctx context.Context, inv *PackageInventory, dh, lh string, f PackageFilter, q string, limit, offset int) (ok bool, err error) {
-	var mdh, mlh, mk string
-	err = s.db.QueryRowContext(ctx, `SELECT dpkg_hosts, lang_hosts, kinds FROM package_stats_meta WHERE id=1`).Scan(&mdh, &mlh, &mk)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
+func (s *Store) packageInventoryFast(ctx context.Context, inv *PackageInventory, src pkgSrc, dh, lh string, f PackageFilter, q string, limit, offset int) (ok bool, err error) {
+	ok, err = s.pkgSrcKinds(ctx, inv, src, dh, lh)
+	if err != nil || !ok {
 		return false, err
-	}
-	if mdh != dh || mlh != lh {
-		return false, nil
-	}
-	if err := json.Unmarshal([]byte(mk), &inv.Kinds); err != nil {
-		return false, nil
 	}
 	if !inv.KindKnown(f.Kind) {
 		return true, nil
 	}
 
 	index, order := packageSortIndex(f.Sort, f.Desc)
-	from, where := ` FROM package_stats`, ` WHERE 1`
+	from, where := ` FROM `+src.table(), ` WHERE 1`
 	var args []any
+	if src.scoped {
+		where += ` AND scope=?`
+		args = append(args, src.tenant)
+		index = src.index(index)
+	}
 	if f.Kind != "" {
 		where += ` AND kind=?`
 		args = append(args, f.Kind)
 	}
 	if q != "" {
-		if len([]rune(q)) >= 3 {
+		if len([]rune(q)) >= 3 && !src.scoped {
 			// The trigram index narrows the candidates (it folds case a little wider
 			// than lower()); the instr test keeps the exact substring semantics.
 			where += ` AND id IN (SELECT rowid FROM package_search WHERE package_search MATCH ?)`
@@ -178,7 +173,7 @@ func (s *Store) packageInventoryFast(ctx context.Context, inv *PackageInventory,
 		}
 		where += ` AND (instr(lower(name), ?)>0 OR instr(srcs, ?)>0)`
 		args = append(args, q, q)
-	} else {
+	} else if index != "" {
 		// No row filter besides kind: walk the index of the sort key.
 		from += ` INDEXED BY ` + index
 	}
@@ -319,4 +314,51 @@ func (s *Store) packageStatsRows(ctx context.Context, inv *PackageInventory, dh,
 		return nil, false, err
 	}
 	return rows, true, nil
+}
+
+// pkgSrc names the table behind a fast page: package_stats (every host) or package_scope_stats (one tenant).
+type pkgSrc struct {
+	scoped bool
+	tenant string // the key in package_scope_stats ("" = hosts without a tenant)
+}
+
+func (p pkgSrc) table() string {
+	if p.scoped {
+		return "package_scope_stats"
+	}
+	return "package_stats"
+}
+
+// index maps the name of a package_stats index to the one of package_scope_stats ("" = the primary key).
+func (p pkgSrc) index(i string) string {
+	if i == "package_stats_kn" {
+		return ""
+	}
+	return strings.Replace(i, "package_stats_", "package_scope_stats_", 1)
+}
+
+// pkgSrcKinds checks that the table of src was built for the host lists dh and lh and sets inv.Kinds.
+func (s *Store) pkgSrcKinds(ctx context.Context, inv *PackageInventory, src pkgSrc, dh, lh string) (bool, error) {
+	if src.scoped {
+		kinds, ok, err := s.packageScopeKinds(ctx, src.tenant, dh, lh)
+		if ok {
+			inv.Kinds = kinds
+		}
+		return ok, err
+	}
+	var mdh, mlh, mk string
+	err := s.db.QueryRowContext(ctx, `SELECT dpkg_hosts, lang_hosts, kinds FROM package_stats_meta WHERE id=1`).Scan(&mdh, &mlh, &mk)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if mdh != dh || mlh != lh {
+		return false, nil
+	}
+	if err := json.Unmarshal([]byte(mk), &inv.Kinds); err != nil {
+		return false, nil
+	}
+	return true, nil
 }

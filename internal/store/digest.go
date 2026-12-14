@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 )
@@ -126,4 +127,61 @@ func (s *Store) SetDigestChannelWeek(ctx context.Context, channel string, week i
 		}
 	}
 	return tx.Commit()
+}
+
+// DigestTry is the saved retry state of one digest channel: the UTC week it belongs to, how many
+// sends failed in that week and when the last one was.
+type DigestTry struct {
+	Week  int64
+	Tries int
+	Last  time.Time
+}
+
+func (s *Store) digestKV(ctx context.Context, k string) (string, error) {
+	var v string
+	err := s.q().QueryRowContext(ctx, `SELECT v FROM digest_state WHERE k=?`, k).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return v, err
+}
+
+func (s *Store) setDigestKV(ctx context.Context, k, v string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO digest_state(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
+	return err
+}
+
+// DigestTry returns the retry state of a channel (zero value = none).
+func (s *Store) DigestTry(ctx context.Context, channel string) (DigestTry, error) {
+	v, err := s.digestKV(ctx, "try_"+channel)
+	if err != nil || v == "" {
+		return DigestTry{}, err
+	}
+	var t DigestTry
+	var unix int64
+	if _, err := fmt.Sscanf(v, "%d,%d,%d", &t.Week, &t.Tries, &unix); err != nil {
+		return DigestTry{}, nil // unreadable state counts as none
+	}
+	t.Last = time.Unix(unix, 0).UTC()
+	return t, nil
+}
+
+// SetDigestTry saves the retry state of a channel.
+func (s *Store) SetDigestTry(ctx context.Context, channel string, t DigestTry) error {
+	return s.setDigestKV(ctx, "try_"+channel, fmt.Sprintf("%d,%d,%d", t.Week, t.Tries, t.Last.UTC().Unix()))
+}
+
+// SetDigestLost records that the digest of a week was never sent to a channel (the week ended).
+func (s *Store) SetDigestLost(ctx context.Context, channel string, week int64) error {
+	return s.setDigestKV(ctx, "lost_"+channel, strconv.FormatInt(week, 10))
+}
+
+// DigestLost returns the last week whose digest was lost on a channel (0 = none).
+func (s *Store) DigestLost(ctx context.Context, channel string) (int64, error) {
+	v, err := s.digestKV(ctx, "lost_"+channel)
+	if err != nil || v == "" {
+		return 0, err
+	}
+	n, _ := strconv.ParseInt(v, 10, 64)
+	return n, nil
 }

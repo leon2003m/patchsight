@@ -49,7 +49,7 @@ func bigHostEnv(t *testing.T) *env {
 	}
 	fs = append(fs, store.Finding{Ecosystem: "pypi", Pkg: "requests", Installed: "2.25.1", Path: "/srv/venv/requests", VulnID: "CVE-2026-2000", Severity: "HIGH", FixedVersion: "2.31.0", Status: "fixed", Title: "py"})
 	d := "sha256:" + strings.Repeat("a", 64)
-	snap := store.HostSnapshot{Name: "big", ZabbixID: "9", Packages: pkgs,
+	snap := store.HostSnapshot{Name: "big", ZabbixID: "9", PackagesAt: time.Now(), Packages: pkgs,
 		Upgradable: []inventory.Upgradable{{Name: "pkg00", Current: "1.0", Candidate: "2.0"}, {Name: "pkg01", Current: "1.0", Candidate: "2.0"}},
 		Origin:     &inventory.Origins{Known: true, Packages: []inventory.OutOfDistro{{Name: "pkg05", Version: "1.0", Origin: "vendor.example"}}},
 		Files:      &inventory.Result[string]{Items: []string{"/opt/tool/bin", "/usr/local/bin/x"}}, Procs: &inventory.Result[string]{},
@@ -290,7 +290,7 @@ func TestHostSoftwareTable(t *testing.T) {
 		return out
 	}
 	b := getBody(t, e, viewer, "/hosts/big/software")
-	for _, want := range []string{"All <b>63</b>", "Upgradable <b>2</b>", "Outside distribution <b>1</b>", "Unmanaged <b>2</b>", "Language <b>1</b>", "Page 1 of 3", "data-serversort", "Distribution", "Other repository vendor.example"} {
+	for _, want := range []string{"All <b>63</b>", "Upgradable <b>2</b>", "Outside distribution <b>1</b>", "Unknown software <b>2</b>", "Language <b>1</b>", "Page 1 of 3", "data-serversort", "Distribution", "Other repository vendor.example"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("software lacks %q", want)
 		}
@@ -432,7 +432,7 @@ func TestHostRebootPending(t *testing.T) {
 		}
 		fs = append(fs, store.Finding{Pkg: "curl", Installed: "1", FixedVersion: "2", VulnID: "CVE-2026-2222", Severity: "LOW", Status: "fixed", Title: "c", SourceName: "curl", SourceVersion: "1"})
 		pkgs = append(pkgs, inventory.Package{Name: "curl", Version: "1", Arch: "amd64", SourceName: "curl", SourceVersion: "1"})
-		if err := e.st.ReplaceSnapshot(ctx, []store.HostSnapshot{{Name: "u2", ZabbixID: "1", RebootRequired: reboot, OS: inventory.OS{ID: "ubuntu", Version: "24.04"}, Packages: pkgs}}); err != nil {
+		if err := e.st.ReplaceSnapshot(ctx, []store.HostSnapshot{{Name: "u2", ZabbixID: "1", PackagesAt: time.Now(), RebootRequired: reboot, OS: inventory.OS{ID: "ubuntu", Version: "24.04"}, Packages: pkgs}}); err != nil {
 			t.Fatal(err)
 		}
 		if err := e.st.SaveScan(ctx, "u2", "h", "d", fs); err != nil {
