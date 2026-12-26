@@ -1,0 +1,11 @@
+[Unit]
+Description=PatchSight: nightly Python/npm package inventory
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=1h
+OnBootSec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

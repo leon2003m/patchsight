@@ -1,0 +1,10 @@
+{{define "content"}}
+{{with .Parked}}
+<div class="note warn" role="note"><strong>This host is parked.</strong> An admin parked it on {{.ParkedAt.Format "2006-01-02 15:04"}} UTC ({{.Actor}}). Reason: {{.Reason}}<br>PatchSight does not collect, count or warn about a parked host. The stored history and assessments stay.{{if .History}} <a href="{{.Base}}/history">Show the history</a>.{{end}}</div>
+{{if $.Admin}}<form method="post" action="{{.Base}}/unpark" class="filter"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">Unpark this host</button> <small>The next inventory update reads the host again.</small></form>{{end}}
+{{if .Purge}}<details class="card fold" id="purge"><summary>Delete the data of this host</summary>
+<p>This deletes all data of this host: its history, findings, assessments, facts, proposals and confirmations. You cannot undo this. The host stays parked, so no data comes back. The audit log keeps one entry with the counts of the deleted rows. Type the host name to confirm.</p>
+<form method="post" action="{{.Base}}/purge"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><label>Host name <input type="text" name="confirm_name" required autocomplete="off"></label> <button type="submit">Purge all data of this host</button></form>
+</details>{{else if .PurgeLater}}<p><small>You can delete the data of this host after the next inventory update.</small></p>{{end}}
+{{end}}
+{{end}}

@@ -1,0 +1,29 @@
+# Caddy in front of PatchSight (bring-your-own-proxy mode, docs/INSTALL.md section 6.5).
+# Replace patchsight.example.com and the hash. Caddy gets its own certificate and redirects http to https.
+# oauth2-proxy listens on 127.0.0.1:4180 (UI). The status bridge listens on a unix socket
+# in the host directory PW_BYO_STATUS_SOCK_DIR. The Caddy user must be in the group PW_BYO_STATUS_GID.
+# Caddy sets X-Forwarded-For/Proto/Host by itself. No websocket setting is needed.
+
+patchsight.example.com {
+	header Strict-Transport-Security "max-age=31536000"
+
+	# Zabbix pulls the status API. Basic Auth is required. Only GET works.
+	# Make the hash with:  caddy hash-password
+	@status {
+		method GET
+		path /api/v1/status
+	}
+	handle @status {
+		basic_auth {
+			pw-status REPLACE_WITH_BCRYPT_HASH
+		}
+		reverse_proxy unix//opt/patchsight/status-sock/status.sock {
+			header_up -Authorization
+		}
+	}
+
+	# Everything else goes to oauth2-proxy (OIDC login). Never point this at the app itself.
+	handle {
+		reverse_proxy 127.0.0.1:4180
+	}
+}

@@ -1,0 +1,21 @@
+---
+# dnf itself refuses to remove its protected packages (for example sudo): it exits 1 and names
+# them in stderr ("protected packages: ..."); those names go into the plan too.
+# "dnf remove --assumeno" prints the transaction and exits 1 ("Operation aborted"). The packages
+# are listed between the "Removing" headers and the "Transaction Summary" line. A long name can
+# sit alone on its line, so the architecture column is optional in the pattern.
+- name: Simulate the removal with dnf
+  ansible.builtin.command:
+    argv: "{{ ['dnf', 'remove', '--assumeno', '--setopt=clean_requirements_on_remove=0', '--'] + pw_present }}"
+  register: pw_sim
+  changed_when: false
+  failed_when: pw_sim.rc not in [0, 1]
+
+- name: Read the plan
+  ansible.builtin.set_fact:
+    pw_plan: >-
+      {{ (pw_sim.stdout | regex_search('(?s)Removing.*?Transaction Summary') | default('', true))
+         | regex_findall('(?m)^ ([A-Za-z0-9][A-Za-z0-9+._-]*)(?: +(?:noarch|x86_64|aarch64|i686|armv7hl|s390x|ppc64le))?(?: |$)')
+         | reject('in', ['Package', 'Removing', 'Transaction'])
+         | union(pw_sim.stderr | regex_findall('protected packages: ([^\n]+)') | join(', ') | split(', ') | reject('equalto', ''))
+         | unique | list }}
