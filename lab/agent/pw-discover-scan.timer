@@ -1,0 +1,11 @@
+[Unit]
+Description=PatchSight: nightly search for programs outside the package manager (root view)
+
+[Timer]
+OnCalendar=*-*-* 03:20:00
+RandomizedDelaySec=1h
+OnBootSec=7min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

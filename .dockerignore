@@ -1,0 +1,14 @@
+.git
+bin
+data
+secrets
+lab
+docs
+config.toml
+*.db*
+# secrets and local agent files never go into a build context (also in subfolders)
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/.claude

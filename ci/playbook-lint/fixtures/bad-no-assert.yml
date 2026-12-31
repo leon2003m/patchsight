@@ -1,0 +1,8 @@
+---
+- name: p
+  hosts: "{{ target_hosts }}"
+  gather_facts: false
+  tasks:
+    - name: no validation of target_hosts, stack or tag
+      ansible.builtin.command:
+        argv: [echo, "{{ stack }}", "{{ tag }}"]

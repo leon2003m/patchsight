@@ -1,0 +1,30 @@
+{"resultsPerPage":2000,"startIndex":0,"totalResults":4,"vulnerabilities":[
+{"cve":{"id":"CVE-2026-3001","lastModified":"2026-11-01T00:00:00.000",
+ "metrics":{"cvssMetricV31":[{"cvssData":{"baseScore":8.1}}]},
+ "configurations":[{"operator":"AND","nodes":[
+  {"operator":"OR","negate":false,"cpeMatch":[
+   {"vulnerable":true,"criteria":"cpe:2.3:o:acme:gw_firmware:*:*:*:*:*:*:*:*","versionStartIncluding":"3.0","versionEndExcluding":"3.4.2"}]},
+  {"operator":"OR","negate":false,"cpeMatch":[
+   {"vulnerable":false,"criteria":"cpe:2.3:h:acme:gw-200:-:*:*:*:*:*:*:*"},
+   {"vulnerable":false,"criteria":"cpe:2.3:h:acme:gw-300:-:*:*:*:*:*:*:*"}]}]}]}},
+{"cve":{"id":"CVE-2026-3002","lastModified":"2026-11-02T00:00:00.000",
+ "metrics":{"cvssMetricV31":[{"cvssData":{"baseScore":9.8}}]},
+ "configurations":[{"operator":"AND","nodes":[
+  {"operator":"OR","negate":false,"cpeMatch":[
+   {"vulnerable":true,"criteria":"cpe:2.3:o:acme:gw_firmware:*:*:*:*:*:*:*:*","versionEndIncluding":"2.9"}]},
+  {"operator":"OR","negate":false,"cpeMatch":[
+   {"vulnerable":false,"criteria":"cpe:2.3:h:acme:gw-500:-:*:*:*:*:*:*:*"}]}]}]}},
+{"cve":{"id":"CVE-2026-3003","lastModified":"2026-11-03T00:00:00.000",
+ "metrics":{"cvssMetricV31":[{"cvssData":{"baseScore":6.5}}]},
+ "configurations":[{"operator":"AND","nodes":[
+  {"operator":"OR","negate":false,"cpeMatch":[
+   {"vulnerable":true,"criteria":"cpe:2.3:o:acme:gw_firmware:3.1:*:*:*:*:*:*:*"},
+   {"vulnerable":true,"criteria":"unreadable criteria"}]},
+  {"operator":"OR","negate":false,"cpeMatch":[
+   {"vulnerable":false,"criteria":"cpe:2.3:h:acme:gw-200:-:*:*:*:*:*:*:*"}]}]}]}},
+{"cve":{"id":"CVE-2026-3004","lastModified":"2026-11-04T00:00:00.000",
+ "metrics":{"cvssMetricV31":[{"cvssData":{"baseScore":5.0}}]},
+ "configurations":[{"operator":"AND","nodes":[
+  {"operator":"OR","negate":false,"cpeMatch":[
+   {"vulnerable":false,"criteria":"cpe:2.3:h:acme:gw-200:-:*:*:*:*:*:*:*"}]}]}]}}
+]}
