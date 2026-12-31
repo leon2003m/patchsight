@@ -1,0 +1,62 @@
+# PatchSight config for the lab/auth stack (compose project pwauth).
+#
+# The app listens on a unix socket in a volume shared ONLY with the oauth2-proxy
+# container. There is no TCP port, so no allow_nonloopback is needed: nothing
+# else on pwlab_pwlab (which PatchSight must join to reach Zabbix/Semaphore)
+# can talk to it. (A 0.0.0.0 TCP bind + allow_nonloopback would also be
+# reachable by every other container on pwlab_pwlab.)
+listen = "unix:/run/pw/web.sock"
+allow_nonloopback = false
+
+# Zabbix status API (GET /api/v1/status only, no auth code in PatchSight). A second unix
+# socket in a volume shared ONLY with the traefik bridge sidecar; Traefik enforces
+# HTTP Basic Auth (user pw-status) and is the only published way in (127.0.0.1:18105).
+status_listen = "unix:/run/pwstatus/status.sock"
+
+public_url = "http://127.0.0.1:18100"   # the oauth2-proxy URL users (and the Origin check) see
+cookie_secure = false                   # plain http, lab only
+
+admin_group  = "patchsight-admin"
+viewer_group = "patchsight-viewer"
+
+db_path = "/data/patchsight.db"
+kill_switch_path = "/data/KILL"
+max_tasks_per_hour = 50
+
+[zabbix]
+url = "http://zabbix-web:8080/api_jsonrpc.php"
+allow_http = true
+token_file = "/run/secrets/zabbix_token"
+timeout = "15s"
+poll_interval = "30s"
+host_groups = []
+
+# V1 default: analysis only. No approve route or UI, nothing is started, no Semaphore
+# token or HMAC secret is mounted or read. The url is only shown as a link on the
+# proposal pages (the admin starts the rollout in Semaphore by hand).
+[semaphore]
+enabled = false
+url = "http://semaphore:3000"    # in the pwlab network (host side: 127.0.0.1:18130)
+allow_http = true
+project_id = 1
+# Playbook check (docs/PLAYBOOK-CHECK.md): guest token, read only; analysis only, starts nothing.
+status_token_file = "/run/secrets/semaphore_status_token"
+
+[semaphore.templates.os_update]
+fixes = "os_update"
+semaphore_template_id = 1
+playbook = "system-update.yml"
+
+[semaphore.templates.stack_update]
+fixes = "stack_update"
+semaphore_template_id = 2
+playbook = "stack-update.yml"
+
+# CVE matching with the real trivy (offline). The DB is the lab's shared volume (pwlab_trivy-cache,
+# filled by lab/scripts/trivy-db-update.sh), mounted read-only at /trivy/db; /trivy itself is scratch.
+[trivy]
+enabled = true
+binary = "/usr/local/bin/trivy"
+cache_dir = "/trivy"
+scan_interval = "1h"
+timeout = "5m"

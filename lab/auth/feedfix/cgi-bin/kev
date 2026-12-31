@@ -1,0 +1,12 @@
+#!/bin/sh
+# Lab fixture for the CISA KEV catalogue (busybox httpd CGI). dateReleased is today, so the feed is never stale.
+now=$(date -u +%Y-%m-%dT00:00:00Z)
+today=$(date -u +%Y-%m-%d)
+printf 'Content-Type: application/json\r\n\r\n'
+cat <<EOF
+{"title":"lab fixture","catalogVersion":"lab","dateReleased":"$now","count":3,"vulnerabilities":[
+{"cveID":"CVE-2026-90020","vendorProject":"Fortinet","product":"FortiOS","dateAdded":"$today","knownRansomwareCampaignUse":"Known"},
+{"cveID":"CVE-2026-90041","vendorProject":"VendorX","product":"Widget","dateAdded":"$today","knownRansomwareCampaignUse":"Unknown"},
+{"cveID":"CVE-2026-90050","vendorProject":"SomeOtherVendor","product":"Unrelated","dateAdded":"$today","knownRansomwareCampaignUse":"Unknown"}
+]}
+EOF

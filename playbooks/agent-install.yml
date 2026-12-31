@@ -1,0 +1,1229 @@
+---
+# patchsight: description=Install the PatchSight Zabbix agent scripts and set up zabbix_agent2.conf on a fleet (optional language scan timer)
+# Install the PatchSight agent side on every host of the inventory (or of one group). Run it again at any time: a
+# second run changes nothing. It works in --check mode.
+# Variables (set with -e, in the inventory or in group_vars):
+#   pw_zabbix_server   - required only when the playbook sets ServerActive= (see below). The Zabbix server or
+#                        proxy (host, host:port, comma list, or a semicolon list for a Zabbix cluster).
+#                        The playbook sets ServerActive= only when the host has no active ServerActive= line.
+#                        An existing non-empty ServerActive= is kept, so a host that reports to a per-network
+#                        proxy keeps its proxy. The run prints a note when the kept value differs from
+#                        pw_zabbix_server.
+#   pw_force_server_active - optional, default false. true replaces an existing ServerActive= with
+#                        pw_zabbix_server. pw_zabbix_server is required then.
+#   pw_integration_mode - optional, default false. true writes only drop-in files: the UserParameter file, the
+#                        scripts and the unit files. The playbook never changes the main agent config then
+#                        (no ServerActive, Hostname, Server or Timeout change). Your own configuration
+#                        management owns the main config. It must hold what the "Integration mode" block lists.
+#   pw_restart_agent   - optional, default true. false stops the restart of zabbix-agent2 (for tests, or when your
+#                        own tooling restarts the agent).
+#   pw_hosts           - optional, default all. The inventory host or group that the play runs on.
+#   pw_serial          - optional, default 5. How many hosts the play handles at a time (a number or a
+#                        percentage like "10%"), so that agent restarts and package installs are staggered
+#                        and guests of one hypervisor are not all busy at once. A batch in which every host
+#                        fails stops the run. Set it with -e only: Ansible reads it before host variables.
+#   pw_zabbix_hostname - optional. The host name in Zabbix (Hostname=). When set, it replaces an existing Hostname= line.
+#                        When not set, an existing active Hostname= line is kept; only a host with no active
+#                        Hostname= line gets inventory_hostname.
+#   pw_active_only     - optional, default false. true deletes the Server= line (turns passive checks off).
+#                        The default leaves Server= alone, so existing passive checks keep working.
+#   pw_lang_scan       - optional, default false. true installs and enables the language scan timer.
+#   pw_crypto_scan     - optional, default false. true installs and enables the crypto inventory timer
+#                        (daily; local TLS tests, sshd -T and openssl.cnf, read-only; docs/CRYPTO-EXPOSURE.md).
+#   pw_firmware_scan   - optional, default false. true installs and enables the firmware inventory timer
+#                        (daily; BIOS/UEFI, BMC, NICs, disks, fwupd; read-only; docs/FIRMWARE.md).
+#   pw_discover_scan   - optional, default false. true installs and enables the root discovery timer
+#                        (nightly; programs in /root and home folders, started by systemd units and cron jobs;
+#                        read-only; docs/ZABBIX-KEYS.md, patchsight.unmanaged.files).
+#   pw_root_helper     - optional, default false. true turns on the root helper: a sudoers rule for the one read-only
+#                        script pw-root-read.sh, the list /etc/patchsight/root-read.paths (written only when it does
+#                        not exist) and the switch file /etc/patchsight/root-helper.enabled. It lets the unmanaged
+#                        files item look into directories that the user zabbix cannot read. Read the security
+#                        trade-off in docs/INSTALL.md ("Root helper") first. false does not remove an earlier setup.
+#   pw_docker_proxy    - optional, default true (older name: pw_docker_info). On a host that has /var/run/docker.sock,
+#                        the playbook runs the maintained container wollomatic/socket-proxy as the systemd unit
+#                        pw-docker-proxy.service. The proxy listens only on the unix socket
+#                        /run/patchsight-docker/docker.sock (no TCP port), mode 0660, owner pw-docker-proxy (a system
+#                        user that the playbook creates), group zabbix. It lets only GET of the container list and the
+#                        image list through (/containers/json, /images/json); every other call gets 403 or 405. The
+#                        container runs read-only, with no network, no capabilities and no new privileges. The
+#                        playbook also installs curl and jq, writes /etc/patchsight/docker-proxy.env and pulls the
+#                        image. PatchSight runs no own code on the host for Docker. Why a systemd unit and not
+#                        community.docker: the repository installs no Ansible collection, and the unit creates the
+#                        socket directory again after each boot. A host without /var/run/docker.sock is not touched.
+#                        false turns this off; the Docker items of that host are then "not covered".
+#                        The playbook always removes the Docker info service of older versions (pw-docker-info.socket,
+#                        pw-docker-info.service and the binary /usr/local/lib/patchsight/pw-docker-info).
+#                        It never removes another Docker socket proxy container. When you used one before, remove it
+#                        by hand (`docker rm -f <proxy container>`) and delete /etc/patchsight/docker-host. A generic
+#                        Docker socket proxy (for example tecnativa or linuxserver socket-proxy) lets every local user
+#                        read container environment variables.
+#   pw_docker_proxy_image - optional. The proxy image, pinned by digest (name[:tag]@sha256:...). The default is
+#                        ghcr.io/leon2003m/patchsight-socket-proxy:1.14.0-go1.27.5: the upstream source of
+#                        wollomatic/socket-proxy 1.14.0, rebuilt with Go 1.27.5 by deploy/socket-proxy/Dockerfile.
+#                        The upstream 1.14.0 image is built with Go 1.27.4 and has fixable Go stdlib CVEs. The command
+#                        line and the systemd unit are the same for both images. Set this variable to a mirror of the
+#                        image (for example a Harbor proxy cache) when the hosts cannot reach ghcr.io. The playbook
+#                        refuses an image without a digest.
+#   pw_docker_mode     - optional, default proxy. timer or cron installs the Docker snapshot job instead of the socket
+#                        proxy (docs/INSTALL.md, "Docker snapshot"; same result as install.sh --docker-mode): the system
+#                        user pw-docker (no login, member of the group of docker.sock; zabbix never is), the directory
+#                        /var/lib/patchsight/docker (pw-docker:zabbix, 2750), /etc/patchsight/docker-snapshot and
+#                        pw-docker-snapshot.service + .timer (timer) or /etc/cron.d/pw-docker-snapshot (cron), every
+#                        5 minutes. It stops pw-docker-proxy.service. proxy removes the snapshot job again.
+#                        pw_docker_proxy=false turns off all modes.
+#   pw_podman_proxy    - optional, default false. true supports a host with ROOTFUL Podman and no Docker engine
+#                        (/usr/bin/podman; /var/run/docker.sock is missing or a link to the Podman socket). The playbook
+#                        enables podman.socket and runs the same proxy image with podman, as the unit
+#                        pw-podman-proxy.service, on the same proxy socket. pw_docker_mode has no effect on such a host.
+#                        pw_docker_proxy=false turns it off too. false does not remove an earlier setup. A host with a
+#                        Docker engine keeps the Docker setup. For rootless Podman use pw_podman_rootless_users.
+#   pw_podman_rootless_users - optional, default []. The users that run ROOTLESS Podman (for example the user of a
+#                        CI runner). For each user the playbook enables linger and the user's podman.socket, makes
+#                        /var/lib/patchsight/podman/<uid> (<user>:zabbix, 2750) and enables
+#                        pw-podman-user-snapshot@<user>.timer (every 5 minutes, runs as that user, two read-only
+#                        lists: containers and images). Set it per host. A user that you remove from the list keeps
+#                        the earlier setup (docs/INSTALL.md, "Rootless Podman"). Independent of pw_docker_proxy.
+#   pw_docker_proxy_local_passive - optional, default false (older name: pw_docker_info_local_passive). The items
+#                        patchsight.docker.* read the proxy. Zabbix agent2 has no per-user access check on its passive
+#                        port. When Server= in the agent configuration holds a loopback address (127.0.0.0/8, ::1,
+#                        localhost) or an address of the host itself, every local user can connect to the agent and
+#                        read the Docker items (container names, images, environment-free metadata). So the playbook
+#                        REFUSES a Docker host (pw_docker_proxy true, /var/run/docker.sock present, not Alpine) in that
+#                        case, before it changes anything. Ways out: pw_active_only=true (deletes Server=), remove the
+#                        local addresses from Server= (the playbook never edits Server= for you), pw_docker_proxy=false,
+#                        or pw_docker_proxy_local_passive=true (you accept that every local user reads the Docker items).
+#                        Only the main agent config (pw_agent_conf) is checked, not other files that it includes.
+#   pw_agent_src       - optional, default ../lab/agent next to this directory. The folder with the agent files.
+#   pw_agent_conf      - optional, default /etc/zabbix/zabbix_agent2.conf.
+#   pw_agent_conf_dir  - optional, default /etc/zabbix/zabbix_agent2.d (the folder that the Include= line reads).
+#   pw_agent_vendor_conf - optional, default /usr/etc/zabbix/zabbix_agent2.conf. Used when pw_agent_conf does not
+#                        exist (SUSE 16). This file is never edited: the settings go into the drop-in
+#                        zz-patchsight-agent.conf in pw_agent_conf_dir.
+#   pw_agent_sysconfig - optional, default /etc/sysconfig/zabbix-agent2. A CONFFILE= there that names another file
+#                        stops the run.
+# Integration mode: what the main config (pw_agent_conf) must hold
+#   Include=/etc/zabbix/zabbix_agent2.d/*.conf   the folder of pw_agent_conf_dir; it holds patchsight.conf.
+#   ServerActive=<your server or proxy>          the PatchSight items are active items.
+#   Hostname=<name>                              the host name that Zabbix knows (or HostnameItem=).
+#   Timeout=30                                   only for Zabbix agent 6.x or older. Zabbix 7.0 and newer use the
+#                                                timeout of each item (the template sets 30 s, and 120 s for some
+#                                                items), so the agent Timeout is not needed there.
+#   A Server= line is not needed (the PatchSight items are not passive).
+# In normal mode the playbook sets Timeout=30 only when the agent is older than 7.0, or its version is unknown.
+# OS support: Debian family, RHEL family (including Fedora), SUSE, Arch Linux and Alpine. The playbook skips every
+# other host with a message and changes nothing there. The scripts need no sudo. The only sudoers file is the optional
+# root helper (pw_root_helper, off by default; not set up on Alpine, which has no sudo or visudo by default).
+# Alpine: the agent scripts need bash, so the playbook runs `apk add --no-cache bash` when /bin/bash is missing
+# (it never runs `apk update` or `apk upgrade`). The agent runs under OpenRC, so the playbook restarts it with the
+# service module (rc-service). The systemd parts are skipped on Alpine with a warning: the language, crypto,
+# firmware and discovery scan timers (pw_lang_scan, pw_crypto_scan, pw_firmware_scan, pw_discover_scan) and the Docker socket proxy. Those items
+# stay not covered there. Run `apk update` from cron on the host (docs/INSTALL.md).
+# The input checks run first in each batch (pw_serial). A bad input stops the run before any change.
+# Prerequisite: zabbix-agent2 is installed. This playbook does not install it.
+# Example: ansible-playbook -i inventory.ini playbooks/agent-install.yml -e pw_zabbix_server=proxy.example.com
+
+- name: Install the PatchSight agent scripts
+  hosts: "{{ pw_hosts | default('all') }}"
+  serial: "{{ pw_serial | default(5) }}"
+  become: true
+  gather_facts: false
+  force_handlers: true  # a later failure must not lose the restart that a finished change needs
+  vars:
+    pw_src: "{{ pw_agent_src | default(playbook_dir ~ '/../lab/agent') }}"
+    pw_conf: "{{ pw_agent_conf | default('/etc/zabbix/zabbix_agent2.conf') }}"
+    pw_conf_dir: "{{ pw_agent_conf_dir | default('/etc/zabbix/zabbix_agent2.d') }}"
+    pw_vendor_conf: "{{ pw_agent_vendor_conf | default('/usr/etc/zabbix/zabbix_agent2.conf') }}"
+    pw_sysconfig: "{{ pw_agent_sysconfig | default('/etc/sysconfig/zabbix-agent2') }}"
+    pw_dropin: zz-patchsight-agent.conf
+    pw_edit_conf: "{{ pw_conf_dir ~ '/' ~ pw_dropin if pw_usretc | bool else pw_conf }}"
+    pw_name: "{{ pw_zabbix_hostname | default(inventory_hostname) }}"
+    pw_name_given: "{{ pw_zabbix_hostname is defined }}"
+    pw_integration: "{{ pw_integration_mode | default(false) | bool }}"
+    pw_force_sa: "{{ pw_force_server_active | default(false) | bool }}"
+    pw_families: [Debian, RedHat, Suse, Archlinux, Alpine]
+    pw_alpine: "{{ ansible_facts['os_family'] | default('') == 'Alpine' }}"
+    pw_server_re: '^[A-Za-z0-9._:,;\[\]-]+$'
+    # pw_docker_info and pw_docker_info_local_passive are the names of older versions; they still work.
+    pw_dp_on: "{{ pw_docker_proxy | default(pw_docker_info | default(true)) }}"
+    pw_dp_local_passive: "{{ pw_docker_proxy_local_passive | default(pw_docker_info_local_passive | default(false)) }}"
+    pw_dmode: "{{ pw_docker_mode | default('proxy') }}"
+    pw_pm_opt: "{{ pw_podman_proxy | default(false) }}"
+    pw_rootless: "{{ pw_podman_rootless_users | default([]) }}"
+    pw_dp_image: >-
+      {{ pw_docker_proxy_image | default('ghcr.io/leon2003m/patchsight-socket-proxy:1.14.0-go1.27.5@sha256:95778fda11692d40ef3c35654b36750c44580b518e50866ff484aed12a71b442') }}
+  tasks:
+    - name: The switches and the host selector must be valid
+      ansible.builtin.assert:
+        that:
+          - (pw_lang_scan | default(false) | string | lower) in ['true', 'false']
+          - (pw_crypto_scan | default(false) | string | lower) in ['true', 'false']
+          - (pw_firmware_scan | default(false) | string | lower) in ['true', 'false']
+          - (pw_discover_scan | default(false) | string | lower) in ['true', 'false']
+          - (pw_root_helper | default(false) | string | lower) in ['true', 'false']
+          - (pw_active_only | default(false) | string | lower) in ['true', 'false']
+          - (pw_dp_on | string | lower) in ['true', 'false']
+          - (pw_dp_local_passive | string | lower) in ['true', 'false']
+          - pw_dmode in ['proxy', 'timer', 'cron']
+          - (pw_pm_opt | string | lower) in ['true', 'false']
+          - pw_dp_image is match('^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$')
+          - (pw_force_server_active | default(false) | string | lower) in ['true', 'false']
+          - (pw_integration_mode | default(false) | string | lower) in ['true', 'false']
+          - pw_hosts | default('all') is string
+          - pw_hosts | default('all') is match('^[A-Za-z0-9._:,&!*-]+$')
+        fail_msg: >-
+          refusing: pw_lang_scan, pw_crypto_scan, pw_firmware_scan, pw_discover_scan, pw_root_helper, pw_docker_proxy, pw_podman_proxy, pw_docker_proxy_local_passive,
+          pw_active_only, pw_force_server_active and pw_integration_mode must be true or false, pw_hosts must be an inventory host or group,
+          pw_docker_mode must be proxy, timer or cron, and pw_docker_proxy_image must be pinned by digest (name[:tag]@sha256:<64 hex>)
+        quiet: true
+      run_once: true
+
+    - name: The rootless Podman users must be a list of plain user names
+      ansible.builtin.assert:
+        that:
+          - pw_rootless is sequence and pw_rootless is not string and pw_rootless is not mapping
+          - pw_rootless | reject('match', '^[A-Za-z_][A-Za-z0-9_.-]{0,31}$') | list | length == 0
+          - "'root' not in pw_rootless"
+        fail_msg: "refusing: pw_podman_rootless_users must be a list of user names (not root)"
+        quiet: true
+
+    - name: A given Zabbix server must be a plain host list
+      ansible.builtin.assert:
+        that:
+          - pw_zabbix_server is string
+          - pw_zabbix_server is match(pw_server_re)
+        fail_msg: "refusing: set pw_zabbix_server to your Zabbix server or proxy (letters, digits and . _ : , ; [ ] - only)"
+        quiet: true
+      run_once: true
+      when: pw_zabbix_server is defined
+
+    - name: Forcing ServerActive needs the Zabbix server
+      ansible.builtin.assert:
+        that: pw_zabbix_server is defined
+        fail_msg: "refusing: pw_force_server_active is true, so set pw_zabbix_server"
+        quiet: true
+      run_once: true
+      when: not pw_integration and pw_force_sa
+
+    - name: The agent files must exist on the control machine
+      ansible.builtin.stat:
+        path: "{{ pw_src }}/patchsight.conf"
+      register: pw_src_conf
+      run_once: true
+      delegate_to: localhost
+      become: false
+
+    - name: Stop when the agent files are missing
+      ansible.builtin.assert:
+        that:
+          - pw_src_conf.stat.exists
+          - query('ansible.builtin.fileglob', pw_src ~ '/pw-*.sh') | length > 0
+        fail_msg: "refusing: patchsight.conf or pw-*.sh not found. Set pw_agent_src to the lab/agent folder of PatchSight."
+        quiet: true
+      run_once: true
+
+    - name: The Zabbix host name must be plain text
+      ansible.builtin.assert:
+        that:
+          - pw_name is string
+          - pw_name is match('^[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}$')
+        fail_msg: "refusing: pw_zabbix_hostname is not a valid Zabbix host name"
+        quiet: true
+
+    - name: Read the OS family of the host
+      ansible.builtin.setup:
+        gather_subset: [min]
+
+    - name: Say that a host with an unsupported OS family is skipped
+      ansible.builtin.debug:
+        msg: >-
+          SKIPPED {{ inventory_hostname }}: OS family {{ ansible_facts['os_family'] | default('unknown') }}
+          ({{ ansible_facts['distribution'] | default('unknown') }}) is not supported. The playbook changes nothing there.
+          PatchSight shows the host as unsupported OS. It is not covered, and not clean.
+      when: ansible_facts['os_family'] | default('') not in pw_families
+
+    - name: End the play for a host with an unsupported OS family
+      ansible.builtin.meta: end_host
+      when: ansible_facts['os_family'] | default('') not in pw_families
+
+    - name: Look for the agent configuration file
+      ansible.builtin.stat:
+        path: "{{ pw_conf }}"
+      register: pw_conf_stat
+
+    - name: Look for the package configuration (SUSE 16)
+      ansible.builtin.stat:
+        path: "{{ pw_vendor_conf }}"
+      register: pw_vendor_stat
+      when: not pw_conf_stat.stat.exists
+
+    - name: Stop when zabbix-agent2 is not installed
+      ansible.builtin.assert:
+        that: pw_conf_stat.stat.exists or (pw_vendor_stat.stat.exists | default(false))
+        fail_msg: "refusing: {{ pw_conf }} not found (and no {{ pw_vendor_conf }}). Install zabbix-agent2 on this host first."
+        quiet: true
+
+    - name: Note which configuration layout the host has
+      ansible.builtin.set_fact:
+        pw_usretc: "{{ not pw_conf_stat.stat.exists }}"
+
+    - name: Read the agent configuration (read only)
+      ansible.builtin.slurp:
+        src: "{{ pw_conf }}"
+      register: pw_conf_content
+      when: not pw_usretc | bool
+
+    - name: Read the settings in force of the package configuration (read only)
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_facts['python']['executable'] | default('python3') }}"
+          - -c
+          - "{{ lookup('ansible.builtin.file', 'files/agent-conf.py') }}"
+          - "{{ pw_vendor_conf }}"
+          - "{{ pw_conf_dir }}"
+          - "{{ pw_sysconfig }}"
+          - "{{ pw_dropin }}"
+      register: pw_usretc_conf
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: pw_usretc | bool
+
+    - name: Stop when the settings in force cannot be read
+      ansible.builtin.assert:
+        that: pw_usretc_conf.rc == 0
+        fail_msg: "refusing: {{ pw_usretc_conf.stderr_lines | default([]) | last | default('cannot read ' ~ pw_vendor_conf) }}"
+        quiet: true
+      when: pw_usretc | bool
+
+    - name: Read the agent version (read only)
+      ansible.builtin.command:
+        argv: [zabbix_agent2, --version]
+      register: pw_agent_ver
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Work out what the main configuration holds
+      ansible.builtin.set_fact:
+        pw_conf_text: "{{ pw_usretc_conf.stdout if pw_usretc | bool else pw_conf_content.content | b64decode }}"
+        pw_agent_major: "{{ (pw_agent_ver.stdout | default('') | regex_search('\\(Zabbix\\) ([0-9]+)', '\\1') or [''])[0] }}"
+
+    - name: Read ServerActive and Include of the main configuration
+      ansible.builtin.set_fact:
+        pw_sa_current: "{{ (pw_conf_text | regex_search('(?m)^ServerActive=[ \\t]*([^\\s#]+)', '\\1') or [''])[0] }}"
+        pw_has_include: "{{ pw_conf_text is search('(?m)^Include=' ~ (pw_conf_dir | regex_escape)) }}"
+
+    - name: The PatchSight drop-in must be read and must win (SUSE 16)
+      ansible.builtin.assert:
+        that:
+          - pw_conf_text is search('(?m)^Include=' ~ (pw_conf_dir | regex_escape) ~ '(/([*][.]conf)?)?$')
+          - pw_conf_text is not search('(?m)^#later=')
+        fail_msg: >-
+          refusing: {{ pw_vendor_conf }} has no Include= line for {{ pw_conf_dir }}, or a drop-in read after
+          {{ pw_dropin }} sets Server, ServerActive, Hostname or Timeout
+          ({{ pw_conf_text | regex_findall('(?m)^#later=(.*)$') | join(', ') }}).
+        quiet: true
+      when: pw_usretc | bool and not pw_integration
+
+    - name: Decide about ServerActive (set it only when missing or empty, or when forced)
+      ansible.builtin.set_fact:
+        pw_set_sa: "{{ pw_sa_current == '' or pw_force_sa }}"
+
+    - name: A host that needs ServerActive needs the Zabbix server variable
+      ansible.builtin.assert:
+        that: pw_zabbix_server is defined
+        fail_msg: "refusing: {{ inventory_hostname }} has no ServerActive line. Set pw_zabbix_server."
+        quiet: true
+      when: pw_set_sa | bool and not pw_integration
+
+    - name: Note an existing ServerActive that differs from pw_zabbix_server
+      ansible.builtin.debug:
+        msg: >-
+          NOTE {{ inventory_hostname }}: ServerActive={{ pw_sa_current }} is kept. It differs from
+          pw_zabbix_server={{ pw_zabbix_server }}. Set pw_force_server_active=true to replace it.
+      when:
+        - not pw_integration
+        - pw_sa_current != ''
+        - pw_zabbix_server is defined
+        - pw_sa_current != pw_zabbix_server
+        - not pw_force_sa
+
+    - name: Warn when the main configuration lacks a line that PatchSight needs
+      ansible.builtin.debug:
+        msg: >-
+          WARNING {{ inventory_hostname }}: {{ pw_vendor_conf if pw_usretc | bool else pw_conf }} has
+          {{ 'no active Include= line for ' ~ pw_conf_dir ~ ' (the PatchSight items are not read). ' if not (pw_has_include | bool) else '' }}
+          {{ 'No active ServerActive= line (the PatchSight items are not sent). ' if pw_sa_current == '' else '' }}
+          See the header of this playbook.
+      when: pw_integration and (not (pw_has_include | bool) or pw_sa_current == '')
+
+    - name: Look for the Docker socket before any change
+      ansible.builtin.stat:
+        path: /var/run/docker.sock
+      register: pw_docker_sock_early
+      when: pw_dp_on | bool and not (pw_alpine | bool)
+
+    - name: Look for Podman (pw_podman_proxy)
+      ansible.builtin.stat:
+        path: /usr/bin/podman
+      register: pw_podman_bin
+      when: pw_dp_on | bool and pw_pm_opt | bool and not (pw_alpine | bool)
+
+    # podman-docker links /var/run/docker.sock to the Podman socket: that is not a Docker engine.
+    - name: Work out the container engine of the host
+      ansible.builtin.set_fact:
+        pw_docker_engine: >-
+          {{ (pw_docker_sock_early.stat.exists | default(false))
+             and (pw_docker_sock_early.stat.lnk_source | default('')) is not search('/podman/podman[.]sock$') }}
+
+    - name: Work out if the host gets the Podman proxy
+      ansible.builtin.set_fact:
+        pw_podman_host: >-
+          {{ (pw_podman_bin.stat.exists | default(false)) and not (pw_docker_engine | bool) }}
+
+    - name: Warn that Podman is not inventoried next to a Docker engine
+      ansible.builtin.debug:
+        msg: >-
+          WARNING {{ inventory_hostname }}: the host has Docker and Podman. PatchSight reads Docker only. While Podman
+          containers run, the container list of this host is "not covered".
+      when: (pw_podman_bin.stat.exists | default(false)) and (pw_docker_engine | bool)
+
+    - name: Work out the Server= entries that the agent keeps
+      ansible.builtin.set_fact:
+        pw_server_kept: >-
+          {{ '' if ((pw_active_only | default(false) | bool) and not pw_integration)
+             else (pw_conf_text | regex_findall('(?m)^Server=([^#\n]*)') | map('trim')
+                   | reject('equalto', '') | join(',')) }}
+        pw_docker_will_install: >-
+          {{ not (pw_alpine | bool)
+             and (((pw_dp_on | bool) and ((pw_docker_engine | bool) or (pw_podman_host | bool)))
+                  or (pw_rootless | length > 0)) }}
+
+    - name: Read the addresses of the host (only to check Server=)
+      ansible.builtin.setup:
+        gather_subset: [network]
+      when: pw_docker_will_install | bool and pw_server_kept != ''
+
+    - name: Find the Server= entries that local users can use (loopback or an address of this host)
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_facts['python']['executable'] | default('python3') }}"
+          - -c
+          - "{{ lookup('ansible.builtin.file', 'files/server-local.py') }}"
+          - "{{ pw_server_kept }}"
+          - "{{ (ansible_facts['all_ipv4_addresses'] | default([]) + ansible_facts['all_ipv6_addresses'] | default([])) | join(',') }}"
+      register: pw_server_local
+      changed_when: false
+      check_mode: false
+      when: pw_docker_will_install | bool and pw_server_kept != ''
+
+    - name: Work out the local Server= entries
+      ansible.builtin.set_fact:
+        pw_server_local_hits: "{{ (pw_server_local.stdout | default('[]') | from_json) if (pw_server_local is not skipped) else [] }}"
+
+    - name: Refuse a Docker host whose passive agent port local users can reach
+      ansible.builtin.assert:
+        that: (pw_server_local_hits | length == 0) or (pw_dp_local_passive | bool)
+        fail_msg: >-
+          refusing: {{ inventory_hostname }} has a container engine (Docker or Podman), and Server={{ pw_server_kept }} lets local users
+          ({{ pw_server_local_hits | join(', ') }}) connect to the Zabbix agent. Every local user could then read the
+          patchsight.docker.* items. Choose one way out. (1) pw_active_only=true deletes Server= (passive checks off).
+          (2) Remove the local addresses from Server= yourself; the playbook never edits Server= without your opt-in.
+          (3) pw_docker_proxy=false does not install the Docker socket proxy. (4) pw_docker_proxy_local_passive=true
+          accepts that every local user can read the Docker items.
+        quiet: true
+
+    - name: Warn that every local user can read the Docker items (explicit opt-in)
+      ansible.builtin.debug:
+        msg: >-
+          WARNING {{ inventory_hostname }}: pw_docker_proxy_local_passive=true. Server={{ pw_server_kept }} lets local users
+          connect to the Zabbix agent, so every local user can read the patchsight.docker.* items.
+      when: (pw_server_local_hits | length > 0) and (pw_dp_local_passive | bool)
+
+    - name: Look for bash (the agent scripts need it)
+      ansible.builtin.stat:
+        path: /bin/bash
+      register: pw_bash
+      when: pw_alpine | bool
+
+    - name: Install bash on Alpine (only when missing)
+      ansible.builtin.command:
+        argv: [apk, add, --no-cache, bash]
+      register: pw_apk_bash
+      changed_when: true
+      when: pw_alpine | bool and not pw_bash.stat.exists
+
+    - name: Make the script folder
+      ansible.builtin.file:
+        path: /usr/local/lib/patchsight
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Make the UserParameter folder
+      ansible.builtin.file:
+        path: "{{ pw_conf_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Copy the scripts, root-owned and not writable by others
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: /usr/local/lib/patchsight/{{ item | basename }}
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ query('ansible.builtin.fileglob', pw_src ~ '/pw-*.sh') | sort }}"
+      notify: Restart zabbix-agent2
+
+    - name: Copy the UserParameter file
+      ansible.builtin.copy:
+        src: "{{ pw_src }}/patchsight.conf"
+        dest: "{{ pw_conf_dir }}/patchsight.conf"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart zabbix-agent2
+
+    - name: Delete the old patchwarden.conf (a key that is defined twice stops the agent)
+      ansible.builtin.file:
+        path: "{{ pw_conf_dir }}/patchwarden.conf"
+        state: absent
+      notify: Restart zabbix-agent2
+
+    - name: Main configuration (skipped in integration mode)
+      when: not pw_integration
+      block:
+        - name: Make the PatchSight drop-in (SUSE 16, the package config is not edited)
+          ansible.builtin.lineinfile:
+            path: "{{ pw_edit_conf }}"
+            line: "# Written by PatchSight (install.sh or agent-install.yml). The package config is not edited."
+            insertbefore: BOF
+            create: true
+            owner: root
+            group: root
+            mode: "0644"
+          when: pw_usretc | bool
+          notify: Restart zabbix-agent2
+
+        - name: Set ServerActive (only when missing or empty, or when forced)
+          ansible.builtin.lineinfile:
+            path: "{{ pw_edit_conf }}"
+            create: "{{ pw_usretc | bool }}"
+            mode: "{{ '0644' if pw_usretc | bool else omit }}"
+            regexp: '^ServerActive='
+            insertafter: '^# ServerActive='
+            line: "ServerActive={{ pw_zabbix_server }}"
+          when: pw_set_sa | bool
+          notify: Restart zabbix-agent2
+
+        - name: Delete the Server line (opt-in; it turns off passive checks)
+          ansible.builtin.lineinfile:
+            path: "{{ pw_edit_conf }}"
+            create: "{{ pw_usretc | bool }}"
+            mode: "{{ '0644' if pw_usretc | bool else omit }}"
+            regexp: '^Server='
+            state: absent
+          when: (pw_active_only | default(false) | bool) and not pw_usretc | bool
+          notify: Restart zabbix-agent2
+
+        - name: Turn passive checks off with an empty Server line (SUSE 16, opt-in)
+          ansible.builtin.lineinfile:
+            path: "{{ pw_edit_conf }}"
+            regexp: '^Server='
+            line: "Server="
+            create: true
+            mode: "0644"
+          when: (pw_active_only | default(false) | bool) and pw_usretc | bool
+          notify: Restart zabbix-agent2
+
+        - name: Set Hostname (always when given; else only when no active line exists)
+          ansible.builtin.lineinfile:
+            path: "{{ pw_edit_conf }}"
+            create: "{{ pw_usretc | bool }}"
+            mode: "{{ '0644' if pw_usretc | bool else omit }}"
+            regexp: '^Hostname='
+            insertafter: '^# Hostname='
+            line: "Hostname={{ pw_name }}"
+          when: pw_name_given | bool or not (pw_conf_text is search('(?m)^Hostname='))
+          notify: Restart zabbix-agent2
+
+        - name: Set Timeout to 30 (only agent 6.x or older; Zabbix 7.0 and newer use the timeout of each item)
+          ansible.builtin.lineinfile:
+            path: "{{ pw_edit_conf }}"
+            create: "{{ pw_usretc | bool }}"
+            mode: "{{ '0644' if pw_usretc | bool else omit }}"
+            regexp: '^Timeout='
+            insertafter: '^# Timeout='
+            line: "Timeout=30"
+          when: pw_agent_major == '' or (pw_agent_major | int) < 7
+          notify: Restart zabbix-agent2
+
+    - name: Warn that the systemd parts are not available on Alpine
+      ansible.builtin.debug:
+        msg: >-
+          WARNING {{ inventory_hostname }}: Alpine runs OpenRC, not systemd. The playbook skips
+          {{ 'the language scan timer. ' if (pw_lang_scan | default(false) | bool) else '' }}
+          {{ 'The crypto inventory timer. ' if (pw_crypto_scan | default(false) | bool) else '' }}
+          {{ 'The firmware inventory timer. ' if (pw_firmware_scan | default(false) | bool) else '' }}
+          {{ 'The discovery timer. ' if (pw_discover_scan | default(false) | bool) else '' }}
+          {{ 'The Docker socket proxy or snapshot job. ' if (pw_dp_on | bool) else '' }}
+          Those items stay not covered on this host (not clean).
+      when: >-
+        pw_alpine | bool and ((pw_lang_scan | default(false) | bool) or (pw_crypto_scan | default(false) | bool)
+        or (pw_firmware_scan | default(false) | bool) or (pw_discover_scan | default(false) | bool) or (pw_dp_on | bool))
+
+    - name: Language scan timer (opt-in)
+      when: (pw_lang_scan | default(false) | bool) and not (pw_alpine | bool)
+      block:
+        - name: Copy the language scan unit files
+          ansible.builtin.copy:
+            src: "{{ pw_src }}/{{ item }}"
+            dest: /etc/systemd/system/{{ item }}
+            owner: root
+            group: root
+            mode: "0644"
+          loop:
+            - pw-lang-scan.service
+            - pw-lang-scan.timer
+          register: pw_lang_units
+          notify: Reload systemd
+
+        - name: Run the systemd reload before the timer is enabled
+          ansible.builtin.meta: flush_handlers
+
+        - name: Enable and start the language scan timer
+          ansible.builtin.systemd_service:
+            name: pw-lang-scan.timer
+            enabled: true
+            state: started
+          when: not (ansible_check_mode and pw_lang_units is changed)
+
+    - name: Root helper (opt-in, off by default)
+      when: (pw_root_helper | default(false) | bool) and not (pw_alpine | bool)
+      block:
+        - name: Make the folder for the helper files
+          ansible.builtin.file:
+            path: /etc/patchsight
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Install the sudoers rule for the read-only helper (classic sudo or sudo-rs, checked with visudo first)
+          block:
+            - name: Install the sudoers rule for classic sudo
+              ansible.builtin.copy:
+                src: "{{ pw_src }}/patchsight-root-read.sudoers"
+                dest: /etc/sudoers.d/patchsight-root-read
+                owner: root
+                group: root
+                mode: "0440"
+                validate: /usr/sbin/visudo -cf %s
+          rescue:
+            # sudo-rs rejects "requiretty" (and older sudo-rs any per-command Defaults line).
+            - name: Install the sudoers rule for sudo-rs (visudo rejected the classic file)
+              ansible.builtin.copy:
+                src: "{{ pw_src }}/patchsight-root-read.sudo-rs.sudoers"
+                dest: /etc/sudoers.d/patchsight-root-read
+                owner: root
+                group: root
+                mode: "0440"
+                validate: /usr/sbin/visudo -cf %s
+
+        - name: Write the list of directories the helper may read (only when it does not exist)
+          ansible.builtin.copy:
+            content: |
+              # Directories that pw-root-read.sh may list (one absolute path per line). See docs/INSTALL.md.
+              /opt
+              /srv
+              /var/www
+              /var/opt
+            dest: /etc/patchsight/root-read.paths
+            owner: root
+            group: root
+            mode: "0644"
+            force: false
+
+        - name: Switch the helper on (the unmanaged files script looks for this file)
+          ansible.builtin.copy:
+            content: ""
+            dest: /etc/patchsight/root-helper.enabled
+            owner: root
+            group: root
+            mode: "0644"
+            force: false
+
+    - name: Crypto inventory timer (opt-in)
+      when: (pw_crypto_scan | default(false) | bool) and not (pw_alpine | bool)
+      block:
+        - name: Copy the crypto scan unit files
+          ansible.builtin.copy:
+            src: "{{ pw_src }}/{{ item }}"
+            dest: /etc/systemd/system/{{ item }}
+            owner: root
+            group: root
+            mode: "0644"
+          loop:
+            - pw-crypto-scan.service
+            - pw-crypto-scan.timer
+          register: pw_crypto_units
+          notify: Reload systemd
+
+        - name: Run the systemd reload before the timer is enabled
+          ansible.builtin.meta: flush_handlers
+
+        - name: Enable and start the crypto scan timer
+          ansible.builtin.systemd_service:
+            name: pw-crypto-scan.timer
+            enabled: true
+            state: started
+          when: not (ansible_check_mode and pw_crypto_units is changed)
+
+    - name: Firmware inventory timer (opt-in)
+      when: (pw_firmware_scan | default(false) | bool) and not (pw_alpine | bool)
+      block:
+        - name: Copy the firmware scan unit files
+          ansible.builtin.copy:
+            src: "{{ pw_src }}/{{ item }}"
+            dest: /etc/systemd/system/{{ item }}
+            owner: root
+            group: root
+            mode: "0644"
+          loop:
+            - pw-firmware-scan.service
+            - pw-firmware-scan.timer
+          register: pw_firmware_units
+          notify: Reload systemd
+
+        - name: Run the systemd reload before the timer is enabled
+          ansible.builtin.meta: flush_handlers
+
+        - name: Enable and start the firmware scan timer
+          ansible.builtin.systemd_service:
+            name: pw-firmware-scan.timer
+            enabled: true
+            state: started
+          when: not (ansible_check_mode and pw_firmware_units is changed)
+
+    - name: Discovery timer (opt-in)
+      when: (pw_discover_scan | default(false) | bool) and not (pw_alpine | bool)
+      block:
+        - name: Copy the discovery unit files
+          ansible.builtin.copy:
+            src: "{{ pw_src }}/{{ item }}"
+            dest: /etc/systemd/system/{{ item }}
+            owner: root
+            group: root
+            mode: "0644"
+          loop:
+            - pw-discover-scan.service
+            - pw-discover-scan.timer
+          register: pw_discover_units
+          notify: Reload systemd
+
+        - name: Run the systemd reload before the timer is enabled
+          ansible.builtin.meta: flush_handlers
+
+        - name: Enable and start the discovery timer
+          ansible.builtin.systemd_service:
+            name: pw-discover-scan.timer
+            enabled: true
+            state: started
+          when: not (ansible_check_mode and pw_discover_units is changed)
+
+    - name: Delete the image package script of older versions (its item is gone)
+      ansible.builtin.file:
+        path: /usr/local/lib/patchsight/pw-docker-image-pkgs.sh
+        state: absent
+
+    - name: Remove the PatchSight Docker info service of older versions (pw-docker-info)
+      when: not (pw_alpine | bool)
+      block:
+        - name: Look for the old Docker info unit files
+          ansible.builtin.stat:
+            path: /etc/systemd/system/{{ item }}
+          loop: [pw-docker-info.socket, pw-docker-info.service]
+          register: pw_old_info_units
+
+        - name: Stop and disable the old Docker info socket and service
+          ansible.builtin.systemd_service:
+            name: "{{ item.item }}"
+            state: stopped
+            enabled: false
+          loop: "{{ pw_old_info_units.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+          when: item.stat.exists
+
+        - name: Delete the old Docker info binary and unit files
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /etc/systemd/system/pw-docker-info.socket
+            - /etc/systemd/system/pw-docker-info.service
+            - /usr/local/lib/patchsight/pw-docker-info
+          notify: Reload systemd
+
+    - name: Docker socket proxy (Docker hosts only)
+      when: pw_dp_on | bool and not (pw_alpine | bool)
+      block:
+        - name: Look for the Docker socket
+          ansible.builtin.stat:
+            path: /var/run/docker.sock
+          register: pw_docker_sock
+
+        - name: Remove the Docker snapshot job (pw_docker_mode proxy)
+          when: pw_docker_engine | bool and pw_dmode == 'proxy'
+          ansible.builtin.include_tasks: tasks/docker-snapshot-off.yml
+          vars:
+            pw_snap_keep: proxy
+
+        - name: Look for an old Podman socket proxy unit
+          ansible.builtin.stat:
+            path: /etc/systemd/system/pw-podman-proxy.service
+          register: pw_pm_old_unit
+
+        - name: Stop the Podman socket proxy (the host has a Docker engine now)
+          ansible.builtin.systemd_service:
+            name: pw-podman-proxy.service
+            enabled: false
+            state: stopped
+          when: pw_docker_engine | bool and pw_pm_old_unit.stat.exists
+
+        - name: Install the Docker socket proxy
+          when: pw_docker_engine | bool and pw_dmode == 'proxy'
+          block:
+            - name: Install curl and jq (pw-docker-containers.sh needs them)
+              ansible.builtin.package:
+                name: [curl, jq]
+                state: present
+
+            - name: Create the system user of the proxy (owner of the proxy socket, no login)
+              ansible.builtin.user:
+                name: pw-docker-proxy
+                system: true
+                create_home: false
+                home: /nonexistent
+                shell: /usr/sbin/nologin
+                password: "!"
+
+            - name: Read the user of the proxy and the zabbix group
+              ansible.builtin.getent:
+                database: "{{ item }}"
+                key: "{{ 'pw-docker-proxy' if item == 'passwd' else 'zabbix' }}"
+                fail_key: "{{ not ansible_check_mode }}"
+              loop: [passwd, group]
+              check_mode: false
+
+            - name: Work out the user and group of the proxy (placeholders in check mode before the user exists)
+              ansible.builtin.set_fact:
+                pw_dp_uid: "{{ (ansible_facts['getent_passwd']['pw-docker-proxy'] | default(none) or ['x', '65534'])[1] }}"
+                pw_dp_gid: "{{ (ansible_facts['getent_group']['zabbix'] | default(none) or ['x', '65534'])[1] }}"
+
+            - name: Create the PatchSight configuration directory
+              ansible.builtin.file:
+                path: /etc/patchsight
+                state: directory
+                owner: root
+                group: root
+                mode: "0755"
+
+            - name: Write the settings of the proxy unit
+              ansible.builtin.copy:
+                dest: /etc/patchsight/docker-proxy.env
+                owner: root
+                group: root
+                mode: "0644"
+                content: |
+                  # Written by playbooks/agent-install.yml. Do not edit: the next run replaces this file.
+                  PW_DOCKER_PROXY_IMAGE={{ pw_dp_image }}
+                  PW_DOCKER_PROXY_USER={{ pw_dp_uid }}:{{ pw_dp_gid }}
+                  PW_DOCKER_PROXY_DOCKER_GID={{ pw_docker_sock.stat.gid }}
+              register: pw_dp_env
+
+            - name: Copy the proxy unit file
+              ansible.builtin.copy:
+                src: "{{ pw_src }}/pw-docker-proxy.service"
+                dest: /etc/systemd/system/pw-docker-proxy.service
+                owner: root
+                group: root
+                mode: "0644"
+              register: pw_dp_unit
+              notify: Reload systemd
+
+            - name: Look for the proxy image
+              ansible.builtin.command:
+                argv: [docker, image, inspect, --format, "{{ '{{.Id}}' }}", "{{ pw_dp_image }}"]
+              register: pw_dp_img
+              changed_when: false
+              failed_when: false
+              check_mode: false
+
+            - name: Pull the proxy image (pinned by digest)
+              ansible.builtin.command:
+                argv: [docker, pull, --quiet, "{{ pw_dp_image }}"]
+              when: pw_dp_img.rc != 0
+              changed_when: true
+
+            - name: Run the systemd reload before the proxy is enabled
+              ansible.builtin.meta: flush_handlers
+
+            - name: Enable and start the Docker socket proxy
+              ansible.builtin.systemd_service:
+                name: pw-docker-proxy.service
+                enabled: true
+                state: started
+              register: pw_dp_started
+              when: not (ansible_check_mode and pw_dp_unit is changed)
+
+            - name: Restart the Docker socket proxy after a new image, setting or unit
+              ansible.builtin.systemd_service:
+                name: pw-docker-proxy.service
+                state: restarted
+              when: >-
+                (pw_dp_env is changed or pw_dp_unit is changed) and pw_dp_started is not changed
+                and not ansible_check_mode
+
+    - name: Podman socket proxy (rootful Podman hosts, pw_podman_proxy)
+      when: pw_podman_host | default(false) | bool
+      block:
+        - name: Remove the Docker snapshot job (the Podman proxy replaces it)
+          ansible.builtin.include_tasks: tasks/docker-snapshot-off.yml
+          vars:
+            pw_snap_keep: proxy
+
+        - name: Look for an old Docker socket proxy unit
+          ansible.builtin.stat:
+            path: /etc/systemd/system/pw-docker-proxy.service
+          register: pw_dp_old_unit
+
+        - name: Stop the Docker socket proxy (the host has no Docker engine)
+          ansible.builtin.systemd_service:
+            name: pw-docker-proxy.service
+            enabled: false
+            state: stopped
+          when: pw_dp_old_unit.stat.exists
+
+        - name: Install curl and jq (pw-docker-containers.sh needs them, Podman host)
+          ansible.builtin.package:
+            name: [curl, jq]
+            state: present
+
+        - name: Enable and start the Podman API socket
+          ansible.builtin.systemd_service:
+            name: podman.socket
+            enabled: true
+            state: started
+
+        - name: Look for the Podman socket
+          ansible.builtin.stat:
+            path: /run/podman/podman.sock
+          register: pw_podman_sock
+
+        - name: Create the system user of the proxy (Podman host, no login)
+          ansible.builtin.user:
+            name: pw-docker-proxy
+            system: true
+            create_home: false
+            home: /nonexistent
+            shell: /usr/sbin/nologin
+            password: "!"
+
+        - name: Read the user of the proxy and the zabbix group (Podman host)
+          ansible.builtin.getent:
+            database: "{{ item }}"
+            key: "{{ 'pw-docker-proxy' if item == 'passwd' else 'zabbix' }}"
+            fail_key: "{{ not ansible_check_mode }}"
+          loop: [passwd, group]
+          check_mode: false
+
+        - name: Work out the settings of the Podman proxy
+          ansible.builtin.set_fact:
+            pw_dp_uid: "{{ (ansible_facts['getent_passwd']['pw-docker-proxy'] | default(none) or ['x', '65534'])[1] }}"
+            pw_dp_gid: "{{ (ansible_facts['getent_group']['zabbix'] | default(none) or ['x', '65534'])[1] }}"
+            # Podman may refuse a reference with tag and digest: the digest alone pins the image.
+            pw_pm_image: "{{ pw_dp_image | regex_replace(':[^:/@]+@sha256:', '@sha256:') }}"
+
+        - name: Create the PatchSight configuration directory (Podman host)
+          ansible.builtin.file:
+            path: /etc/patchsight
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Write the settings of the Podman proxy unit
+          ansible.builtin.copy:
+            dest: /etc/patchsight/podman-proxy.env
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              # Written by playbooks/agent-install.yml. Do not edit: the next run replaces this file.
+              PW_PODMAN_PROXY_IMAGE={{ pw_pm_image }}
+              PW_PODMAN_PROXY_USER={{ pw_dp_uid }}:{{ pw_dp_gid }}
+              PW_PODMAN_PROXY_SOCKET_GID={{ pw_podman_sock.stat.gid | default(0) }}
+          register: pw_pm_env
+
+        - name: Copy the Podman proxy unit file
+          ansible.builtin.copy:
+            src: "{{ pw_src }}/pw-podman-proxy.service"
+            dest: /etc/systemd/system/pw-podman-proxy.service
+            owner: root
+            group: root
+            mode: "0644"
+          register: pw_pm_unit
+          notify: Reload systemd
+
+        - name: Look for the proxy image in Podman
+          ansible.builtin.command:
+            argv: [podman, image, exists, "{{ pw_pm_image }}"]
+          register: pw_pm_img
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Pull the proxy image with Podman (pinned by digest)
+          ansible.builtin.command:
+            argv: [podman, pull, --quiet, "{{ pw_pm_image }}"]
+          when: pw_pm_img.rc != 0
+          changed_when: true
+
+        - name: Run the systemd reload before the Podman proxy is enabled
+          ansible.builtin.meta: flush_handlers
+
+        - name: Enable and start the Podman socket proxy
+          ansible.builtin.systemd_service:
+            name: pw-podman-proxy.service
+            enabled: true
+            state: started
+          register: pw_pm_started
+          when: not (ansible_check_mode and pw_pm_unit is changed)
+
+        - name: Restart the Podman socket proxy after a new image, setting or unit
+          ansible.builtin.systemd_service:
+            name: pw-podman-proxy.service
+            state: restarted
+          when: >-
+            (pw_pm_env is changed or pw_pm_unit is changed) and pw_pm_started is not changed
+            and not ansible_check_mode
+
+    - name: Rootless Podman snapshot per user (pw_podman_rootless_users)
+      when: pw_rootless | length > 0 and not (pw_alpine | bool)
+      block:
+        - name: Install curl and jq (the user snapshot needs them)
+          ansible.builtin.package:
+            name: [curl, jq]
+            state: present
+
+        - name: Read the rootless users (each must exist)
+          ansible.builtin.getent:
+            database: passwd
+            key: "{{ item }}"
+          loop: "{{ pw_rootless }}"
+          register: pw_rl_passwd
+          check_mode: false
+
+        - name: Work out the user IDs
+          ansible.builtin.set_fact:
+            pw_rl: "{{ (pw_rl | default([])) + [{'name': item.item, 'uid': item.ansible_facts.getent_passwd[item.item][1]}] }}"
+          loop: "{{ pw_rl_passwd.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+        - name: Make the parent folders of the user snapshots
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+          loop: [/var/lib/patchsight, /var/lib/patchsight/podman]
+
+        - name: Make the snapshot folder of each user (the file gets the group zabbix through the setgid folder)
+          ansible.builtin.file:
+            path: /var/lib/patchsight/podman/{{ item.uid }}
+            state: directory
+            owner: "{{ item.name }}"
+            group: zabbix
+            mode: "02750"
+          loop: "{{ pw_rl }}"
+
+        - name: Copy the user snapshot unit files
+          ansible.builtin.copy:
+            src: "{{ pw_src }}/{{ item }}"
+            dest: /etc/systemd/system/{{ item }}
+            owner: root
+            group: root
+            mode: "0644"
+          loop: [pw-podman-user-snapshot@.service, pw-podman-user-snapshot@.timer]
+          register: pw_rl_units
+          notify: Reload systemd
+
+        - name: Enable linger (the user manager and its Podman socket run without a login)
+          ansible.builtin.command:
+            argv: [loginctl, enable-linger, "{{ item.name }}"]
+            creates: /var/lib/systemd/linger/{{ item.name }}
+          loop: "{{ pw_rl }}"
+
+        - name: Start the user manager
+          ansible.builtin.systemd_service:
+            name: user@{{ item.uid }}.service
+            state: started
+          loop: "{{ pw_rl }}"
+
+        - name: Look if the Podman socket of the user is enabled
+          ansible.builtin.command:
+            argv: [runuser, -u, "{{ item.name }}", --, env, "XDG_RUNTIME_DIR=/run/user/{{ item.uid }}",
+                   systemctl, --user, is-enabled, --quiet, podman.socket]
+          loop: "{{ pw_rl }}"
+          register: pw_rl_sock
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Enable and start the Podman socket of the user
+          ansible.builtin.command:
+            argv: [runuser, -u, "{{ item.item.name }}", --, env, "XDG_RUNTIME_DIR=/run/user/{{ item.item.uid }}",
+                   systemctl, --user, enable, --now, podman.socket]
+          loop: "{{ pw_rl_sock.results }}"
+          loop_control:
+            label: "{{ item.item.name }}"
+          when: item.rc != 0
+          changed_when: true
+
+        - name: Run the systemd reload before the user snapshot timers are enabled
+          ansible.builtin.meta: flush_handlers
+
+        - name: Enable and start the snapshot timer of each user
+          ansible.builtin.systemd_service:
+            name: pw-podman-user-snapshot@{{ item.name }}.timer
+            enabled: true
+            state: started
+          loop: "{{ pw_rl }}"
+          when: not (ansible_check_mode and pw_rl_units is changed)
+
+    - name: Docker snapshot job (pw_docker_mode timer or cron, Docker hosts only)
+      when: pw_dp_on | bool and not (pw_alpine | bool) and pw_dmode != 'proxy' and (pw_docker_engine | default(false) | bool)
+      block:
+        - name: Install curl and jq (pw-docker-containers.sh needs them)
+          ansible.builtin.package:
+            name: [curl, jq]
+            state: present
+
+        - name: Create the group of the snapshot user
+          ansible.builtin.group:
+            name: pw-docker
+            system: true
+
+        - name: Create the snapshot user (no login, no home, in the group of docker.sock)
+          ansible.builtin.user:
+            name: pw-docker
+            system: true
+            group: pw-docker
+            groups: ["{{ pw_docker_sock_early.stat.gr_name }}"]
+            append: true
+            create_home: false
+            home: /nonexistent
+            shell: /usr/sbin/nologin
+            password: "!"
+
+        - name: Make the folders of the snapshot (the file gets the group zabbix through the setgid folder)
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: directory
+            owner: "{{ item.owner }}"
+            group: "{{ item.group }}"
+            mode: "{{ item.mode }}"
+          loop:
+            - {path: /etc/patchsight, owner: root, group: root, mode: "0755"}
+            - {path: /var/lib/patchsight, owner: root, group: root, mode: "0755"}
+            - {path: /var/lib/patchsight/docker, owner: pw-docker, group: zabbix, mode: "02750"}
+
+        - name: Switch the collector to the snapshot file
+          ansible.builtin.copy:
+            content: "/var/lib/patchsight/docker/containers.txt\n"
+            dest: /etc/patchsight/docker-snapshot
+            owner: root
+            group: root
+            mode: "0644"
+            force: false
+
+        - name: Remove the parts of the other snapshot mode
+          ansible.builtin.include_tasks: tasks/docker-snapshot-off.yml
+          vars:
+            pw_snap_keep: "{{ pw_dmode }}"
+
+        - name: Copy the snapshot unit files (timer)
+          ansible.builtin.copy:
+            src: "{{ pw_src }}/{{ item }}"
+            dest: /etc/systemd/system/{{ item }}
+            owner: root
+            group: root
+            mode: "0644"
+          loop: [pw-docker-snapshot.service, pw-docker-snapshot.timer]
+          register: pw_snap_units
+          notify: Reload systemd
+          when: pw_dmode == 'timer'
+
+        - name: Run the systemd reload before the timer is enabled
+          ansible.builtin.meta: flush_handlers
+
+        - name: Enable and start the snapshot timer
+          ansible.builtin.systemd_service:
+            name: pw-docker-snapshot.timer
+            enabled: true
+            state: started
+          when: pw_dmode == 'timer' and not (ansible_check_mode and pw_snap_units is changed)
+
+        - name: Copy the snapshot cron file (cron)
+          ansible.builtin.copy:
+            src: "{{ pw_src }}/pw-docker-snapshot.cron"
+            dest: /etc/cron.d/pw-docker-snapshot
+            owner: root
+            group: root
+            mode: "0644"
+          register: pw_snap_cron
+          when: pw_dmode == 'cron'
+
+        - name: Write the first snapshot now (cron)
+          ansible.builtin.command:
+            argv: [runuser, -u, pw-docker, --, /usr/local/lib/patchsight/pw-docker-snapshot.sh]
+          changed_when: true
+          when: pw_dmode == 'cron' and pw_snap_cron is changed and not ansible_check_mode
+
+        - name: Look for the Docker socket proxy unit
+          ansible.builtin.stat:
+            path: /etc/systemd/system/pw-docker-proxy.service
+          register: pw_dp_unit_file
+
+        - name: Stop the Docker socket proxy (the snapshot job replaces it)
+          ansible.builtin.systemd_service:
+            name: pw-docker-proxy.service
+            enabled: false
+            state: stopped
+          when: pw_dp_unit_file.stat.exists
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Restart zabbix-agent2
+      ansible.builtin.systemd_service:
+        name: zabbix-agent2
+        state: restarted
+      when: (pw_restart_agent | default(true) | bool) and not (pw_alpine | bool)
+
+    - name: Restart zabbix-agent2 on Alpine (OpenRC)
+      ansible.builtin.service:
+        name: zabbix-agent2
+        state: restarted
+      when: (pw_restart_agent | default(true) | bool) and (pw_alpine | bool)
+      listen: Restart zabbix-agent2

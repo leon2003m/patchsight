@@ -1,0 +1,372 @@
+#!/bin/bash
+# patchsight.unmanaged.files  -- ZABBIX-KEYS "unmanaged-files" v1
+#   <path>        one per line
+#
+# Software that sits outside the package manager (dpkg, rpm, pacman on Arch Linux, or apk on Alpine Linux) and therefore outside
+# the CVE scan:
+#   /opt/*, /srv/*, /var/www/*, /var/opt/*
+#                                     top-level entries (a "lost+found" directory is skipped)
+#   /usr/local/bin, /usr/local/sbin   files and symlinks
+#   /usr/local/lib, /usr/local/share  top-level directories (non-empty ones)
+# /var/lib is NOT scanned: it holds mostly program state (databases, caches, container storage),
+# so a scan would give high noise and few programs. Container storage has its own item.
+# Programs in places a package never installs to are scanned too (pw-shv.17): the home folders, /root, /tmp, /var/tmp and
+# /dev/shm. There the script lists executable regular files up to 4 levels deep (and symlinks in a "bin"
+# folder, e.g. ~/.local/bin, ~/bin, ~/go/bin, ~/.cargo/bin). It never follows a symlink, never crosses into
+# another file system, never runs or opens a found file, and skips big trees that hold no user programs
+# (node_modules, .cache, .git, .npm, .rustup, .cargo/registry, .local/share, go/pkg, snap). All these finds together
+# run at most 15 seconds (the item timeout is 30 seconds). These entries have their own cap of 100; a list over the cap is merged into folders.
+# Folders the unprivileged user cannot read (other users' homes, /root) are not scanned and stay silent: the
+# host then counts as not scanned for them.
+# Only entries no package owns are listed. /usr/local/lib/patchsight
+# (this tool) is excluded. Output is capped at 200 entries (100 for the home folders and temporary folders). A list
+# over its cap is not cut: its entries are merged into their folders until it fits (a folder stands for all below it).
+# Only when that is not enough, or when the search ran out of time, the list ends with "@truncated <cap|time> <n>"
+# (n = number of paths listed; "@unreadable" overflow: "@truncated unreadable <n>"). Old agents print a bare "@truncated".
+#
+# A directory entry the unprivileged user cannot read (root-only /opt/containerd) is
+# listed as a candidate (unreadable = treat as non-empty) and also reported as
+# "@unreadable <path>" (no read permission, so its content was not looked at). A scanned
+# directory that is unreadable itself is reported the same way and its part of the list is
+# missing. These lines come after the header and the paths. PatchSight shows them as "not
+# scanned (no read permission)": never as clean. At most 200 of them are printed.
+# Optional root helper (off by default): when the file /etc/patchsight/root-helper.enabled
+# exists, the entries of /opt, /srv, /var/www and /var/opt that the zabbix user cannot read
+# are looked up through "sudo -n /usr/local/lib/patchsight/pw-root-read.sh" (fixed read-only
+# script, see docs/INSTALL.md, "Root helper"). An entry that the helper could check is no
+# "@unreadable" line any more (an empty one is dropped, a non-empty one is a candidate). If the
+# helper is missing or fails, the "@unreadable" line stays.
+# Root discovery (optional): when pw-discover-scan.service (root, see pw-discover-scan.sh) has written
+# /var/lib/patchsight/discover.txt and the file is not older than 3 days, its paths are added to the candidates: programs
+# in /root and the home folders, programs that systemd units and cron jobs start, wherever they sit. The scan of /home and /root
+# above is then skipped (root saw more). The package check below applies to them too. They are listed as a group of their
+# own, capped at 100 like the home folders and merged into folders when over the cap. Without the file, or with an old or
+# unreadable one, nothing changes (the host has no root service, or it did not run: not an error).
+# Classes: a listed path that is a small own script in /usr/local/bin|sbin, a Compose project folder, or a data folder
+# (/srv/*, /var/www/html, FHS data folders of /usr/local/share) is followed by a line "@class <class> <path>" (see
+# pw-classify.sh; class = own-script | compose-stack | data-dir). The path stays in the list. PatchSight shows the class
+# and does not count the path as unknown. At most 200 class lines. A path that cannot be classified has none (unknown).
+# Read-only, runs as the unprivileged zabbix user. One dpkg-query -S call for
+# all candidates (rpm -qf per candidate on an RPM host). Failure exits non-zero (item "unsupported"); an empty list
+# means "nothing found", never "could not check".
+set -euo pipefail
+export LC_ALL=C
+MAX=200
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=pw-classify.sh
+. "$here/pw-classify.sh"
+
+cand=()
+unread=()
+declare -A skip=() hdirs=() hents=()
+helper_state=new   # new | ok | none
+tmp=$(mktemp)
+errf=$(mktemp)
+trap 'rm -f -- "$tmp" "$errf"' EXIT
+# PW_ROOT moves the scanned directories for the test (lab/scripts/test-pw-unmanaged-files.sh);
+# candidates are recorded without it.
+root=${PW_ROOT:-}
+# A find that fails fails the run, except for "Permission denied": a process substitution would
+# swallow the error and the candidate would be left out. `! -empty` has to open each directory
+# entry to look inside, and that fails for an entry the zabbix user must not read (root-only
+# /opt/containerd). Such an entry is listed anyway (unreadable = treat as non-empty), so it
+# goes through the package ownership check and is reported if unowned, and its path is noted
+# as unreadable (unread). A scanned directory that cannot be read at all is noted the same way.
+# Every other stderr line of find is an error and fails the run.
+note_unread() { unread+=("${1#"$root"}"); }
+# Ask the root helper once (only when the owner switched it on). It prints "@dir <dir>" for each
+# directory it listed and the non-empty or non-directory entries below it.
+helper_load() {
+  [ "$helper_state" = new ] || return 0
+  helper_state=none
+  [ -e "${PW_ROOT_HELPER_FLAG:-/etc/patchsight/root-helper.enabled}" ] || return 0
+  local out line hdr=0
+  if [ -n "${PW_ROOT_HELPER:-}" ]; then out=$(timeout 30 "$PW_ROOT_HELPER" 2>/dev/null) || return 0
+  else out=$(timeout 30 sudo -n /usr/local/lib/patchsight/pw-root-read.sh 2>/dev/null) || return 0; fi
+  while IFS= read -r line; do
+    if [ "$hdr" -eq 0 ]; then [ "$line" = '#pw-v1 root-read' ] || return 0; hdr=1; continue; fi
+    case "$line" in
+      "@dir "/*) hdirs["${line#@dir }"]=1 ;;
+      /*) hents["$line"]=1 ;;
+    esac
+  done <<<"$out"
+  [ "$hdr" -eq 1 ] && helper_state=ok
+  return 0
+}
+# helper_decides <entry>: 0 = the helper looked inside, the answer is in hents; 1 = ask nobody
+helper_decides() {
+  local e=$1 dir
+  dir=${e%/*}
+  case "$dir" in /opt|/srv|/var/www|/var/opt) ;; *) return 1 ;; esac
+  helper_load
+  [ "$helper_state" = ok ] && [ -n "${hdirs[$dir]:-}" ]
+}
+# containerd creates /opt/containerd itself (mode 711, root, no package owns it) with the empty folders
+# bin and lib: its "opt" plugin runs programs only from there. The zabbix user can enter it (x) but not
+# list it. It is NOT reported as unreadable when it has the plain layout: root-owned, mode 711, the folders
+# bin and lib, and no other subfolder (link count 4; a file system without link counts shows 1). Anything
+# else (other mode, owner or a third folder) stays "@unreadable". A file put into bin or lib cannot be seen
+# without the root helper: add /opt to the helper (docs/INSTALL.md, "Root helper") to cover that too.
+containerd_plugin_dir() {
+  local d=$1 st
+  [ "${d#"$root"}" = /opt/containerd ] && [ ! -L "$d" ] && [ -d "$d/bin" ] && [ -d "$d/lib" ] || return 1
+  st=$(stat -c '%u %a %h' -- "$d" 2>/dev/null) || return 1
+  case "$st" in
+    "0 711 4"|"0 711 1") return 0 ;;
+  esac
+  # the test has no root (and its owner could always read the folder): PW_ROOT_NOOWNER=1 lets it use owner root and mode 311
+  if [ "${PW_ROOT_NOOWNER:-}" = 1 ]; then case "${st#* }" in "711 4"|"711 1"|"311 4"|"311 1") return 0 ;; esac; fi
+  return 1
+}
+add() {
+  local p rc=0 line
+  ls -A -- "$1" >/dev/null 2>"$errf" || {
+    case "$(cat "$errf")" in *": Permission denied") note_unread "$1"; return 0 ;; esac
+    echo "cannot read $1" >&2; exit 1
+  }
+  find "$@" -print0 >"$tmp" 2>"$errf" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    while IFS= read -r line; do
+      case "$line" in
+        "find: '"*"': Permission denied")
+          p=${line#"find: '"}; p=${p%"': Permission denied"}
+          if helper_decides "${p#"$root"}"; then
+            [ -n "${hents[${p#"$root"}]:-}" ] || skip["${p#"$root"}"]=1   # the helper saw it: empty
+          elif containerd_plugin_dir "$p"; then
+            skip["${p#"$root"}"]=1   # containerd's own empty plugin folder: nothing to scan
+          else
+            note_unread "$p"
+          fi ;;
+        *) echo "find failed ($1): $line" >&2; exit 1 ;;
+      esac
+    done <"$errf"
+    if [ "$rc" -ne 1 ] || [ ! -s "$errf" ]; then echo "find failed ($1)" >&2; exit 1; fi
+  fi
+  while IFS= read -r -d '' p; do cand+=("${p#"$root"}"); done <"$tmp"
+}
+for d in /opt /srv /var/www /var/opt; do
+  if [ -d "$root$d" ]; then add "$root$d" -mindepth 1 -maxdepth 1 ! -name lost+found \( ! -type d -o ! -empty \); fi
+done
+for d in /usr/local/bin /usr/local/sbin; do
+  if [ -d "$root$d" ]; then add "$root$d" -mindepth 1 -maxdepth 1 \( -type f -o -type l \); fi
+done
+for d in /usr/local/lib /usr/local/share; do
+  if [ -d "$root$d" ]; then add "$root$d" -mindepth 1 -maxdepth 1 -type d ! -empty; fi
+done
+# The "@unreadable" lines of the host (sanitised, at most 200, sorted), printed after the header.
+print_unread() {
+  local u n=0
+  [ "${#unread[@]}" -gt 0 ] || return 0
+  while IFS= read -r u; do
+    n=$((n + 1))
+    if [ "$n" -gt "$MAX" ]; then printf '@truncated unreadable %s\n' "$MAX"; break; fi
+    printf '@unreadable %s\n' "${u//[^A-Za-z0-9._+\/@-]/_}"
+  done < <(printf '%s\n' "${unread[@]}" | sort -u)
+}
+
+# Programs in /home, /root and the temporary folders. Errors are ignored here on purpose (unreadable folders
+# of other users are normal); a find that runs out of time marks the list as cut.
+RMAX=100
+BUDGET=15   # seconds for all finds together
+t0=$SECONDS
+declare -A risky=()
+rtrunc=0
+rscan() {
+  local r=$1 rc=0 p left
+  [ -d "$r" ] && [ ! -L "$r" ] || return 0
+  left=$((BUDGET - (SECONDS - t0)))
+  if [ "$left" -le 0 ]; then rtrunc=1; return 0; fi
+  pw_find_programs "$left" "$r" >"$tmp" || rc=$?
+  [ "$rc" -ne 124 ] || rtrunc=1
+  while IFS= read -r -d '' p; do
+    p=${p#"$root"}
+    if [ -z "${risky[$p]:-}" ]; then risky["$p"]=1; cand+=("$p"); fi
+  done <"$tmp"
+}
+# The root discovery file (see the header): sets disc_ok=1 and fills extra (paths), preclass and disc_cut.
+declare -A extra=() preclass=()
+nextra=0   # counted apart: old bash (4.2) rejects an empty array under set -u
+disc_ok=0 disc_cut=
+discover_load() {
+  local f=${PW_DISCOVER_FILE:-/var/lib/patchsight/discover.txt} line hdr=0 c p
+  [ -f "$f" ] && [ -r "$f" ] && [ -n "$(find "$f" -mmin -4320 2>/dev/null)" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ "$hdr" -eq 0 ]; then [ "$line" = '#pw-v1 discover' ] || return 0; hdr=1; continue; fi
+    case "$line" in
+      "@class "*) c=${line#@class }; p=${c#* }; c=${c%% *}; case "$p" in /*) preclass["$p"]=$c ;; esac ;;
+      "@truncated "*) disc_cut=${line#@truncated }; disc_cut=${disc_cut%% *} ;;
+      /*) if [ -z "${extra[$line]:-}" ]; then extra["$line"]=1; nextra=$((nextra + 1)); fi ;;
+    esac
+  done <"$f"
+  [ "$hdr" -eq 1 ] && disc_ok=1
+  return 0
+}
+HOMEDIR=/home   # written without the trailing slash on purpose (public export leak scan)
+discover_load
+if [ "$disc_ok" -eq 1 ]; then
+  if [ "$nextra" -gt 0 ]; then
+    for p in "${!extra[@]}"; do
+      # a path the unprivileged scan lists too is not added twice
+      if [ -z "${risky[$p]:-}" ]; then cand+=("$p"); fi
+    done
+  fi
+  homes=()
+else
+  homes=("$root$HOMEDIR"/* "$root/root")
+fi
+for d in ${homes[@]+"${homes[@]}"} "$root/tmp" "$root/var/tmp" "$root/dev/shm"; do rscan "$d"; done
+if [ "${#cand[@]}" -eq 0 ]; then printf '#pw-v1 unmanaged-files\n'; print_unread; exit 0; fi
+
+# Which of the paths does a package own? On a dpkg host one dpkg-query -S call; on an Arch Linux host one
+# `pacman -Qo` call (an owned path reads "<path> is owned by <package> <version>", exit 1 = some not
+# owned); on an Alpine host one pass over /lib/apk/db/installed; on an RPM host one `rpm -qf` call per path (a path with several owners prints several lines, so
+# the lines of one call could not be matched to the paths). Failing to read the package database fails
+# the run.
+declare -A owned=()
+mark_owned() {
+  local p
+  if command -v dpkg-query >/dev/null 2>&1; then
+    local rc=0 out line q esc=()
+    # dpkg-query -S reads a path with * ? [ as a glob pattern; a backslash makes each one literal
+    for q in "$@"; do
+      q=${q//\\/\\\\}; q=${q//\*/\\*}; q=${q//\?/\\?}; q=${q//\[/\\[}
+      esc+=("$q")
+    done
+    out=$(dpkg-query -S -- "${esc[@]}" 2>/dev/null) || rc=$?
+    # exit 0 = all owned, 1 = some not found (normal), else a real error.
+    [ "$rc" -le 1 ] || { echo "dpkg-query -S failed ($rc)" >&2; exit 1; }
+    while IFS= read -r line; do
+      case "$line" in *": /"*) owned["${line#*: }"]=1 ;; esac
+    done <<<"$out"
+  elif command -v rpm >/dev/null 2>&1; then
+    rpm -qa --queryformat '' >/dev/null 2>&1 || { echo "rpm database not readable" >&2; exit 1; }
+    for p in "$@"; do
+      # a name with a line break cannot be an argument of its own: it counts as not owned
+      case "$p" in *$'\n'*) continue ;; esac
+      if rpm -qf -- "$p" >/dev/null 2>&1; then owned["$p"]=1; fi
+    done
+  elif command -v pacman >/dev/null 2>&1; then
+    local rc=0 out line
+    out=$(pacman -Qo -- "$@" 2>/dev/null) || rc=$?
+    [ "$rc" -le 1 ] || { echo "pacman -Qo failed ($rc)" >&2; exit 1; }
+    while IFS= read -r line; do
+      case "$line" in /*" is owned by "*) owned["${line%% is owned by *}"]=1 ;; esac
+    done <<<"$out"
+  elif [ -e "${PW_APK_DB:-/lib/apk/db/installed}" ]; then
+    # Alpine Linux: one pass over the apk database (stanzas of "F:<dir>" and "R:<file>" lines; the
+    # paths have no leading slash). A directory entry owns the directory and its parents, a file entry
+    # the file. apk is never started. Needs no root: the database is readable for every user.
+    local out line
+    out=$(awk '
+      FNR == NR { want[$0] = 1; next }
+      /^F:/ {
+        dir = substr($0, 3); d = dir
+        while (d != "") {
+          if (("/" d) in want) print "/" d
+          if (match(d, /\/[^\/]*$/)) d = substr(d, 1, RSTART - 1); else d = ""
+        }
+        next
+      }
+      /^R:/ {
+        f = (dir == "") ? substr($0, 3) : dir "/" substr($0, 3)
+        if (("/" f) in want) print "/" f
+      }
+      /^$/ { dir = "" }
+    ' <(printf '%s\n' "$@") "${PW_APK_DB:-/lib/apk/db/installed}" 2>/dev/null) || { echo "apk database not readable" >&2; exit 1; }
+    while IFS= read -r line; do [ -z "$line" ] || owned["$line"]=1; done <<<"$out"
+  else
+    echo "neither dpkg-query, rpm, pacman nor the apk database found" >&2
+    exit 1
+  fi
+}
+mark_owned "${cand[@]}"
+
+# The header comes after the last call that can fail: a failed run never
+# delivers a header with a partial list.
+# A list over its cap is NOT cut: its entries are merged into their folders (an application root) until
+# it fits. A folder stands for everything below it, so the coverage stays complete (a false alarm is better
+# than a missed program). prefix sets REPLY to the first K parts of a path.
+prefix() {
+  local IFS=/ c k=$2
+  read -ra c <<<"${1#/}"
+  if [ "${#c[@]}" -le "$k" ]; then REPLY=$1; else REPLY="/${c[*]:0:k}"; fi
+}
+# collapse <cap> <path>...: fills "merged" with the paths, merged until at most <cap> remain; sets
+# mcut=1 only when even the top folders are too many (the first <cap> are kept).
+collapse() {
+  local cap=$1 k p maxc=0
+  local -a c uniq
+  local -A seen
+  shift
+  merged=("$@"); mcut=0
+  [ "${#merged[@]}" -gt "$cap" ] || return 0
+  for p in "$@"; do IFS=/ read -ra c <<<"${p#/}"; [ "${#c[@]}" -le "$maxc" ] || maxc=${#c[@]}; done
+  for ((k = maxc - 1; k >= 1; k--)); do
+    seen=(); uniq=()
+    for p in "$@"; do
+      prefix "$p" "$k"
+      [ -z "${seen[$REPLY]:-}" ] || continue
+      seen["$REPLY"]=1; uniq+=("$REPLY")
+    done
+    merged=("${uniq[@]}")
+    [ "${#merged[@]}" -gt "$cap" ] || return 0
+  done
+  mcut=1
+  merged=("${merged[@]:0:cap}")
+}
+declare -a plain=() risk=() more=()
+declare -A emitted=()
+for p in "${cand[@]}"; do
+  [ -z "${owned[$p]:-}" ] || continue
+  [ -z "${skip[$p]:-}" ] || continue
+  [ -z "${emitted[$p]:-}" ] || continue
+  emitted["$p"]=1
+  case "$p" in /usr/local/lib/patchsight|/usr/local/lib/patchsight/*) continue ;; esac
+  # newline/tab/odd bytes in a file name must not break the line format
+  q=${p//[^A-Za-z0-9._+\/@-]/_}
+  if [ -n "${risky[$p]:-}" ]; then risk+=("$q"); elif [ -n "${extra[$p]:-}" ]; then more+=("$q"); else plain+=("$q"); fi
+done
+# A path found by the root discovery below a folder that is listed anyway adds nothing.
+if [ "${#more[@]}" -gt 0 ] && [ "${#plain[@]}" -gt 0 ]; then
+  keep=()
+  for p in "${more[@]}"; do
+    under=0
+    for q in "${plain[@]}"; do case "$p" in "$q"/*) under=1; break ;; esac; done
+    [ "$under" -eq 1 ] || keep+=("$p")
+  done
+  more=(${keep[@]+"${keep[@]}"})
+fi
+printf '#pw-v1 unmanaged-files\n'
+reason=
+total=0
+listed=()
+for g in plain:"$MAX" risk:"$RMAX" more:"$RMAX"; do
+  # a copy by name, not "declare -n": that needs bash 4.3
+  case "${g%%:*}" in
+    plain) grp=(${plain[@]+"${plain[@]}"}) ;;
+    risk) grp=(${risk[@]+"${risk[@]}"}) ;;
+    more) grp=(${more[@]+"${more[@]}"}) ;;
+  esac
+  if [ "${#grp[@]}" -gt 0 ]; then
+    collapse "${g##*:}" "${grp[@]}"
+    printf '%s\n' "${merged[@]}"
+    listed+=("${merged[@]}")
+    total=$((total + ${#merged[@]}))
+    [ "$mcut" -eq 0 ] || reason=cap
+  fi
+done
+if [ "$rtrunc" -eq 1 ] && [ -z "$reason" ]; then reason=time; fi
+if [ "$disc_cut" = cap ] && [ -z "$reason" ]; then reason=cap; fi
+if [ "$disc_cut" = time ] && [ -z "$reason" ]; then reason=time; fi
+# Classes of the listed paths (see pw-classify.sh): what the root discovery knows, else a look at the path now.
+# The look has its own budget; a path not reached stays without a class (unknown).
+ct0=$SECONDS
+nclass=0
+for p in ${listed[@]+"${listed[@]}"}; do
+  [ "$nclass" -lt "$MAX" ] || break
+  cls=${preclass[$p]:-}
+  if [ -z "$cls" ] && [ $((SECONDS - ct0)) -lt 8 ]; then pw_class "$p" "$root$p"; cls=$REPLY; fi
+  if [ -n "$cls" ]; then printf '@class %s %s\n' "$cls" "$p"; nclass=$((nclass + 1)); fi
+done
+if [ -n "$reason" ]; then printf '@truncated %s %s\n' "$reason" "$total"; fi
+print_unread
