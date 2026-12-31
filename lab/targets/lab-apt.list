@@ -1,0 +1,2 @@
+# LAB ONLY: the fake repo is unsigned, hence trusted=yes. Never do this in production.
+deb [trusted=yes] http://aptrepo/ ./

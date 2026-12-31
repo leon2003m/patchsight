@@ -1,0 +1,15 @@
+# MCP agent API for the lab (docs/MCP.md). NOT part of the default lab config: it is appended to
+# patchsight.toml + patchsight-tenants.toml by `make -C lab/auth mcp-e2e` (patchsight has no include mechanism).
+# A unix socket in the volume shared ONLY with the containers that mount pw-sock (the web proxy and the MCP
+# proxy). The bearer-only oauth2-proxy-mcp in front of it validates the token; PatchSight verifies nothing.
+[mcp]
+enabled = true
+listen = "unix:/run/pw/mcp.sock"
+
+# OAuth discovery (RFC 9728, docs/MCP.md "OAuth discovery"). The lab runs on plain http, but the config accepts
+# https URLs only, so these values are lab placeholders: the e2e checks the document and the skip-auth route of
+# oauth2-proxy-mcp, no client follows the URLs here. In production: the real https MCP endpoint and the issuer.
+[mcp.resource_metadata]
+resource = "https://patchsight-mcp.localhost/mcp"
+authorization_servers = ["https://keycloak.localhost/realms/patchsight"]
+scopes_supported = ["openid", "email", "groups"]

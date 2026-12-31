@@ -1,0 +1,35 @@
+[Unit]
+Description=PatchSight: Docker container list snapshot (two read-only list calls, as the user pw-docker)
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/patchsight/pw-docker-snapshot.sh /var/lib/patchsight/docker/containers.txt
+# Only pw-docker opens docker.sock (it is in the group of the socket). The zabbix user only reads the file.
+User=pw-docker
+Group=pw-docker
+TimeoutStartSec=120
+Nice=10
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/patchsight/docker
+PrivateTmp=yes
+PrivateDevices=yes
+# docker.sock is a unix socket in the file system: it works without network access.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UMask=0027
