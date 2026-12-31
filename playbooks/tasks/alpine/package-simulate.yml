@@ -1,0 +1,11 @@
+---
+# apk del --simulate prints "(1/2) Purging <name> (<version>)" for every package that would go.
+- name: Simulate the removal with apk
+  ansible.builtin.command:
+    argv: "{{ ['apk', 'del', '--simulate', '--'] + pw_present }}"
+  register: pw_sim
+  changed_when: false
+
+- name: Read the plan
+  ansible.builtin.set_fact:
+    pw_plan: "{{ pw_sim.stdout | regex_findall('(?m)^\\([0-9]+/[0-9]+\\) Purging (\\S+) ') | unique | list }}"

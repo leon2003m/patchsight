@@ -1,0 +1,7 @@
+# Deliberately outdated base image with known CVEs (musl, openssl, busybox, zlib, apk-tools):
+# the lab's example of a container that PatchSight's image scan must report. Never use it
+# for anything else. alpine 3.12.0 is end of life; Trivy still carries its advisories.
+FROM alpine:3.12.0
+ARG VERSION
+LABEL org.opencontainers.image.version=$VERSION
+CMD ["sleep", "3600"]

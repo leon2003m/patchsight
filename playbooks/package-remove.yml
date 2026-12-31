@@ -1,0 +1,123 @@
+---
+# patchsight: fixes=package_remove; description=Remove a validated package list from one host; refuses kernel, libc, systemd, ssh, sudo, python3
+# Remove packages from exactly ONE host (fix kind: package_remove).
+# Extra vars:
+#   target_hosts     - must be a single inventory hostname.
+#   remove_packages  - list of 1 to 20 package names. Each name must match pkg_regex.
+# Protected packages are refused: the kernel, the C library, systemd, the SSH server, the package
+# managers, sudo, python3, the base shell and base system packages (protected_regex). The play
+# also simulates the removal first and refuses when the package manager would remove a protected
+# package as a dependency. Packages that are not installed are skipped.
+
+- name: Validate inputs (local, runs before any host is contacted)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - vars/package-remove.yml
+  tasks:
+    - name: Target_hosts must be one plain hostname from the inventory
+      ansible.builtin.assert:
+        that:
+          - target_hosts is defined
+          - target_hosts is string
+          - target_hosts is match('^[a-z0-9][a-z0-9-]{0,62}$')
+          - target_hosts in groups['all']
+          - target_hosts != 'localhost'
+        fail_msg: "refusing: target_hosts is not a single host from the inventory"
+        quiet: true
+
+    - name: Remove_packages must be a short list of plain package names
+      ansible.builtin.assert:
+        that:
+          - remove_packages is defined
+          - remove_packages is sequence
+          - remove_packages is not string
+          - remove_packages is not mapping
+          - remove_packages | length > 0
+          - remove_packages | length <= 20
+          - remove_packages | select('string') | list | length == remove_packages | length
+          - remove_packages | unique | list | length == remove_packages | length
+          - remove_packages | reject('match', pkg_regex) | list | length == 0
+        fail_msg: "refusing: remove_packages must be a list of 1 to 20 unique package names matching the strict name pattern"
+        quiet: true
+
+    - name: Refuse protected packages
+      ansible.builtin.assert:
+        that:
+          - remove_packages | select('match', protected_regex) | list | length == 0
+        fail_msg: "refusing: remove_packages contains a protected package (kernel, libc, systemd, ssh server, package manager, sudo, python3, base system)"
+        quiet: true
+
+- name: Remove packages
+  hosts: "{{ target_hosts }}"
+  become: true
+  gather_facts: false
+  serial: 1
+  vars_files:
+    - vars/package-remove.yml
+  tasks:
+    - name: Double check the play really targets only the requested host
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == target_hosts
+          - ansible_play_hosts_all | length == 1
+        quiet: true
+
+    - name: Remove_packages must be plain and unprotected (host play)
+      ansible.builtin.assert:
+        that:
+          - remove_packages is defined
+          - remove_packages is sequence
+          - remove_packages is not string
+          - remove_packages is not mapping
+          - remove_packages | length > 0
+          - remove_packages | length <= 20
+          - remove_packages | select('string') | list | length == remove_packages | length
+          - remove_packages | reject('match', pkg_regex) | list | length == 0
+          - remove_packages | select('match', protected_regex) | list | length == 0
+        fail_msg: "refusing: remove_packages is not a list of plain, unprotected package names"
+        quiet: true
+
+    - name: Gather facts
+      ansible.builtin.setup:
+        gather_subset: [min]
+
+    - name: Check the distribution is supported
+      ansible.builtin.include_tasks: tasks/support.yml
+
+    - name: Read the installed packages
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Keep only the packages that are installed
+      ansible.builtin.set_fact:
+        pw_present: "{{ remove_packages | select('in', ansible_facts['packages']) | list }}"
+
+    - name: Report packages that are not installed
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: not installed, skipped: {{ remove_packages | difference(pw_present) | join(' ') }}"
+      when: remove_packages | difference(pw_present) | length > 0
+
+    - name: Simulate and remove
+      when: pw_present | length > 0
+      block:
+        - name: Simulate the removal (sets pw_plan, the list of packages that would go)
+          ansible.builtin.include_tasks: "tasks/{{ pw_family }}/package-simulate.yml"
+
+        - name: Refuse when the removal would take a protected package with it
+          ansible.builtin.assert:
+            that:
+              - pw_plan | length > 0
+              - pw_plan | select('match', protected_regex) | list | length == 0
+            fail_msg: >-
+              refusing: removing {{ pw_present | join(' ') }} would also remove
+              {{ pw_plan | select('match', protected_regex) | list | join(' ') }} (or the plan could not be read)
+            quiet: true
+
+        - name: Remove the packages
+          ansible.builtin.include_tasks: "tasks/{{ pw_family }}/package-remove.yml"
+
+        - name: Report
+          ansible.builtin.debug:
+            msg: "{{ inventory_hostname }}: removed {{ pw_plan | join(' ') }}"

@@ -1,0 +1,1 @@
+{{define "dialog"}}<dialog open aria-labelledby="dlg-title"><article class="card dlg"><header><h2 id="dlg-title">{{.DlgTitle}}</h2></header><p>{{.Message}}</p>{{if .Ask}}<p>{{.Ask}}</p>{{end}}<footer><a class="btnlink" href="{{.Back}}">{{or .Action "Back"}}</a></footer></article></dialog>{{end}}

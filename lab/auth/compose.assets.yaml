@@ -1,0 +1,23 @@
+# Override used ONLY by `make -C lab/auth tenants-assets-e2e` (docs/EXTERNAL-ASSETS.md, docs/TENANTS.md):
+# the fixture feed server for NVD and KEV (feedfix/, no internet needed), the generated assets file and the lab's
+# chat secrets in the pwauth patchsight container. Not part of the normal stack; the next plain
+# `tenants-on`/`tenants-off` recreate drops these mounts again.
+services:
+  feedfix:
+    image: busybox:1.38.0
+    user: "65534:65534"
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["httpd", "-f", "-p", "8080", "-h", "/www"]
+    networks: [pwlab]
+    volumes:
+      - ./feedfix:/www:ro
+  patchsight:
+    volumes:
+      - ./.secrets/assets-lab.toml:/etc/patchsight/assets.toml:ro
+      - ../.secrets/rocketchat.webhook.lab:/run/secrets/rc_webhook:ro
+      - ../.secrets/rocketchat.tenant-acme.webhook.lab:/run/secrets/rc_webhook_acme:ro
+      - ../.secrets/rocketchat.tenant-beta.webhook.lab:/run/secrets/rc_webhook_beta:ro
+      - ../.secrets/matrix.token:/run/secrets/matrix_token:ro

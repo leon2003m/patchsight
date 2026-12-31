@@ -1,0 +1,21 @@
+{{define "content"}}{{with .Modules}}
+<div class="note"><strong>A software module is a program that PatchSight detected on a host by itself</strong>, outside the package manager: the main module of a Go program, a Ruby gem with an executable, a program with a known version file (GLPI, GLPI Agent, a local Apache build, WebDAV CGI, or a VERSION file next to the executable), a PHP application, a git checkout of a GitHub repository, or an own project from a private repository. PatchSight reads its name and version from the build information, the metadata, the version file or the tag of the checkout, never by running it. A module is <strong>covered</strong> only when a vulnerability feed is known for its identity and its version is a release. Otherwise it is <strong>detected, not covered</strong>: no finding then does not mean that the program is clean.</div>
+{{if .HostsUnknown}}<div class="note warn"><strong>{{.HostsUnknown}} of {{.HostsTotal}} host{{if ne .HostsTotal 1}}s{{end}} {{if eq .HostsUnknown 1}}has{{else}}have{{end}} no current language inventory</strong>, so their Go, PHP, Ruby and version-file modules are unknown and not in the list below.</div>{{end}}
+<section class="card"><div class="ch"><h2>Detected software modules</h2><span class="cnt">{{.Total}} module{{if ne .Total 1}}s{{end}}: {{.Covered}} covered, {{.NotCovered}} not covered</span></div>
+{{if .Rows}}<div class="pagebar">{{template "pagesize" $.List}}{{template "pager" $.List}}</div>
+{{template "sortmore" $.List}}
+<div class="tw"><table class="compact" data-serversort>
+<tr>{{template "sorthead" $.List}}</tr>
+{{range .Rows}}<tr><td class="lead" data-label="Product"><a href="{{.DetailURL}}">{{.Product}}</a>{{if ne .Product .Identity}}<br><small><code>{{.Identity}}</code></small>{{end}}</td>
+<td data-label="Version">{{.Version}}</td>
+<td data-label="Host"><a href="{{.HostURL}}">{{.Host}}</a> <small><a href="{{.ListURL}}">software list</a></small></td>
+<td class="wr mono" data-label="Path">{{.Path}}</td>
+<td data-label="Source">{{.SourceLabel}}</td>
+<td data-label="Coverage">{{if eq .Coverage "covered"}}Covered{{else}}<span class="warn">Not covered</span>{{end}}<br><small>{{.Reason}}</small></td>
+<td class="num" data-label="Open CVEs">{{if and (eq .Open 0) (ne .Coverage "covered")}}unknown{{else}}{{.Open}}{{end}}</td></tr>
+{{end}}</table></div>
+<div class="pagebar end">{{template "pager" $.List}}</div>
+{{else}}<p class="cb">No software module is known on the hosts you can see{{if .HostsUnknown}}. {{.HostsUnknown}} host{{if ne .HostsUnknown 1}}s have{{else}} has{{end}} no current language inventory, so this is unknown, not clean{{end}}.</p>{{end}}
+<div class="cardnote"><p>The list comes from the Zabbix items <code>patchsight.lang</code> and <code>patchsight.git.checkouts</code> (Go build information of compiled programs needs <code>PW_LANG_BINARIES=1</code> on the host). The NVD match uses only the CPE names that ship with PatchSight. A path that a module explains is not listed under <a href="/unmanaged">Unknown software</a>.</p></div>
+</section>
+{{end}}{{end}}
