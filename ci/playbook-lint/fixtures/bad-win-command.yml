@@ -1,0 +1,11 @@
+---
+- name: p
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: check input
+      ansible.builtin.assert:
+        that: [target_hosts is defined]
+    - name: x
+      ansible.windows.win_command:
+        argv: ["cmd.exe", "/c", "dir"]

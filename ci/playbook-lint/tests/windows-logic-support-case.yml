@@ -1,0 +1,23 @@
+---
+# One case of windows-logic.yml: includes the real support.yml with fake facts and checks the verdict.
+- name: Run the real support check with fake facts
+  block:
+    - name: Include tasks/windows/support.yml
+      ansible.builtin.include_tasks:
+        file: ../../../playbooks/tasks/windows/support.yml
+        apply:
+          vars:
+            ansible_facts: "{{ case.f }}"
+    - name: A supported system must pass
+      ansible.builtin.assert:
+        that: case.ok
+        fail_msg: "case {{ case.name }} was accepted but must be refused"
+        quiet: true
+  rescue:
+    - name: A refused system must be expected to fail with the refusing message
+      ansible.builtin.assert:
+        that:
+          - not case.ok
+          - ansible_failed_result.msg is search('refusing')
+        fail_msg: "case {{ case.name }} was refused but must pass: {{ ansible_failed_result.msg | default('') }}"
+        quiet: true

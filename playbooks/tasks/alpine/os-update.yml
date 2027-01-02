@@ -1,0 +1,12 @@
+---
+- name: Refuse a security-only update on Alpine
+  ansible.builtin.assert:
+    that:
+      - not pw_security_only
+    fail_msg: "refusing: security_only is not supported on Alpine (apk has no security classification). Use security_only=false."
+    quiet: true
+
+- name: Upgrade all packages with apk
+  community.general.apk:
+    update_cache: true
+    upgrade: true
