@@ -1,0 +1,63 @@
+# Socket proxy image: build deploy/socket-proxy/Dockerfile (wollomatic/socket-proxy 1.14.0, rebuilt with Go 1.27.5;
+# the Dockerfile says why) with SBOM and provenance, and push it to ghcr.io as patchsight-socket-proxy:1.14.0-go1.27.5.
+# Start it by hand (workflow_dispatch) from main. linux/amd64 only. Only shell steps: no third-party actions, no Node.js.
+name: Socket proxy image
+
+on:
+  workflow_dispatch:
+
+# Read-only by default. Only the image job, which publishes, gets write access.
+permissions:
+  contents: read
+
+env:
+  # golang 1.27.5-alpine (amd64 digest), the same base as the default in deploy/socket-proxy/Dockerfile.
+  GO_BASE: docker.io/library/golang@sha256:8880bf9b77fb0f31eaf36b526f5a11eeaa808318e3d54468af6ec8771f2229fb
+  SP_TAG: 1.14.0-go1.27.5
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    # packages: push to ghcr.io.
+    permissions:
+      contents: read
+      packages: write
+    timeout-minutes: 30
+    steps:
+      - name: Only from main
+        run: |
+          set -eu
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "start this workflow from main (not $GITHUB_REF)" >&2
+            exit 1
+          fi
+
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraHeader=$auth" clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" src
+          git -C src -c "http.extraHeader=$auth" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C src checkout --quiet "$GITHUB_SHA"
+
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push
+        run: |
+          set -eu
+          owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/$owner/patchsight-socket-proxy:$SP_TAG"
+          # SBOM and provenance attestations need the docker-container driver.
+          docker buildx create --use --driver docker-container --name socket-proxy >/dev/null
+          docker buildx build --platform linux/amd64 --sbom=true --provenance=mode=max \
+            --build-arg "GO_BASE=$GO_BASE" \
+            --metadata-file "$RUNNER_TEMP/metadata.json" \
+            -f src/deploy/socket-proxy/Dockerfile -t "$image" --push src/deploy/socket-proxy
+          echo "pushed $image@$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")"

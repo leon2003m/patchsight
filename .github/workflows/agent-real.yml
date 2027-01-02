@@ -1,0 +1,96 @@
+# Real agent tests: lab/agent/install.sh, the item scripts and a real run of playbooks/agent-install.yml on real
+# systems (root, systemd). Only shell steps: no third-party actions, no Node.js. Helper scripts: ci/agent-real/.
+# Images are pinned by digest. No secrets, read-only token.
+# ci.yml calls this workflow (job "agent real"), so "all green" depends on it. It is a file of its own because its
+# jobs need root on the runner, unlike the jobs of ci.yml.
+name: Agent real
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # A full Ubuntu VM: systemd is PID 1, sudo has no password. Real zabbix-agent2 from the Ubuntu archive.
+  install-real:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraHeader=$auth" clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" src
+          git -C src -c "http.extraHeader=$auth" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C src checkout --quiet "$GITHUB_SHA"
+
+      - name: Install, upgrade and remove on a real host
+        run: sudo sh src/ci/agent-real/install-real.sh
+
+  # The same end state, made by a real playbook run (ansible-core from the hash-pinned requirements), then on Alpine.
+  playbook:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # alpine 3.24.4 (multi-arch index digest)
+      ALPINE_IMAGE: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraHeader=$auth" clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" src
+          git -C src -c "http.extraHeader=$auth" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C src checkout --quiet "$GITHUB_SHA"
+
+      - name: Playbook on the VM (systemd)
+        run: sudo sh src/ci/agent-real/playbook.sh
+
+      - name: Playbook on Alpine (no systemd)
+        run: docker run --rm -v "$PWD/src:/src:ro" "$ALPINE_IMAGE" sh /src/ci/agent-real/playbook-alpine.sh
+
+  # install.sh and the item scripts on other distros. The agent is a stub there (see ci/agent-real/in-distro.sh).
+  # Debian, AlmaLinux and openSUSE run systemd as init in a privileged container (cgroup namespace of the host).
+  # Alpine has no systemd, so only its no-systemd path is tested.
+  install-distros:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: debian-trixie
+            family: debian
+            image: debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+          - name: almalinux-9
+            family: rpm
+            image: almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
+          - name: opensuse-leap-156
+            family: rpm
+            image: opensuse/leap:15.6@sha256:79be7751205ea84559990fb76b1bec71e38d6fad41c70a4f6c921b803b58f421
+          - name: alpine-324
+            family: alpine
+            image: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraHeader=$auth" clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" src
+          git -C src -c "http.extraHeader=$auth" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C src checkout --quiet "$GITHUB_SHA"
+
+      - name: Install and run the item scripts on ${{ matrix.name }}
+        env:
+          NAME: ${{ matrix.name }}
+          FAMILY: ${{ matrix.family }}
+          IMAGE: ${{ matrix.image }}
+        run: sh src/ci/agent-real/distro.sh "$NAME" "$IMAGE" "$FAMILY"

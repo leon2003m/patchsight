@@ -1,0 +1,132 @@
+---
+# patchsight: fixes=package_remove; description=Remove Windows MSI programs by exact name from one host; refuses Microsoft, .NET, VC++, OpenSSH, WinRM, Defender
+# Remove installed programs from exactly ONE Windows host (fix kind: package_remove).
+# Extra vars:
+#   target_hosts     - must be a single inventory hostname.
+#   remove_packages  - list of 1 to 20 exact program names (the DisplayName in "Apps and features").
+#                      Each name must match win_name_regex in vars/windows-package-remove.yml.
+# Only machine-wide MSI programs are removed, with win_package and the product code. Other installers
+# (exe, store apps) are refused, because a silent uninstall is not known for them. Protected names and
+# publishers are refused (win_protected_regex, win_protected_publisher_regex). Programs that are not
+# installed are skipped. After the removal the play reads the program list again and checks they are gone.
+# Needs a Windows connection (winrm, psrp or ssh). No become.
+
+- name: Validate inputs (local, runs before any host is contacted)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - vars/windows-package-remove.yml
+  tasks:
+    - name: Target_hosts must be one plain hostname from the inventory
+      ansible.builtin.assert:
+        that:
+          - target_hosts is defined
+          - target_hosts is string
+          - target_hosts is match('^[a-z0-9][a-z0-9-]{0,62}$')
+          - target_hosts in groups['all']
+          - target_hosts != 'localhost'
+        fail_msg: "refusing: target_hosts is not a single host from the inventory"
+        quiet: true
+
+    - name: Remove_packages must be a short list of plain program names
+      ansible.builtin.assert:
+        that:
+          - remove_packages is defined
+          - remove_packages is sequence
+          - remove_packages is not string
+          - remove_packages is not mapping
+          - remove_packages | length > 0
+          - remove_packages | length <= 20
+          - remove_packages | select('string') | list | length == remove_packages | length
+          - remove_packages | unique | list | length == remove_packages | length
+          - remove_packages | reject('match', win_name_regex) | list | length == 0
+        fail_msg: "refusing: remove_packages must be a list of 1 to 20 unique program names matching the strict name pattern"
+        quiet: true
+
+    - name: Refuse protected programs
+      ansible.builtin.assert:
+        that:
+          - remove_packages | select('search', win_protected_regex) | list | length == 0
+        fail_msg: "refusing: remove_packages contains a protected program (Windows, Microsoft, .NET, Visual C++, OpenSSH, WinRM, PowerShell, Defender, agents)"
+        quiet: true
+
+- name: Remove programs
+  hosts: "{{ target_hosts }}"
+  gather_facts: false
+  serial: 1
+  vars_files:
+    - vars/windows-package-remove.yml
+  tasks:
+    - name: Double check the play targets only the requested host over a Windows connection
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == target_hosts
+          - ansible_play_hosts_all | length == 1
+          - ansible_connection | default('') in ['winrm', 'psrp', 'ssh', 'ansible.builtin.winrm', 'ansible.builtin.psrp', 'ansible.builtin.ssh']
+        fail_msg: "refusing: the host must be reached with the winrm, psrp or ssh connection"
+        quiet: true
+
+    - name: Remove_packages must be plain and unprotected (host play)
+      ansible.builtin.assert:
+        that:
+          - remove_packages is defined
+          - remove_packages is sequence
+          - remove_packages is not string
+          - remove_packages is not mapping
+          - remove_packages | length > 0
+          - remove_packages | length <= 20
+          - remove_packages | select('string') | list | length == remove_packages | length
+          - remove_packages | reject('match', win_name_regex) | list | length == 0
+          - remove_packages | select('search', win_protected_regex) | list | length == 0
+        fail_msg: "refusing: remove_packages is not a list of plain, unprotected program names"
+        quiet: true
+
+    - name: Gather facts
+      ansible.windows.setup:
+        gather_subset: [min]
+
+    - name: Check the Windows version is supported
+      ansible.builtin.include_tasks: tasks/windows/support.yml
+
+    - name: Read the installed programs
+      ansible.builtin.include_tasks: tasks/windows/package-list.yml
+
+    - name: Match the requested names against the installed programs
+      ansible.builtin.include_tasks: tasks/windows/package-resolve.yml
+
+    - name: Report programs that are not installed
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: not installed, skipped: {{ pw_missing | join(', ') }}"
+      when: pw_missing | length > 0
+
+    - name: Remove the programs
+      when: pw_targets | length > 0
+      block:
+        - name: Uninstall each program by its product code
+          ansible.windows.win_package:
+            product_id: "{{ item.key }}"
+            provider: msi
+            state: absent
+          loop: "{{ pw_targets }}"
+          loop_control:
+            label: "{{ item.name }}"
+          register: pw_removed
+
+        - name: Read the installed programs again
+          ansible.builtin.include_tasks: tasks/windows/package-list.yml
+
+        - name: The programs must be gone
+          ansible.builtin.assert:
+            that:
+              - pw_installed | selectattr('name', 'in', remove_packages) | list | length == 0
+            fail_msg: >-
+              the programs are still installed after the removal:
+              {{ pw_installed | selectattr('name', 'in', remove_packages) | map(attribute='name') | join(', ') }}
+            quiet: true
+
+        - name: Report
+          ansible.builtin.debug:
+            msg: >-
+              {{ inventory_hostname }}: removed {{ pw_targets | map(attribute='name') | join(', ') }}
+              reboot_required={{ pw_removed.results | selectattr('reboot_required', 'defined') | selectattr('reboot_required') | list | length > 0 }}

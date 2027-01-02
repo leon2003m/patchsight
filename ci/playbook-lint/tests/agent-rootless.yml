@@ -1,0 +1,14 @@
+---
+# Runs one rootless task file of playbooks/tasks for real, with the fake programs of agent-install.sh first in PATH.
+- name: Run one rootless Podman task file
+  hosts: dummy-host
+  become: false
+  gather_facts: false
+  vars:
+    pw_rootless: []
+  environment:
+    PATH: "{{ pw_fake_bin }}:{{ lookup('ansible.builtin.env', 'PATH') }}"
+    PW_FAKE: "{{ pw_fake }}"
+  tasks:
+    - name: The task file
+      ansible.builtin.include_tasks: "../../../playbooks/tasks/{{ pw_task_file }}"

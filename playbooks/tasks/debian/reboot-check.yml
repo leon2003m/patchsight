@@ -1,0 +1,9 @@
+---
+- name: Look for the reboot-required marker
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+  register: pw_marker
+
+- name: Remember the result
+  ansible.builtin.set_fact:
+    pw_reboot_needed: "{{ pw_marker.stat.exists }}"

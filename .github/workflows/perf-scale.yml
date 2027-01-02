@@ -1,0 +1,42 @@
+# Scale timings that are too slow and too big for every push: builds the 1.5M-finding database with pw-scalegen
+# and runs the perf test of SyncUpstreamWait (docs/SCALE.md). Start it by hand (workflow_dispatch). Only shell
+# steps: no third-party actions, no Node.js.
+name: Perf at scale
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # golang 1.27.5 (multi-arch index digest), as in ci.yml.
+  GO_IMAGE: golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4
+
+jobs:
+  upstream-wait:
+    runs-on: ubuntu-latest
+    # The whole job took 25 min on a GitHub runner (2026-12-31); building the database can be much slower.
+    timeout-minutes: 300
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraHeader=$auth" clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" src
+          git -C src -c "http.extraHeader=$auth" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C src checkout --quiet "$GITHUB_SHA"
+
+      - name: Build the 1500k database and time SyncUpstreamWait
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/scale"
+          docker run --rm -v "$PWD/src:/src" -v "$RUNNER_TEMP/scale:/scale" -w /src \
+            -e GOFLAGS=-mod=vendor -e CGO_ENABLED=0 -e PW_PERF_SCALE_DB=/scale/scale.db \
+            "$GO_IMAGE" \
+            sh -c 'go run ./cmd/pw-scalegen -scale 1500k -db /scale/scale.db -proposal-rounds 0 >/scale/build.log && tail -n 1 /scale/build.log &&
+              go test -count=1 -v -timeout 180m -run "^TestPerfSyncUpstreamWait$" ./internal/store; rc=$?
+              for p in /scale/scale.db.sync*.prof; do [ -f "$p" ] || continue; go tool pprof -top -cum -nodecount=45 "$p"; done
+              exit $rc'

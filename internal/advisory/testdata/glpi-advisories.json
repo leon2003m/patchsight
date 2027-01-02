@@ -1,0 +1,106 @@
+[
+  {
+    "ghsa_id": "GHSA-j5vx-jrmw-2498",
+    "cve_id": null,
+    "url": "https://api.github.com/repos/glpi-project/glpi/security-advisories/GHSA-j5vx-jrmw-2498",
+    "html_url": "https://github.com/glpi-project/glpi/security/advisories/GHSA-j5vx-jrmw-2498",
+    "summary": "Users names enumaration via the planning feature",
+    "description": "### Impact\r\n\r\nLack of authentication checks in the planning feature can lead anonymous attackers to enumarate names of G",
+    "severity": "medium",
+    "state": "published",
+    "published_at": "2026-10-07T08:00:18Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "glpi",
+          "name": "glpi"
+        },
+        "vulnerable_version_range": ">= 9.2.0, < 11.0.0",
+        "patched_versions": "10.0.28"
+      },
+      {
+        "package": {
+          "ecosystem": "glpi",
+          "name": "glpi"
+        },
+        "vulnerable_version_range": ">= 11.0.0",
+        "patched_versions": "11.0.10"
+      }
+    ],
+    "cvss_severities": {
+      "cvss_v3": {
+        "vector_string": null,
+        "score": null
+      },
+      "cvss_v4": {
+        "vector_string": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N",
+        "score": 6.9
+      }
+    }
+  },
+  {
+    "ghsa_id": "GHSA-mhhg-77qx-qf26",
+    "cve_id": "CVE-2026-57151",
+    "url": "https://api.github.com/repos/glpi-project/glpi/security-advisories/GHSA-mhhg-77qx-qf26",
+    "html_url": "https://github.com/glpi-project/glpi/security/advisories/GHSA-mhhg-77qx-qf26",
+    "summary": "2FA deactivation/modification on users with higher privileges",
+    "description": "### Impact\r\n\r\nA technician can disable or take control of the 2FA security of a user with higher privileges.\r\n\r\n### Patc",
+    "severity": "high",
+    "state": "published",
+    "published_at": "2026-11-02T13:21:04Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "glpi",
+          "name": "glpi"
+        },
+        "vulnerable_version_range": ">= 11.0.0",
+        "patched_versions": "11.0.10"
+      }
+    ],
+    "cvss_severities": {
+      "cvss_v3": {
+        "vector_string": null,
+        "score": null
+      },
+      "cvss_v4": {
+        "vector_string": "CVSS:4.0/AV:N/AC:L/AT:N/PR:H/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+        "score": 8.6
+      }
+    }
+  },
+  {
+    "ghsa_id": "GHSA-5j4j-vx46-r477",
+    "cve_id": "CVE-2026-23624",
+    "url": "https://api.github.com/repos/glpi-project/glpi/security-advisories/GHSA-5j4j-vx46-r477",
+    "html_url": "https://github.com/glpi-project/glpi/security/advisories/GHSA-5j4j-vx46-r477",
+    "summary": "Session stealing on externally authenticated user change",
+    "description": "### Impact\r\n\r\nWhen remote authentication is used, based on SSO variables, a user can steal a GLPI session previously ope",
+    "severity": "medium",
+    "state": "published",
+    "published_at": "2026-02-04T09:06:23Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "glpi",
+          "name": "glpi"
+        },
+        "vulnerable_version_range": ">= 0.71",
+        "patched_versions": "10.0.23, 11.0.5"
+      }
+    ],
+    "cvss_severities": {
+      "cvss_v3": {
+        "vector_string": "CVSS:3.1/AV:P/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+        "score": 4.3
+      },
+      "cvss_v4": {
+        "vector_string": null,
+        "score": null
+      }
+    }
+  }
+]

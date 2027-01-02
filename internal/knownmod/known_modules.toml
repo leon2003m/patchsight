@@ -1,0 +1,31 @@
+# Go modules whose NVD CPE vendor and product are known.
+# PatchSight matches a Go program that it finds on a host (the main module of the binary) to NVD
+# only through this list. A module that is not in the list is "detected, not covered", never clean.
+#
+# path     Go module path of the program, without a major version suffix (/v2, /v3)
+# name     product name shown in the UI
+# vendor   CPE vendor, as in the NVD CPE dictionary
+# product  CPE product, as in the NVD CPE dictionary
+#
+# Every entry was checked against the NVD CPE dictionary (services.nvd.nist.gov, CPE API 2.0)
+# on 2026-12-19. Modules for which the dictionary has no product are left out on purpose:
+# github.com/mikefarah/yq, go.etcd.io/bbolt and github.com/ngoduykhanh/wireguard-ui.
+# Add an entry only when the product exists in the dictionary.
+
+[[module]]
+path = "github.com/AdguardTeam/AdGuardHome"
+name = "AdGuard Home"
+vendor = "adguard"
+product = "adguardhome"
+
+[[module]]
+path = "github.com/openbao/openbao"
+name = "OpenBao"
+vendor = "openbao"
+product = "openbao"
+
+[[module]]
+path = "github.com/hashicorp/vault"
+name = "HashiCorp Vault"
+vendor = "hashicorp"
+product = "vault"
