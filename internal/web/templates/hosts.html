@@ -1,0 +1,70 @@
+{{define "content"}}
+<div class="hostspage">
+{{if .Charts}}<section class="charts" aria-label="Overview charts">
+{{range .Charts}}<div class="card chartcard">
+<div class="ch"><h2>{{.Title}}</h2><span class="cnt">{{.Total}}</span></div>
+<div class="body">
+<svg class="sbar" height="10" role="img" aria-label="{{.Title}}: {{.Total}} in total">
+{{range .Slices}}{{if .Wid}}{{if .Href}}<a href="{{.Href}}"><rect class="{{.Class}}" x="{{.Off}}%" y="0" width="{{.Wid}}%" height="10"><title>{{.Label}}: {{.Count}}</title></rect></a>{{else}}<rect class="{{.Class}}" x="{{.Off}}%" y="0" width="{{.Wid}}%" height="10"><title>{{.Label}}: {{.Count}}</title></rect>{{end}}{{end}}{{end}}
+</svg>
+<details class="legendbox" data-phone-closed><summary>Legend</summary>
+<ul class="legend">
+{{range .Slices}}{{if .Count}}<li>{{template "sw" .Class}}{{if .Href}}<a href="{{.Href}}">{{.Label}}</a>{{else}}<span>{{.Label}}</span>{{end}}<strong>{{.Count}}</strong></li>
+{{end}}{{end}}</ul></details>
+{{if eq .Total 0}}<small>Nothing to show yet.</small>{{end}}
+<details class="how"><summary>How this is counted</summary><small>{{.Note}}</small></details>
+</div>
+</div>
+{{end}}</section>{{end}}
+{{if .ParkDays}}{{if .OverviewData.ParkedFindings}}<p class="parkednote"><strong><a href="/vulns?fix=parked">{{.OverviewData.ParkedFindings}} parked</a>: no fix for {{.ParkDays}}+ days</strong>, on {{.OverviewData.HostsWithParked}} host(s){{if .OverviewData.ParkedCritical}}, <strong><a href="/vulns?fix=parked&amp;severity=CRITICAL">{{.OverviewData.ParkedCritical}} of them critical</a></strong>{{end}}.
+They are left out of the CVE counts and of "Hosts by worst open severity" on this page, but they still exist and are still open. A parked finding returns to the normal counts when a fix is available. Mitigation options (shut down or isolate the service, limit access) are on the host page and in the parked list.</p>{{end}}{{end}}
+{{if .AssetLine}}{{if .AssetLine.Assets}}<p class="assetline"><strong>External assets:</strong> <a href="/assets">{{.AssetLine.Affected}} affected, {{.AssetLine.Assess}} to assess, {{.AssetLine.ReviewDue}} review due</a>{{if .AssetLine.FeedsStale}}, <span class="warn">{{.AssetLine.FeedsStale}} feed(s) stale</span>{{end}}{{if .AssetLine.VersionUnknown}}, {{.AssetLine.VersionUnknown}} with an unknown version{{end}}.</p>{{end}}{{end}}
+{{if .UpdateOn}}<p class="updcov">{{if .UpdateMissing}}<span class="warn"><a href="/hosts?update=missing">{{.UpdateMissing}} host(s) not covered by the automatic update</a></span>{{else}}No host is known to be missing from the automatic update (<a href="/hosts?update=unknown">unknown</a>).{{end}}{{if .FilterUpdate}} Showing only "{{.FilterUpdate}}": <a href="/hosts">show all</a>.{{end}}</p>{{end}}
+{{if .RolloutCounts.Total}}<p class="note rollout">Agent rollout:{{range .RolloutStates}}{{if .Count}} <a class="warn" href="/hosts?rollout={{.State}}" title="{{.Fix}}">{{.Count}} {{.Label}}</a>{{end}}{{end}}{{with .RolloutCounts.Uninventoried}} <a class="warn" href="/hosts?rollout=template-missing#uninventoried">{{.}} Zabbix host{{if ne . 1}}s{{end}} without PatchSight items</a>{{end}}.{{if .FilterRollout}} Showing only "{{.FilterRollout}}": <a href="/hosts">show all</a>.{{end}}</p>{{else if .FilterRollout}}<p class="note">No host has the rollout state "{{.FilterRollout}}" now: <a href="/hosts">show all</a>.</p>{{end}}
+{{if eq .FilterState "parked"}}<p class="updcov">Showing only parked hosts ({{len .ParkedList}}): <a href="/hosts">show all</a>.</p>{{else if .FilterState}}<p class="updcov">Showing only hosts that match "{{.FilterState}}" ({{.List.Total}}): <a href="/hosts">show all</a>.</p>{{end}}
+<form method="get" action="/hosts" class="filter">
+{{if .FilterUpdate}}<input type="hidden" name="update" value="{{.FilterUpdate}}">{{end}}
+{{if .FilterState}}<input type="hidden" name="state" value="{{.FilterState}}">{{end}}
+{{if .FilterRollout}}<input type="hidden" name="rollout" value="{{.FilterRollout}}">{{end}}
+{{template "subnetfilter" .}}
+<button type="submit">Filter</button>
+</form>
+{{if .FilterError}}<p class="warn">Subnet filter not applied: {{.FilterError}}</p>{{else if and .FilterSubnet .UnknownIPHosts}}<p class="warn">{{.UnknownIPHosts}} host(s) without a known IP {{if .HideUnknown}}are hidden{{else}}are included{{end}}.</p>{{end}}
+{{if .Hosts}}
+{{template "pagesize" .List}}
+<div class="card tw"><table data-card="Host,IP,Type,CVEs,Data,Reboot needed" data-serversort>
+<tr>{{template "sorthead" .List}}</tr>
+{{range .Hosts}}
+<tr>
+<td class="hn"><a href="/hosts/{{.Name}}">{{.Name}}</a></td>
+<td>{{template "ipsnote" .}}</td>
+<td class="flow" title="{{.TypeLabel}}">{{.TypeShort}}</td>
+<td class="num">{{.Packages}}</td><td class="num">{{.Containers}}</td>
+<td class="flow">{{if .OS.Pretty}}{{.OS.Pretty}}{{else}}unknown{{end}}</td>
+<td class="num" data-sort="{{.CVESortKey}}">{{template "vulncount" .}}</td>
+<td class="flow" data-sort="{{.DataRank}}"><a href="/hosts/{{.Name}}/software#not-covered" title="{{.DataReason}}">{{if eq .DataState "fresh"}}fresh{{else}}<span class="warn">{{.DataState}}</span>{{end}}</a><small class="reason">{{.DataReason}}</small>{{if .AgentOutdated}}<small class="reason"><a class="warn" href="/hosts/{{.Name}}/software#agent-scripts" title="The host does not run the agent scripts of this server (old, changed or no bundle item)">agent scripts outdated</a></small>{{else if eq .Rollout "template-missing"}}<small class="reason"><a class="warn" href="/hosts/{{.Name}}/software#agent-scripts" title="{{rolloutfix .Rollout}}">template not linked</a>: no patchsight.* item in Zabbix</small>{{else if eq .Rollout "scripts-waiting"}}<small class="reason">agent scripts: waiting for the next report</small>{{else if eq .Rollout "scripts-missing"}}<small class="reason"><a class="warn" href="/hosts/{{.Name}}/software#agent-scripts" title="{{rolloutfix .Rollout}}">agent scripts missing</a>: items exist, no value yet</small>{{end}}</td>
+{{if $.UpdateOn}}{{$hn := .Name}}{{with index $.UpdateV .Name}}<td data-sort="{{.SortKey}}" title="{{.Reason}}">{{if eq .State "not-covered"}}<a href="/hosts/{{$hn}}#auto-update" class="warn"><strong>{{.Label}}</strong></a>{{else}}{{.Label}}{{end}}</td>{{end}}{{end}}
+<td class="flow">{{if .RebootRequired}}{{if deref .RebootRequired}}<span class="warn"><strong>yes</strong></span>{{else}}no{{end}}{{else}}<span class="mut">unknown</span>{{end}}</td>
+</tr>
+{{end}}
+</table></div>
+{{template "pager" .List}}
+{{else if or .FilterRollout (and .ParkedList (eq .FilterState "parked"))}}{{else}}<div class="card empty"><p>{{if or .FilterState .FilterUpdate .FilterSubnet}}No host matches the filter.{{else}}No hosts in the inventory yet.{{end}}</p></div>{{end}}
+{{if .ParkedList}}<details class="uninv" id="parked"{{if eq .FilterState "parked"}} open{{end}}>
+<summary>Parked hosts ({{len .ParkedList}})</summary>
+<p>An admin parked these hosts. PatchSight does not collect, count or warn about them.{{if ne .FilterState "parked"}} <a href="/hosts?state=parked">Show only these</a>.{{end}}</p>
+<div class="card tw"><table>
+<tr><th>Host</th><th>State</th><th>Reason</th><th>Parked since</th></tr>
+{{range .ParkedList}}<tr><td class="hn"><a href="/hosts/{{.Name}}">{{.Name}}</a></td><td><span class="warn">parked</span></td><td>{{.Reason}}</td><td>{{.ParkedAt.Format "2006-01-02"}}</td></tr>
+{{end}}</table></div>
+</details>{{end}}
+{{if .Uninventoried}}<span id="uninventoried"></span>{{if eq .FilterRollout "template-missing"}}<details class="uninv" open>{{else}}<details class="uninv">{{end}}
+<summary>Zabbix hosts without PatchSight items ({{len .Uninventoried}})</summary>
+<p>These Zabbix hosts have none of the PatchSight agent items. Either the PatchSight template is not linked (a coverage gap: the machine is not inventoried or scanned) or the host is not a machine (web checks, an SNMP device). They are not counted in the host list, the charts or the coverage numbers above.</p>
+<div class="card tw"><table>
+<tr><th>Zabbix host</th><th>IP</th><th>Zabbix id</th>{{if $.AssetsOn}}<th>Assets file</th>{{end}}</tr>
+{{range .Uninventoried}}<tr><td>{{.Name}}{{if .ZabbixName}} <small>({{.ZabbixName}})</small>{{end}}</td><td>{{template "ipsnote" .}}</td><td>{{.ZabbixID}}</td>{{if $.AssetsOn}}<td>{{with index $.UninvAsset .ZabbixID}}<a href="/assets/{{.}}">asset <code>{{.}}</code></a> (checked against advisories){{else}}<span class="warn"><strong>not covered</strong></span>: not in the assets file. Add it there, or link the PatchSight template.{{end}}</td>{{end}}</tr>
+{{end}}</table></div>
+</details>{{end}}
+</div>
+{{end}}

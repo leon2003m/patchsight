@@ -1,0 +1,5 @@
+#!/bin/sh
+# test stand-in of runuser: runs what follows "--" as the caller
+while [ "$1" != -- ]; do shift; done
+shift
+exec "$@"

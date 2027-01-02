@@ -1,0 +1,48 @@
+---
+# System update (apt dist-upgrade) for exactly ONE host.
+# Extra var:  target_hosts  - must be a single inventory hostname.
+# PatchSight only passes selection values, never commands/paths/URLs; this
+# playbook re-validates everything before it touches a host.
+
+- name: Validate inputs (local, runs before any host is contacted)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Target_hosts must be one plain hostname from the inventory
+      ansible.builtin.assert:
+        that:
+          - target_hosts is defined
+          - target_hosts is string
+          - target_hosts is match('^[a-z0-9][a-z0-9-]{0,62}$')
+          - target_hosts in groups['all']
+          - target_hosts != 'localhost'
+        fail_msg: "refusing: target_hosts is not a single host from the inventory"
+        quiet: true
+
+- name: Apt dist-upgrade
+  hosts: "{{ target_hosts }}"
+  become: true
+  gather_facts: false
+  serial: 1
+  tasks:
+    - name: Double check the play really targets only the requested host
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == target_hosts
+          - ansible_play_hosts_all | length == 1
+        quiet: true
+
+    - name: Refresh package lists (lab repo only)
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 0
+
+    - name: Dist-upgrade
+      ansible.builtin.apt:
+        upgrade: dist
+      register: upgrade
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: changed={{ upgrade.changed }}"
