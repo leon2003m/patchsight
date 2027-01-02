@@ -1,0 +1,49 @@
+# Traefik file provider for PatchSight (production). The hostname comes from the environment
+# variable PW_HOST of the traefik container (set by compose.yaml from deploy/.env).
+#
+#  - pw-status : GET /api/v1/status only, behind HTTP Basic Auth (bcrypt htpasswd entry), to the
+#                status API of PatchSight. This is what Zabbix pulls.
+#  - pw-ui     : everything else on the same host goes to oauth2-proxy (Keycloak login, MFA at Keycloak).
+# A request for any other host name matches no router and gets Traefik's own 404.
+http:
+  routers:
+    pw-status:
+      entryPoints: [websecure]
+      rule: "Host(`{{ env "PW_HOST" }}`) && Method(`GET`) && Path(`/api/v1/status`)"
+      priority: 100
+      middlewares: [pw-headers, pw-status-auth]
+      service: pw-status
+      tls:
+        certResolver: stepca
+    pw-ui:
+      entryPoints: [websecure]
+      rule: "Host(`{{ env "PW_HOST" }}`)"
+      priority: 10
+      middlewares: [pw-headers]
+      service: pw-ui
+      tls:
+        certResolver: stepca
+  middlewares:
+    pw-status-auth:
+      basicAuth:
+        usersFile: /run/secrets/status_htpasswd
+        realm: patchsight-status
+        removeHeader: true      # do not forward the Authorization header upstream
+    pw-headers:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: false
+        stsPreload: false
+  services:
+    pw-ui:
+      loadBalancer:
+        servers:
+          - url: http://oauth2-proxy:4180
+    pw-status:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:8081    # socat bridge in the same network namespace
+tls:
+  options:
+    default:
+      minVersion: VersionTLS12
