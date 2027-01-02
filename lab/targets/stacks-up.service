@@ -1,0 +1,14 @@
+[Unit]
+Description=lab compose stacks under /opt/docker
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/pw-stacks-up
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

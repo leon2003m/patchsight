@@ -1,0 +1,45 @@
+---
+- name: Refuse a security-only update on a rolling distribution
+  ansible.builtin.assert:
+    that:
+      - not (pw_security_only and pw_rolling)
+    fail_msg: "refusing: security_only is not supported on openSUSE Tumbleweed (rolling release, no patch categories). Use security_only=false."
+    quiet: true
+
+- name: Distribution upgrade on a rolling distribution
+  community.general.zypper:
+    name: "*"
+    state: dist-upgrade
+    update_cache: true
+  when: pw_rolling
+
+# The zypper module cannot select a patch category, so security-only runs zypper patch itself.
+# Exit 102 means "reboot needed" and 103 means "zypper updated itself, run again"; both are fine.
+- name: Refresh the repositories for the security patch run
+  ansible.builtin.command:
+    argv: [zypper, --non-interactive, refresh]
+  changed_when: false
+  when: pw_security_only
+
+- name: Install all security patches
+  ansible.builtin.command:
+    argv: [zypper, --non-interactive, patch, --category, security, --auto-agree-with-licenses]
+  register: pw_patch
+  changed_when: "'Nothing to do' not in pw_patch.stdout"
+  failed_when: pw_patch.rc not in [0, 102, 103]
+  when: pw_security_only
+
+- name: Run the security patch step again after a zypper self-update
+  ansible.builtin.command:
+    argv: [zypper, --non-interactive, patch, --category, security, --auto-agree-with-licenses]
+  register: pw_patch2
+  changed_when: "'Nothing to do' not in pw_patch2.stdout"
+  failed_when: pw_patch2.rc not in [0, 102]
+  when: pw_security_only and pw_patch.rc == 103
+
+- name: Install all updates
+  community.general.zypper:
+    name: "*"
+    state: latest  # noqa: package-latest
+    update_cache: true
+  when: not pw_rolling and not pw_security_only

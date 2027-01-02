@@ -1,0 +1,35 @@
+[Unit]
+Description=PatchSight: rootless Podman container and image list of the user %i (read-only)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/patchsight/pw-podman-user-snapshot.sh
+# The user itself: its Podman socket (/run/user/<uid>, mode 0700) needs no other access. No group= line.
+User=%i
+TimeoutStartSec=120
+Nice=10
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+# read-only, not yes: "yes" hides /run/user and with it the Podman socket.
+ProtectHome=read-only
+# The user can write only its own directory below this one.
+ReadWritePaths=/var/lib/patchsight/podman
+PrivateTmp=yes
+PrivateDevices=yes
+# The Podman socket is a unix socket in the file system: it works without network access.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UMask=0027

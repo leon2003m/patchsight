@@ -1,0 +1,279 @@
+---
+# Update one docker compose stack on one host, with automatic rollback.
+# Extra vars (the only inputs, validated): target_hosts (host in group "docker"), stack (key in
+# stacks.yml), tag. Per-stack settings (health timeout, soak window, migrates_data) live in
+# stacks.yml, never in extra-vars.
+#
+# Flow: record running image refs+digests -> pull tag and resolve it to a digest -> (no-op if that
+# digest already runs) -> back up .env/compose files to /var/lib/patchsight/rollback/<stack>/<ts>
+# (last 5 kept) -> write "<tag>@<digest>" into .env, compose up -> wait for health ->
+# on ANY failure after the change began: restore the recorded digest + .env, compose up, wait for
+# health, then FAIL with "rolled back to <digest>" (or "ROLLBACK FAILED" if that did not work).
+# The previous image is never pruned. Stacks with migrates_data are refused (no snapshot step yet).
+
+- name: Validate inputs (local, runs before any host is contacted)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files: [stacks.yml]
+  tasks:
+    - name: All extra vars must be present and well-formed
+      ansible.builtin.assert:
+        that:
+          - target_hosts is defined
+          - target_hosts is string
+          - target_hosts is match('^[a-z0-9][a-z0-9-]{0,62}$')
+          - target_hosts in groups['docker']
+          - stack is defined
+          - stack is string
+          - stack in stacks
+          - tag is defined
+          - tag is string
+          - tag is match('^[A-Za-z0-9._-]{1,128}$')
+          - (not stacks[stack].migrates_data) or (snapshot_supported | bool)
+        fail_msg: "refusing: target_hosts/stack/tag failed validation, or the stack migrates data and no data snapshot step exists (automatic update refused)"
+        quiet: true
+
+- name: Update stack
+  hosts: "{{ target_hosts }}"
+  become: true
+  gather_facts: false
+  serial: 1
+  vars_files: [stacks.yml]
+  vars:
+    stack_dir: "/opt/docker/{{ stack }}"
+    env_file: "{{ stack_dir }}/.env"
+    env_var: "{{ stacks[stack].env_var }}"
+    rb_root: "/var/lib/patchsight/rollback/{{ stack }}"
+    rb_keep: 5
+    fmt_svc: !unsafe '{{index .Config.Labels "com.docker.compose.service"}}|{{.Config.Image}}|{{.Image}}'
+    fmt_img: !unsafe '{{.Id}}|{{json .RepoDigests}}'
+    fmt_digests: !unsafe '{{json .RepoDigests}}'
+    fmt_imgid: !unsafe '{{.Image}}'
+    fmt_health: !unsafe '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}'
+  tasks:
+    - name: Double check the play really targets only the requested host
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == target_hosts
+          - ansible_play_hosts_all | length == 1
+          - stack in stacks
+          - tag is match('^[A-Za-z0-9._-]{1,128}$')
+          - (not stacks[stack].migrates_data) or (snapshot_supported | bool)
+        fail_msg: "refusing: stack/tag failed validation, or the stack migrates data and no data snapshot step exists (automatic update refused)"
+        quiet: true
+
+    # ---------- 1. record the current state (read-only) ----------
+    - name: Read .env
+      ansible.builtin.slurp:
+        src: "{{ env_file }}"
+      register: env_raw
+
+    - name: Current value of the version variable
+      ansible.builtin.set_fact:
+        env_val: "{{ (env_raw.content | b64decode) | regex_search('(?m)^' ~ env_var ~ '=(.*)$', '\\1') | first | default('') | trim }}"
+
+    - name: Running containers of the stack
+      ansible.builtin.command:
+        argv: [docker, compose, ps, -q]
+        chdir: "{{ stack_dir }}"
+      register: cur_ids
+      changed_when: false
+      failed_when: cur_ids.rc != 0 or cur_ids.stdout_lines | length == 0
+
+    - name: Image refs of the running containers
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'inspect', '--format', fmt_svc] + cur_ids.stdout_lines }}"
+      register: cur_svc
+      changed_when: false
+
+    - name: Repo digests of the running images
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'image', 'inspect', '--format', fmt_img] + (cur_svc.stdout_lines | map('split', '|') | map('last') | unique | list) }}"
+      register: cur_img
+      changed_when: false
+
+    - name: Record service, image reference, image id and digest per service
+      ansible.builtin.set_fact:
+        prev_svcs: "{{ _prev | from_json }}"
+      vars:
+        _prev: >-
+          {%- set r = [] -%}
+          {%- set dig = {} -%}
+          {%- for l in cur_img.stdout_lines -%}
+            {%- set p = l.split('|') -%}
+            {%- set _ = dig.update({p[0]: p[1] | from_json}) -%}
+          {%- endfor -%}
+          {%- for l in cur_svc.stdout_lines -%}
+            {%- set p = l.split('|') -%}
+            {%- set repo = p[1].split('@')[0] | regex_replace(':[^:/]*$', '') -%}
+            {%- set ds = dig.get(p[2], []) | select('match', (repo | regex_escape) ~ '@') | list -%}
+            {%- set _ = r.append({'service': p[0], 'image': p[1], 'image_id': p[2], 'repo': repo,
+                                  'digest': (ds[0].split('@')[1] if ds else ''),
+                                  'main': p[1].endswith(':' ~ env_val)}) -%}
+          {%- endfor -%}
+          {{ r | to_json }}
+
+    - name: The service that uses the version variable
+      ansible.builtin.set_fact:
+        prev_main: "{{ prev_svcs | selectattr('main') | list | first }}"
+      failed_when: prev_svcs | selectattr('main') | list | length == 0
+
+    - name: Show what is running now
+      ansible.builtin.debug:
+        msg: >-
+          running before update: {{ prev_svcs | map(attribute='service')
+          | zip(prev_svcs | map(attribute='image'), prev_svcs | map(attribute='digest'))
+          | map('join', ' ') | list }}
+
+    # ---------- 2. pull the tag, resolve it to a digest once ----------
+    - name: Pull the new tag (does not touch running containers)
+      ansible.builtin.command:
+        argv: [docker, pull, --quiet, "{{ prev_main.repo }}:{{ tag }}"]
+      changed_when: false
+
+    - name: Resolve the tag to a digest
+      ansible.builtin.command:
+        argv: [docker, image, inspect, --format, "{{ fmt_digests }}", "{{ prev_main.repo }}:{{ tag }}"]
+      register: new_digs
+      changed_when: false
+
+    - name: Pin by digest
+      ansible.builtin.set_fact:
+        new_digest: "{{ (new_digs.stdout | from_json | select('match', (prev_main.repo | regex_escape) ~ '@') | list | first).split('@')[1] }}"
+        new_ref: "{{ tag }}@{{ (new_digs.stdout | from_json | select('match', (prev_main.repo | regex_escape) ~ '@') | list | first).split('@')[1] }}"
+
+    - name: Nothing to do when that digest already runs and is pinned in .env
+      ansible.builtin.debug:
+        msg: "{{ stack }} already runs {{ new_digest }} ({{ tag }}); nothing to change"
+      when: prev_main.digest == new_digest and env_val == new_ref
+
+    # ---------- 3. change, verify, roll back on failure ----------
+    - name: Update with rollback
+      when: not (prev_main.digest == new_digest and env_val == new_ref)
+      block:
+        - name: Timestamp for the rollback directory
+          ansible.builtin.command:
+            argv: [date, -u, +%Y%m%dT%H%M%SZ]
+          register: ts
+          changed_when: false
+
+        - name: Rollback directory
+          ansible.builtin.file:
+            path: "{{ rb_root }}/{{ ts.stdout }}"
+            state: directory
+            mode: "0700"
+
+        - name: Back up .env and compose files
+          ansible.builtin.copy:
+            src: "{{ stack_dir }}/{{ item }}"
+            dest: "{{ rb_root }}/{{ ts.stdout }}/{{ item }}"
+            remote_src: true
+            mode: "0600"
+          loop: [.env, compose.yaml]
+
+        - name: Is there a compose override
+          ansible.builtin.stat:
+            path: "{{ stack_dir }}/compose.override.yaml"
+          register: ovr
+
+        - name: Back up the compose override
+          ansible.builtin.copy:
+            src: "{{ stack_dir }}/compose.override.yaml"
+            dest: "{{ rb_root }}/{{ ts.stdout }}/compose.override.yaml"
+            remote_src: true
+            mode: "0600"
+          when: ovr.stat.exists
+
+        - name: Record the previous state (refs and digests)
+          ansible.builtin.copy:
+            content: "{{ {'stack': stack, 'tag': tag, 'new_digest': new_digest, 'previous': prev_svcs} | to_nice_json }}\n"
+            dest: "{{ rb_root }}/{{ ts.stdout }}/state.json"
+            mode: "0600"
+
+        - name: List rollback directories
+          ansible.builtin.find:
+            paths: "{{ rb_root }}"
+            file_type: directory
+            patterns: '^[0-9]{8}T[0-9]{6}Z$'
+            use_regex: true
+          register: rb_dirs
+
+        - name: Keep only the newest rb_keep rollback directories
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop: "{{ (rb_dirs.files | map(attribute='path') | sort)[: -(rb_keep | int)] }}"
+
+        - name: Apply the update
+          block:
+            - name: Pin the new digest in .env
+              ansible.builtin.lineinfile:
+                path: "{{ env_file }}"
+                regexp: "^{{ env_var }}="
+                line: "{{ env_var }}={{ new_ref }}"
+                create: false
+
+            - name: Compose up (image already pulled, never pull again)
+              ansible.builtin.command:
+                argv: [docker, compose, up, -d, --pull, never]
+                chdir: "{{ stack_dir }}"
+              changed_when: true
+
+            - name: Wait for health
+              ansible.builtin.include_tasks: tasks/health.yml
+              vars:
+                hw_timeout: "{{ stacks[stack].health_timeout }}"
+                hw_soak: "{{ stacks[stack].soak_seconds }}"
+                hw_expect_digest: "{{ new_digest }}"
+
+          rescue:
+            - name: Remember why the update failed
+              ansible.builtin.set_fact:
+                fail_reason: "{{ (ansible_failed_result.msg | default('unknown error') | string)[:500] }}"
+
+            - name: Roll back
+              block:
+                # No mode on purpose: restoring must keep the mode of the live .env (the 0600 backup
+                # copy must not change it). Hence the narrow noqa on this one task.
+                - name: Restore .env from the backup  # noqa: risky-file-permissions
+                  ansible.builtin.copy:
+                    src: "{{ rb_root }}/{{ ts.stdout }}/.env"
+                    dest: "{{ env_file }}"
+                    remote_src: true
+
+                - name: Pin the previously running digest
+                  ansible.builtin.lineinfile:
+                    path: "{{ env_file }}"
+                    regexp: "^{{ env_var }}="
+                    line: "{{ env_var }}={{ prev_tag }}@{{ prev_main.digest }}"
+                    create: false
+                  vars:
+                    prev_tag: "{{ prev_main.image.split('@')[0] | regex_search(':([^:/]+)$', '\\1') | first }}"
+                  when: prev_main.digest != ''
+
+                - name: Compose up with the restored configuration
+                  ansible.builtin.command:
+                    argv: [docker, compose, up, -d, --pull, never]
+                    chdir: "{{ stack_dir }}"
+                  changed_when: true
+
+                - name: Wait for health again
+                  ansible.builtin.include_tasks: tasks/health.yml
+                  vars:
+                    hw_timeout: "{{ stacks[stack].health_timeout }}"
+                    hw_soak: "{{ stacks[stack].soak_seconds }}"
+                    hw_expect_digest: "{{ prev_main.digest }}"
+              rescue:
+                - name: The rollback itself failed
+                  ansible.builtin.fail:
+                    msg: >-
+                      ROLLBACK FAILED: update to {{ new_digest }} failed ({{ fail_reason }}) and restoring
+                      {{ prev_main.digest }} also failed ({{ (ansible_failed_result.msg | default('unknown') | string)[:300] }}).
+                      Manual intervention needed; backup is in {{ rb_root }}/{{ ts.stdout }} on {{ inventory_hostname }}.
+
+            - name: Report the failed update (task must end in error)
+              ansible.builtin.fail:
+                msg: >-
+                  update of stack {{ stack }} to {{ tag }} ({{ new_digest }}) failed: {{ fail_reason }}.
+                  rolled back to {{ prev_main.digest }} and healthy again.

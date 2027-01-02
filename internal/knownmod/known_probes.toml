@@ -1,0 +1,39 @@
+# Programs that PatchSight identifies from a version file or header of their own (the host scanner,
+# lab/agent/pw-lang-scan.sh, "probe" rows) and the NVD product of each.
+# A program that is not in this list, or has no vendor and product here, is "detected, not covered", never clean.
+#
+# id        the probe id the host scanner writes
+# name      product name shown in the UI
+# evidence  the file the version is read from (relative to the install directory)
+# vendor    CPE vendor, as in the NVD CPE dictionary; empty together with product when the dictionary has no product
+# product   CPE product, as in the NVD CPE dictionary
+#
+# Every vendor and product was checked against the NVD CPE dictionary (services.nvd.nist.gov, CPE API 2.0)
+# on 2026-12-20. WebDAV CGI is in the list without a CPE on purpose: the dictionary has no product for it (no match for
+# the keywords "webdavcgi" and "webdav cgi").
+
+[[probe]]
+id = "glpi-agent"
+name = "GLPI Agent"
+evidence = "lib/GLPI/Agent/Version.pm (our $VERSION)"
+vendor = "glpi-project"
+product = "glpi_agent"
+
+[[probe]]
+id = "glpi"
+name = "GLPI"
+evidence = "inc/define.php or src/autoload/constants.php (GLPI_VERSION)"
+vendor = "glpi-project"
+product = "glpi"
+
+[[probe]]
+id = "apache-httpd"
+name = "Apache HTTP Server (local build)"
+evidence = "include/ap_release.h (AP_SERVER_MAJORVERSION_NUMBER, AP_SERVER_MINORVERSION_NUMBER, AP_SERVER_PATCHLEVEL_NUMBER)"
+vendor = "apache"
+product = "http_server"
+
+[[probe]]
+id = "webdavcgi"
+name = "WebDAV CGI"
+evidence = "sources/CHANGELOG or VERSION"

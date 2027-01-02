@@ -1,0 +1,13 @@
+# Sample openssl.cnf of a host that was loosened for an old client (a weak setting on purpose).
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = ssl_sect
+
+[ssl_sect]
+system_default = system_default_sect
+
+[system_default_sect]
+MinProtocol = TLSv1 # accept TLS 1.0
+CipherString = DEFAULT:@SECLEVEL=0
+; Groups = X25519:P-256

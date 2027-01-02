@@ -1,0 +1,14 @@
+[Unit]
+Description=PatchSight lab first-boot provisioning
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/pw-lab-init
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
