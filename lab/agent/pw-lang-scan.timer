@@ -1,0 +1,16 @@
+[Unit]
+Description=PatchSight: Python/npm package inventory, twice a night
+
+[Timer]
+# Two runs (23:00 and 03:00) keep the list well under the 24 hour limit. If the 03:00 run fails, the list
+# can pass 24 hours for up to about an hour before the next 03:00 run.
+# The delay is fixed per host, so the gap between runs does not change from day to day.
+OnCalendar=*-*-* 03:00:00
+OnCalendar=*-*-* 23:00:00
+RandomizedDelaySec=1h
+FixedRandomDelay=true
+OnBootSec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

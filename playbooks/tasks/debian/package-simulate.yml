@@ -1,0 +1,18 @@
+---
+# apt-get -s prints "Remv <name> [<version>]" for every package that would be removed.
+# When the removal would break essential packages, apt refuses with exit 100 and lists the
+# packages that lose a dependency ("<name> : Depends: ..."). Those count as removed too, so the
+# protected check below refuses with a clear message.
+- name: Simulate the removal with apt-get
+  ansible.builtin.command:
+    argv: "{{ ['apt-get', '--simulate', '--quiet', 'remove', '--'] + pw_present }}"
+  register: pw_sim
+  changed_when: false
+  failed_when: pw_sim.rc not in [0, 100]
+
+- name: Read the plan
+  ansible.builtin.set_fact:
+    pw_plan: >-
+      {{ (pw_sim.stdout | regex_findall('(?m)^Remv (\S+)')
+          + pw_sim.stdout | regex_findall('(?m)^ (\S+) : (?:Pre)?Depends'))
+         | unique | list }}

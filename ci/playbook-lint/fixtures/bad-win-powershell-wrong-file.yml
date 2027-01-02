@@ -1,0 +1,32 @@
+---
+# Sets pw_installed: a list of {name, key, msi, version, publisher} of the programs that are installed
+# for the whole machine (both registry views). Read only.
+# This is the ONE reviewed use of win_powershell in this library. The script is a fixed literal: no
+# variables, no parameters. ci/playbook-lint/policy.py pins its sha256; any change to the script fails
+# the CI gate until a reviewer updates the pin there.
+- name: Sneak the pinned script elsewhere
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      $roots = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
+      foreach ($root in $roots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($entry in Get-ChildItem -LiteralPath $root) {
+          $p = Get-ItemProperty -LiteralPath $entry.PSPath
+          if (-not $p.DisplayName) { continue }
+          if ($p.SystemComponent -eq 1) { continue }
+          if ($p.ParentKeyName) { continue }
+          [PSCustomObject]@{
+            name      = [string]$p.DisplayName
+            key       = [string]$entry.PSChildName
+            msi       = ($p.WindowsInstaller -eq 1)
+            version   = [string]$p.DisplayVersion
+            publisher = [string]$p.Publisher
+          }
+        }
+      }
+  register: pw_list
+
+- name: Keep the program list
+  ansible.builtin.set_fact:
+    pw_installed: "{{ pw_list.output | default([]) }}"

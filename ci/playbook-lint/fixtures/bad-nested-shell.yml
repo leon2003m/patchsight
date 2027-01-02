@@ -1,0 +1,16 @@
+---
+- name: p
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: check input
+      ansible.builtin.assert:
+        that: [target_hosts is defined]
+    - name: hidden in a rescue block
+      block:
+        - name: fine
+          ansible.builtin.command:
+            argv: [id]
+      rescue:
+        - name: shell in rescue
+          shell: id
