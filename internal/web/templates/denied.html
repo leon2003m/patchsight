@@ -1,0 +1,13 @@
+{{define "denied"}}<!doctype html>
+<html lang="en"{{if or (eq .Theme "light") (eq .Theme "grey") (eq .Theme "dark")}} data-theme="{{.Theme}}"{{end}}{{if eq .Palette "classic"}} data-palette="classic"{{end}}{{if eq .Skin "panel"}} data-skin="panel"{{end}}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.DlgTitle}} - PatchSight</title>
+<style>{{css}}</style>
+</head>
+<body>
+{{template "dialog" .}}
+</body>
+</html>
+{{end}}

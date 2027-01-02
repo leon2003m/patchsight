@@ -1,0 +1,35 @@
+---
+# Remove the parts of the Docker snapshot job that the chosen mode does not use (agent-install.yml).
+# pw_snap_keep: proxy (remove all), timer (remove the cron file) or cron (remove the timer).
+- name: Look for the snapshot timer
+  ansible.builtin.stat:
+    path: /etc/systemd/system/pw-docker-snapshot.timer
+  register: pw_snap_timer_file
+
+- name: Stop and remove the snapshot timer
+  when: pw_snap_keep != 'timer' and pw_snap_timer_file.stat.exists
+  block:
+    - name: Stop and disable the snapshot timer
+      ansible.builtin.systemd_service:
+        name: pw-docker-snapshot.timer
+        enabled: false
+        state: stopped
+
+    - name: Delete the snapshot unit files
+      ansible.builtin.file:
+        path: /etc/systemd/system/{{ item }}
+        state: absent
+      loop: [pw-docker-snapshot.service, pw-docker-snapshot.timer]
+      notify: Reload systemd
+
+- name: Delete the snapshot cron file
+  ansible.builtin.file:
+    path: /etc/cron.d/pw-docker-snapshot
+    state: absent
+  when: pw_snap_keep != 'cron'
+
+- name: Switch the collector back from the snapshot file
+  ansible.builtin.file:
+    path: /etc/patchsight/docker-snapshot
+    state: absent
+  when: pw_snap_keep == 'proxy'

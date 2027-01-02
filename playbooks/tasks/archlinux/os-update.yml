@@ -1,0 +1,16 @@
+---
+# Arch Linux is a rolling release. A partial upgrade (some packages new, their libraries old) is not
+# supported by Arch, so the update is always the whole system (pacman -Syu), never single packages.
+- name: Refuse a security-only update on Arch Linux
+  ansible.builtin.assert:
+    that:
+      - not pw_security_only
+    fail_msg: >-
+      refusing: security_only is not supported on Arch Linux (rolling release, no security classification,
+      partial upgrades are not supported). Use security_only=false.
+    quiet: true
+
+- name: Synchronise the databases and upgrade the whole system with pacman
+  community.general.pacman:
+    update_cache: true
+    upgrade: true

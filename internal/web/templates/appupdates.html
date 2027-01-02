@@ -1,0 +1,27 @@
+{{define "content"}}{{with .AppUpdates}}
+<div class="note"><strong>These are update notices, not security findings.</strong> They list the applications of a host. They do not list libraries or operating-system packages. PHP applications count when a repository is set for them. PatchSight also counts detected software automatically. This is a git checkout with a public GitHub address, or a container image with a GitHub source label. An admin can confirm or reject it on the host page. All other software counts after an admin confirms it. The CVE scanner owns security alerts: a security release below points to the findings of that application. A bug-fix release is not a notice and is listed collapsed at the end.</div>
+{{if not .Enabled}}<p class="cb">The update check is off. Set <code>update_check = true</code> in <code>[advisories]</code> to read the latest releases of the mapped repositories.</p>
+{{else}}
+{{if .Pending}}<details class="card fold"><summary>{{.PendingN}} detected application{{if ne .PendingN 1}}s wait{{else}} waits{{end}} for a repository confirmation</summary>
+<div class="cb"><p>PatchSight does not check them for new releases. Open a host. A global admin can confirm the repository there.</p>
+<ul>{{range .Pending}}<li><a href="/hosts/{{.Host}}/software#main-software">{{.Host}}</a>: {{.N}}</li>{{end}}</ul></div></details>{{end}}
+<section class="card"><div class="ch"><h2>Feature and security releases</h2><span class="cnt">{{len .Notable}} application{{if ne (len .Notable) 1}}s{{end}}{{if .Unconfirmed}}, {{len .Unconfirmed}} not confirmed{{end}}</span></div>
+{{if .Notable}}<div class="tw"><table class="compact">
+<tr><th>Release</th><th>Application</th><th>Type</th><th>Host</th><th>Installed</th><th>Latest</th></tr>
+{{range .Notable}}<tr><td class="lead" data-label="Release" data-sort="{{.KindRank}}">{{template "updchips" .Info}}{{template "updwhy" .Info}}</td><td data-label="Application">{{.App}}</td><td data-label="Type">{{.Type}}{{if .Auto}}<br><small>detected automatically</small>{{end}}</td><td data-label="Host"><a href="{{.HostURL}}">{{.Host}}</a></td><td data-label="Installed">{{.Installed}}</td><td data-label="Latest">{{if .URL}}<a href="{{.URL}}" rel="noreferrer noopener">{{.Latest}}</a>{{else}}{{.Latest}}{{end}}{{if .ByVersion}}<br><small>by version number only</small>{{end}}</td></tr>
+{{end}}</table></div>
+{{else}}<p class="cb">No application on the hosts you can see is behind by a feature or security release, as far as the last release check knows. An application without a mapped repository, or with an unknown version, is not checked.{{if .Unconfirmed}} The versions in the group &ldquo;Version not confirmed&rdquo; are not known to be current.{{end}}</p>{{end}}
+</section>
+{{if .Unconfirmed}}<section class="card"><div class="ch"><h2>Version not confirmed</h2><span class="cnt">{{len .Unconfirmed}} application{{if ne (len .Unconfirmed) 1}}s{{end}}</span></div>
+<div class="cb"><p>PatchSight cannot say if these applications are current. Open the host. A global admin can enter the installed version there, or reject the entry.</p></div>
+<div class="tw"><table class="compact">
+<tr><th>Application</th><th>Type</th><th>Host</th><th>Reason</th></tr>
+{{range .Unconfirmed}}<tr><td data-label="Application">{{.App}}</td><td data-label="Type">{{.Type}}{{if .Auto}}<br><small>detected automatically</small>{{end}}</td><td data-label="Host"><a href="{{.HostURL}}">{{.Host}}</a></td><td class="wr" data-label="Reason">{{.Reason}}</td></tr>
+{{end}}</table></div></section>{{end}}
+{{if .Bugfix}}<details class="card fold"><summary>{{len .Bugfix}} application{{if ne (len .Bugfix) 1}}s are{{else}} is{{end}} behind by bug-fix releases only</summary>
+<div class="tw"><table class="compact">
+<tr><th>Release</th><th>Application</th><th>Type</th><th>Host</th><th>Installed</th><th>Latest</th></tr>
+{{range .Bugfix}}<tr><td data-label="Release" data-sort="{{.KindRank}}">{{template "updchips" .Info}}{{template "updwhy" .Info}}</td><td data-label="Application">{{.App}}</td><td data-label="Type">{{.Type}}{{if .Auto}}<br><small>detected automatically</small>{{end}}</td><td data-label="Host"><a href="{{.HostURL}}">{{.Host}}</a></td><td data-label="Installed">{{.Installed}}</td><td data-label="Latest">{{if .URL}}<a href="{{.URL}}" rel="noreferrer noopener">{{.Latest}}</a>{{else}}{{.Latest}}{{end}}{{if .ByVersion}}<br><small>by version number only</small>{{end}}</td></tr>
+{{end}}</table></div></details>{{end}}
+{{end}}
+{{end}}{{end}}

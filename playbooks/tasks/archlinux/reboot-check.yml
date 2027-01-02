@@ -1,0 +1,17 @@
+---
+# Arch Linux has no needs-restarting tool. The package of a kernel removes the module directory of its old
+# version, so /usr/lib/modules/<running kernel> is gone after a kernel upgrade. A reboot is needed when
+# the host has a kernel installed and the running kernel is not among the module directories.
+# A host without any module directory (a container) needs none.
+- name: List the installed kernel module directories
+  ansible.builtin.find:
+    paths: /usr/lib/modules
+    file_type: directory
+    recurse: false
+  register: pw_kernels
+
+- name: Remember the result
+  ansible.builtin.set_fact:
+    pw_reboot_needed: >-
+      {{ (pw_kernels.files | length > 0)
+         and (ansible_facts['kernel'] not in (pw_kernels.files | map(attribute='path') | map('basename') | list)) }}
