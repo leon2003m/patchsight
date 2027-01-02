@@ -1,0 +1,11 @@
+[Unit]
+Description=PatchSight: list root-only folders every 15 minutes (optional root helper)
+
+[Timer]
+# the first run is the boot run of the service (pw-root-read.service is enabled too)
+OnBootSec=15min
+OnUnitActiveSec=15min
+RandomizedDelaySec=1min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,8 @@
+#!/bin/sh
+# test stand-in of systemctl: every call goes to $PW_FAKE/calls; the socket is stopped while $PW_FAKE/stopped exists
+echo "$*" >> "$PW_FAKE/calls"
+case " $* " in
+  *" show "*) printf 'LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n' ;;
+  *" is-enabled "*) echo enabled ;;
+  *" is-active "*) [ ! -e "$PW_FAKE/stopped" ] ;;
+esac
