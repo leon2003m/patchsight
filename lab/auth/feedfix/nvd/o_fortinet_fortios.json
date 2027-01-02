@@ -1,0 +1,67 @@
+{
+ "resultsPerPage": 2000,
+ "startIndex": 0,
+ "totalResults": 2,
+ "vulnerabilities": [
+  {
+   "cve": {
+    "id": "CVE-2026-90020",
+    "lastModified": "2026-11-01T00:00:00.000",
+    "metrics": {
+     "cvssMetricV31": [
+      {
+       "cvssData": {
+        "baseScore": 9.8
+       }
+      }
+     ]
+    },
+    "configurations": [
+     {
+      "nodes": [
+       {
+        "cpeMatch": [
+         {
+          "vulnerable": true,
+          "criteria": "cpe:2.3:o:fortinet:fortios:*:*:*:*:*:*:*:*",
+          "versionEndExcluding": "7.4.4"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "cve": {
+    "id": "CVE-2026-90021",
+    "lastModified": "2026-11-01T00:00:00.000",
+    "metrics": {
+     "cvssMetricV31": [
+      {
+       "cvssData": {
+        "baseScore": 6.5
+       }
+      }
+     ]
+    },
+    "configurations": [
+     {
+      "nodes": [
+       {
+        "cpeMatch": [
+         {
+          "vulnerable": true,
+          "criteria": "cpe:2.3:o:fortinet:fortios:*:*:*:*:*:*:*:*",
+          "versionEndExcluding": "7.4.0"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

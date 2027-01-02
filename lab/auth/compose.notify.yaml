@@ -1,0 +1,10 @@
+# Override used ONLY by `make -C lab/auth assess-notify` (docs/ASSESSMENT.md): mounts the lab's chat secrets into the
+# pwauth patchsight container so a generated config can point notify targets at the real Rocket.Chat and Matrix.
+# Not part of the normal stack; the next plain `tenants-on`/`tenants-off` recreate drops these mounts again.
+services:
+  patchsight:
+    volumes:
+      - ../.secrets/rocketchat.webhook.lab:/run/secrets/rc_webhook:ro
+      - ../.secrets/rocketchat.tenant-acme.webhook.lab:/run/secrets/rc_webhook_acme:ro
+      - ../.secrets/rocketchat.tenant-beta.webhook.lab:/run/secrets/rc_webhook_beta:ro
+      - ../.secrets/matrix.token:/run/secrets/matrix_token:ro

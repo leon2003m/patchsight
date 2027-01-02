@@ -1,0 +1,16 @@
+---
+# Sets pw_snapshot: a sorted list of "name=version" strings of all installed packages.
+- name: Read the installed packages
+  ansible.builtin.package_facts:
+    manager: auto
+
+- name: Build the snapshot list
+  ansible.builtin.set_fact:
+    pw_snapshot: >-
+      {%- set out = [] -%}
+      {%- for name, entries in ansible_facts['packages'].items() -%}
+      {%- for e in entries -%}
+      {%- set _ = out.append(name ~ '=' ~ e['version']) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ out | sort }}

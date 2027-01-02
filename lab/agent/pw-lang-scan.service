@@ -1,0 +1,46 @@
+[Unit]
+Description=PatchSight: inventory Python and npm packages (metadata only)
+
+[Service]
+Type=oneshot
+# Optional: PW_PLUGINS=1 turns on the plugin inventory of web applications (docs/ZABBIX-KEYS.md).
+EnvironmentFile=-/etc/patchsight/lang-scan.env
+# On rpm hosts the list of packaged files comes from a step without the protection below ("+"): under SELinux,
+# NoNewPrivileges= stops rpm from entering its domain, so rpm fails inside the protected scan. The step runs only rpm.
+Environment=PW_LANG_OWNED_FILE=/var/lib/patchsight/lang-owned.txt
+ExecStartPre=+/bin/sh -c 'umask 077; f=/var/lib/patchsight/lang-owned.txt; rm -f "$$f"; if ! ls /var/lib/dpkg/info/*.list >/dev/null 2>&1 && command -v rpm >/dev/null 2>&1; then rpm -qal >"$$f.tmp" && mv -f "$$f.tmp" "$$f"; fi; rm -f "$$f.tmp"; exit 0'
+ExecStart=/usr/local/lib/patchsight/pw-lang-scan.sh /var/lib/patchsight/lang.txt
+# Optional switches, for example PW_LANG_BINARIES=1 (read Go and Rust programs, see ZABBIX-KEYS)
+EnvironmentFile=-/etc/patchsight/lang-scan.env
+StateDirectory=patchsight
+# The directory is shared by the three scan units and stays 0755 (same mode in each unit). The result
+# files are 0640 root:<agent group> (the scripts set that), so the directory mode does not expose them.
+StateDirectoryMode=0755
+TimeoutStartSec=1800
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+# Root only to read 0700 home directories: DAC_READ_SEARCH; CAP_CHOWN only to give the result file to the agent group.
+User=root
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_CHOWN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/patchsight
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UMask=0077

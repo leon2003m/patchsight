@@ -1,0 +1,83 @@
+# Default list of well-known third-party package repositories.
+# A match is a label ("known source: <name>, tracked"). The label never makes a package covered or clean.
+# With [inventory] third_party_match = true, packages with a [[source.cpe]] entry are also matched to NVD
+# (docs/THIRD-PARTY-MATCH.md). Add a CPE product only when it exists in the NVD CPE dictionary: a wrong
+# name gives no CVEs and would look clean.
+#
+# cpe.packages  exact package names; "#" stands for one or more digits
+# cpe.products  NVD CPE "vendor:product"
+# cpe.partial   the package holds more than these products: findings are made, the package stays not covered
+#
+# origins    apt Release "o=" value, or the RPM vendor of the package (compared without case,
+#            spaces and punctuation: "Docker, Inc." equals "Docker-Inc.")
+# labels     apt Release "l=" value (same comparison)
+# repo_hosts host or host/path-prefix of the apt repository ("host/path suite" as the agent reports it).
+#            When the agent reports a repository, ONLY repo_hosts decide: a repository that merely
+#            calls itself "Docker" is not the Docker repository. Origins and labels are used when the
+#            agent reports no repository (RPM hosts, older agents).
+# packages   package names or prefixes with one * at the end (without case). Empty = every package
+#            of the repository.
+# advisory   page or feed of the vendor security advisories (may be empty; for later automatic matching).
+
+[[source]]
+id = "docker"
+name = "Docker"
+origins = ["Docker", "Docker, Inc."]
+labels = ["Docker CE"]
+repo_hosts = ["download.docker.com"]
+packages = ["docker-ce", "docker-ce-cli", "docker-ce-rootless-extras", "docker-ce-selinux", "docker-compose-plugin", "docker-buildx-plugin", "docker-model-plugin", "docker-scan-plugin", "containerd.io"]
+advisory = "https://docs.docker.com/security/security-announcements/"
+
+[[source.cpe]]
+packages = ["docker-ce"]
+products = ["mobyproject:moby", "docker:engine", "docker:docker"]
+
+[[source.cpe]]
+packages = ["containerd.io"]
+products = ["linuxfoundation:containerd"]
+partial = "the package also ships runc, whose version the package version does not give"
+
+[[source]]
+id = "grafana"
+name = "Grafana"
+origins = ["Grafana", "Grafana Labs"]
+repo_hosts = ["apt.grafana.com", "rpm.grafana.com"]
+packages = ["grafana", "grafana-enterprise", "grafana-oss", "grafana-agent", "grafana-agent-flow", "grafana-alloy", "alloy", "grafana-pdc-agent", "loki", "promtail", "mimir", "tempo"]
+advisory = "https://grafana.com/tags/security/"
+
+[[source.cpe]]
+packages = ["grafana", "grafana-enterprise", "grafana-oss"]
+products = ["grafana:grafana"]
+
+[[source]]
+id = "postgresql-pgdg"
+name = "PostgreSQL (PGDG)"
+origins = ["apt.postgresql.org", "PostgreSQL Global Development Group"]
+labels = ["PostgreSQL for Debian/Ubuntu repository"]
+repo_hosts = ["apt.postgresql.org", "download.postgresql.org"]
+packages = ["postgresql*", "libpq*", "pgdg-*", "pgbouncer", "pgbackrest", "postgis*", "pgadmin4*", "pgagent*", "repmgr*", "patroni", "barman*", "pg-*", "pgpool*"]
+advisory = "https://www.postgresql.org/support/security/"
+
+[[source.cpe]]
+packages = ["postgresql-#", "postgresql-client-#", "postgresql-contrib-#", "postgresql-server-dev-#", "postgresql-plperl-#", "postgresql-plpython3-#", "postgresql-pltcl-#", "postgresql#", "postgresql#-server", "postgresql#-libs", "postgresql#-contrib", "libpq5", "libpq-dev"]
+products = ["postgresql:postgresql"]
+
+[[source.cpe]]
+packages = ["pgbouncer"]
+products = ["pgbouncer:pgbouncer"]
+
+[[source]]
+id = "zabbix"
+name = "Zabbix"
+origins = ["Zabbix", "Zabbix SIA"]
+repo_hosts = ["repo.zabbix.com"]
+packages = ["zabbix-*"]
+advisory = "https://www.zabbix.com/security_advisories"
+
+[[source.cpe]]
+packages = ["zabbix-server-pgsql", "zabbix-server-mysql", "zabbix-proxy-pgsql", "zabbix-proxy-mysql", "zabbix-proxy-sqlite3", "zabbix-agent", "zabbix-frontend-php", "zabbix-web-service", "zabbix-java-gateway"]
+products = ["zabbix:zabbix"]
+
+[[source.cpe]]
+packages = ["zabbix-agent2"]
+products = ["zabbix:zabbix", "zabbix:zabbix-agent2"]
