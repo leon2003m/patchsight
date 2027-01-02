@@ -1,0 +1,11 @@
+[Unit]
+Description=PatchSight: rootless Podman snapshot of the user %i every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnActiveSec=1s
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

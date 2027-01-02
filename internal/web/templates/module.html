@@ -1,0 +1,21 @@
+{{define "content"}}{{with .Module}}
+<p><a href="{{.HostURL}}">{{.Host}}</a> &middot; <a href="{{.ListURL}}">in the software list of the host</a></p>
+<div class="card"><div class="ch"><h2>{{.Product}} {{.Version}}</h2></div><div class="cb">
+<p>{{.SourceLabel}} <code>{{.Path}}</code> on host {{.Host}}. Identity <code>{{.Identity}}</code>{{if .PURL}}, package URL <code>{{.PURL}}</code>{{end}}{{if .CPEVendor}}, NVD product <code>a:{{.CPEVendor}}:{{.CPEProduct}}</code>{{end}}.</p>
+<p>{{.Evidence}}.</p>
+{{if eq .Coverage "covered"}}<p><strong>Covered.</strong> {{.Reason}}. That is a statement about the feed, not a proof that the program is safe.</p>
+{{else}}<div class="note warn"><strong>Detected, not covered.</strong> {{.Reason}}. No finding here does not mean that the program is clean.</div>{{end}}
+</div></div>
+<section class="card"><div class="ch"><h2>CVEs of the program at <code>{{.Path}}</code></h2><span class="cnt">{{if or .Open (eq .Coverage "covered")}}{{.Open}} open{{else}}unknown{{end}}{{if .Closed}}, {{.Closed}} listed as info only{{end}}</span></div>
+{{if or .NVD .Findings}}<p class="cb">These findings come from the program at this path. The path is where the host scanner read the version.</p>
+{{if .NVD}}<div class="tw"><table class="compact">
+<tr><th>CVE</th><th>State</th><th>Severity</th><th>KEV</th><th>Source</th><th>Reason</th></tr>
+{{range .NVD}}<tr><td><a href="/cves/{{.VulnID | pathesc}}"><code>{{.VulnID}}</code></a></td><td><strong>{{label .State}}</strong></td><td class="sev-{{.Severity}}">{{.Severity}}</td><td>{{if .KEV}}yes{{else}}no{{end}}</td><td>{{label .Source}} (NVD match of the CPE)</td><td class="txt">{{.Reason}}</td></tr>
+{{end}}</table></div>{{end}}
+{{if .Findings}}<div class="tw"><table class="compact">
+<tr><th>CVE</th>{{if eq $.Module.Source "private-repo"}}<th>Package</th>{{end}}<th>Status</th><th>Severity</th><th>Fixed in</th><th>Source</th><th>Title</th></tr>
+{{range .Findings}}<tr><td><a href="/cves/{{.VulnID | pathesc}}"><code>{{.VulnID}}</code></a></td>{{if eq $.Module.Source "private-repo"}}<td>{{.Pkg}} {{.Installed}}</td>{{end}}<td>{{label .Status}}</td><td class="sev-{{.Severity}}">{{.Severity}}</td><td>{{if .FixedVersion}}{{.FixedVersion}}{{else}}no fix known{{end}}</td><td>Vulnerability scan of the package</td><td class="txt">{{.Title}}</td></tr>
+{{end}}</table></div>{{end}}
+{{else if eq .Coverage "covered"}}<p class="cb">No open CVE is known for this module as of the last feed data.</p>{{else}}<p class="cb">The open CVEs of this module are unknown: it is not covered.</p>{{end}}
+</section>
+{{end}}{{end}}

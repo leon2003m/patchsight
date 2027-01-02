@@ -1,0 +1,40 @@
+---
+# The Podman API socket of each rootless user (pw_rl: name, uid) is enabled AND active afterwards. An enabled socket
+# that is stopped is started too. Used by agent-install.yml; ci/playbook-lint/tests/agent-rootless.yml runs it.
+- name: Look if the Podman socket of the user is enabled and active
+  ansible.builtin.command:
+    argv:
+      - runuser
+      - -u
+      - "{{ item.name }}"
+      - --
+      - env
+      - "XDG_RUNTIME_DIR=/run/user/{{ item.uid }}"
+      - sh
+      - -c
+      - "systemctl --user is-enabled --quiet podman.socket && systemctl --user is-active --quiet podman.socket"
+  loop: "{{ pw_rl }}"
+  register: pw_rl_sock
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Enable and start the Podman socket of the user
+  ansible.builtin.command:
+    argv:
+      - runuser
+      - -u
+      - "{{ item.item.name }}"
+      - --
+      - env
+      - "XDG_RUNTIME_DIR=/run/user/{{ item.item.uid }}"
+      - systemctl
+      - --user
+      - enable
+      - --now
+      - podman.socket
+  loop: "{{ pw_rl_sock.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: item.rc != 0
+  changed_when: true

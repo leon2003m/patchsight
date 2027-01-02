@@ -1,0 +1,111 @@
+---
+# Removes the snapshot timer and folder of rootless users that are gone or no longer listed (see agent-install.yml).
+# Variables: pw_rl_dir, pw_rl_wants, pw_rootless, pw_rl (name, uid of the listed users, may be unset),
+# pw_podman_rootless_users (set or not). ci/playbook-lint/tests/agent-rootless.yml runs these tasks.
+# pw_rl_nsswitch (optional, default /etc/nsswitch.conf) is for the tests.
+# Without the variable, "getent does not find the user" (exit 2) also is the answer while SSSD or LDAP is down. It
+# proves that the user is gone only when the passwd line of nsswitch.conf names no source besides files and systemd.
+- name: Look for user snapshot timers
+  ansible.builtin.find:
+    paths: "{{ pw_rl_wants }}"
+    patterns: "pw-podman-user-snapshot@*.timer"
+    file_type: any
+  register: pw_rl_timers
+
+- name: Look for user snapshot folders
+  ansible.builtin.find:
+    paths: "{{ pw_rl_dir }}"
+    file_type: directory
+  register: pw_rl_dirs
+
+- name: Look if the users of these timers and folders exist
+  ansible.builtin.command:
+    argv: [getent, passwd, "{{ item }}"]
+  loop: "{{ pw_rl_timer_users + pw_rl_dir_uids }}"
+  register: pw_rl_exists
+  changed_when: false
+  failed_when: pw_rl_exists.rc not in [0, 2]
+  check_mode: false
+  vars:
+    pw_rl_timer_users: >-
+      {{ pw_rl_timers.files | map(attribute='path') | map('basename')
+         | map('regex_replace', '^pw-podman-user-snapshot@(.*)[.]timer$', '\1') | list }}
+    pw_rl_dir_uids: >-
+      {{ pw_rl_dirs.files | map(attribute='path') | map('basename') | select('match', '^[1-9][0-9]*$') | list }}
+
+- name: Read the sources of the user database
+  ansible.builtin.slurp:
+    src: "{{ pw_rl_nsswitch | default('/etc/nsswitch.conf') }}"
+  register: pw_rl_nss
+  failed_when: false
+  when: pw_podman_rootless_users is undefined
+
+- name: Work out what to remove
+  ansible.builtin.set_fact:
+    pw_rl_old_timers: >-
+      {{ pw_rl_timers.files | map(attribute='path') | map('basename')
+         | map('regex_replace', '^pw-podman-user-snapshot@(.*)[.]timer$', '\1')
+         | select('in', pw_rl_stale) | reject('in', pw_rootless) | list }}
+    # A folder has no name, only a user ID, and the ID of a deleted user can belong to another user by now. So, without
+    # the variable, when the timer of a user that is gone is removed, every folder whose ID no remaining timer user has
+    # goes with it. With the variable, every folder of a user that is not listed goes.
+    pw_rl_old_uids: >-
+      {{ pw_rl_dirs.files | map(attribute='path') | map('basename') | select('match', '^[1-9][0-9]*$')
+         | select('in', pw_rl_orphans if pw_podman_rootless_users is undefined
+                        and pw_rl_local_only | bool
+                        and pw_rl_timer_results | selectattr('rc', 'equalto', 2) | list | length > 0 else pw_rl_stale)
+         | reject('in', pw_rl | default([]) | map(attribute='uid') | list) | list }}
+  vars:
+    # users that are proven gone; with the variable set, every user (the listed ones are left out above)
+    pw_rl_stale: >-
+      {{ pw_rl_exists.results | map(attribute='item') | list if pw_podman_rootless_users is defined
+         else pw_rl_exists.results | selectattr('rc', 'equalto', 2) | map(attribute='item') | list
+         if pw_rl_local_only | bool else [] }}
+    # no file, no passwd line or any other source: not local only, nothing is proven
+    pw_rl_sources: >-
+      {{ ((pw_rl_nss.content | default('') | b64decode).splitlines()
+          | map('regex_replace', '#.*$', '') | select('match', '^\s*passwd\s*:')
+          | map('regex_replace', '^\s*passwd\s*:|\[[^\]]*\]', ' ') | join(' ')).split() }}
+    pw_rl_local_only: >-
+      {{ pw_rl_sources | length > 0 and pw_rl_sources | difference(['files', 'systemd']) | length == 0 }}
+    # what getent said about the users of the timers (the first results of the loop)
+    pw_rl_timer_results: "{{ pw_rl_exists.results[: pw_rl_timers.files | length] }}"
+    # every folder that does not belong to the user of a remaining timer (passwd line: name:x:uid:...)
+    pw_rl_orphans: >-
+      {{ pw_rl_exists.results | map(attribute='item') | reject('in',
+           pw_rl_timer_results | selectattr('rc', 'equalto', 0)
+           | map(attribute='stdout') | map('regex_replace', '^[^:]*:[^:]*:([0-9]+):.*$', '\1') | list) | list }}
+
+- name: Name the users that are not found but kept
+  ansible.builtin.debug:
+    msg: >-
+      keeping the rootless Podman setup of {{ pw_rl_unfound }}: not found, but /etc/nsswitch.conf has user sources
+      besides files and systemd (or cannot be read), so they may only be unreachable. To remove a setup, set
+      pw_podman_rootless_users.
+  when:
+    - pw_podman_rootless_users is undefined
+    - pw_rl_unfound | length > 0
+    - pw_rl_old_timers | length == 0 and pw_rl_old_uids | length == 0
+  vars:
+    pw_rl_unfound: "{{ pw_rl_exists.results | selectattr('rc', 'equalto', 2) | map(attribute='item') | list }}"
+
+- name: Name the rootless setups that are removed
+  ansible.builtin.debug:
+    msg: "removing rootless Podman snapshots: timers of {{ pw_rl_old_timers }}, folders of the user IDs {{ pw_rl_old_uids }}"
+  when: pw_rl_old_timers | length > 0 or pw_rl_old_uids | length > 0
+
+# The folders go first: after an interrupted run the timer of a gone user is still there, so the next run decides the
+# same again.
+- name: Delete the snapshot folder of removed users
+  ansible.builtin.file:
+    path: "{{ pw_rl_dir }}/{{ item }}"
+    state: absent
+  loop: "{{ pw_rl_old_uids }}"
+
+- name: Stop and disable the snapshot timer of removed users
+  ansible.builtin.systemd_service:
+    name: pw-podman-user-snapshot@{{ item }}.timer
+    enabled: false
+    state: stopped
+  loop: "{{ pw_rl_old_timers }}"
+  when: not ansible_check_mode

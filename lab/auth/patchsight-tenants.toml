@@ -1,0 +1,26 @@
+# Tenant blocks for the lab (docs/TENANTS.md). NOT part of the default lab config: it is appended to
+# patchsight.toml by `make -C lab/auth tenants-on` (patchsight has no include mechanism).
+# The global admin_group / viewer_group of patchsight.toml (patchsight-admin / patchsight-viewer)
+# still see all tenants plus the unassigned and ambiguous hosts.
+#
+# Lab hosts (Zabbix groups set by `python3 -I lab/scripts/bootstrap.py tenants`):
+#   pw-debian13     ACME/Linux            -> acme
+#   pw-debian12     Beta/Linux            -> beta
+#   pw-ubuntu2404   (neither)             -> unassigned
+#   pw-tenant-both  ACME/Linux+Beta/Linux -> ambiguous (agentless, no data)
+# `notify` is left out: the lab has no named notify targets.
+
+[[tenant]]
+id           = "acme"
+name         = "ACME GmbH"
+source       = "default"
+host_groups  = ["ACME/Linux"]
+viewer_group = "patchsight-acme-viewer"
+admin_group  = "patchsight-acme-admin"
+
+[[tenant]]
+id           = "beta"
+name         = "Beta AG"
+source       = "default"
+host_groups  = ["Beta/Linux"]
+viewer_group = "patchsight-beta-viewer"
