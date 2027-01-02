@@ -1,0 +1,5 @@
+#pw-v1 rpm
+openssl-1_1		1.1.1d	11.3.1	x86_64	openssl-1_1-1.1.1d-11.3.1.src.rpm
+libopenssl1_1		1.1.1d	11.3.1	x86_64	openssl-1_1-1.1.1d-11.3.1.src.rpm
+bash		4.4	150400.25.5	x86_64	bash-4.4-150400.25.5.src.rpm
+glibc		2.31	150300.74.1	x86_64	glibc-2.31-150300.74.1.src.rpm

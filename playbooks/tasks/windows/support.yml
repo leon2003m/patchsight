@@ -1,0 +1,25 @@
+---
+# Included by every Windows playbook of this library after the facts are gathered.
+# Fails clearly for a Windows version that is not supported. Needs ansible_facts from
+# ansible.windows.setup (gather_subset min): os_family, distribution (the caption) and
+# distribution_version (major.minor.build.revision).
+- name: Refuse a Windows version that is not supported
+  vars:
+    pw_build: "{{ (ansible_facts['distribution_version'] | default('0.0.0.0')).split('.')[2] | default('0') }}"
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] | default('') == 'Windows'
+      - ansible_facts['distribution'] | default('') is match('^Microsoft Windows (Server (2016|2019|2022|2025)|10|11)( |$)')
+      - ansible_facts['distribution_major_version'] | default('0') | int == 10
+      - pw_build is match('^[0-9]+$')
+      - pw_build | int >= 14393
+    fail_msg: >-
+      refusing: unsupported system {{ ansible_facts['distribution'] | default('unknown') }}
+      {{ ansible_facts['distribution_version'] | default('') }}
+      (os_family {{ ansible_facts['os_family'] | default('unknown') }}). Supported: Windows Server 2016, 2019, 2022, 2025
+      and Windows 10 or 11 (build 14393 or newer). See docs/PLAYBOOKS.md.
+    quiet: true
+
+- name: Set the family
+  ansible.builtin.set_fact:
+    pw_family: windows

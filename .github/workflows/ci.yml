@@ -1,0 +1,163 @@
+# CI: the full check of `make check`, split into parallel jobs. Race-detector tests of internal/store are
+# sharded by measured test duration (ci/shard-tests.sh), the other packages run in three groups (ci/package-group.sh).
+# Only shell steps: no third-party actions, no Node.js. Everything runs in digest-pinned images.
+name: CI
+
+on:
+  push:
+    branches: [main, dev, 'dev/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # golang 1.27.5 (multi-arch index digest). Bump on purpose: docker buildx imagetools inspect golang:<version>.
+  GO_IMAGE: golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4
+  # debian trixie-slim (multi-arch index digest) for the agent shell tests.
+  DEBIAN_IMAGE: debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+
+jobs:
+  race-store:
+    name: race store ${{ matrix.shard }}/10
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraHeader=$auth" clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" src
+          git -C src -c "http.extraHeader=$auth" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C src checkout --quiet "$GITHUB_SHA"
+
+      - name: Race tests, shard ${{ matrix.shard }} of 10
+        env:
+          DOCKER_ARGS: -e CGO_ENABLED=1
+        run: |
+          sh src/ci/go-docker.sh 'set -o pipefail && sh ci/shard-tests.sh -c 10 ./internal/store && go test -v -race -count=1 -timeout 60m -run "$(sh ci/shard-tests.sh ${{ matrix.shard }} 10 ./internal/store)" ./internal/store | { grep -vE "^=== (RUN|PAUSE|CONT|NAME)" || true; }'
+
+  race-rest:
+    name: race ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [web, cmd, other]
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraHeader=$auth" clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" src
+          git -C src -c "http.extraHeader=$auth" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C src checkout --quiet "$GITHUB_SHA"
+
+      - name: Race tests, group ${{ matrix.group }}
+        env:
+          DOCKER_ARGS: -e CGO_ENABLED=1
+        run: |
+          sh src/ci/go-docker.sh 'sh ci/package-group.sh -c && go test -race -count=1 -timeout 60m $(sh ci/package-group.sh ${{ matrix.group }})'
+
+  check:
+    name: static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraHeader=$auth" clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" src
+          git -C src -c "http.extraHeader=$auth" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C src checkout --quiet "$GITHUB_SHA"
+
+      # These are the targets of `make check` without the tests (the race jobs run those).
+      - name: vet, lint, gosec, govulncheck, deadcode, dupl, export-check, zabbix70-check, vendor-check
+        env:
+          DOCKER_ARGS: -e CGO_ENABLED=0
+        run: |
+          sh src/ci/go-docker.sh 'make sec-tools && make vendor-check vet lint sec deadcode dupl export-check zabbix70-check'
+
+      - name: config-keys and init-test
+        run: |
+          set -eu
+          cd src
+          make config-keys init-test
+
+  shell:
+    name: agent shell tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraHeader=$auth" clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" src
+          git -C src -c "http.extraHeader=$auth" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C src checkout --quiet "$GITHUB_SHA"
+
+      # seccomp=unconfined: one test uses unshare for a user namespace.
+      - name: Shell tests with mawk, gawk and busybox awk
+        run: |
+          set -eu
+          docker run --rm --security-opt seccomp=unconfined -v "$PWD/src:/src" -w /src \
+            "$DEBIAN_IMAGE" sh ci/shell-tests.sh
+
+  playbooks:
+    name: playbook lint and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraHeader=$auth" clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" src
+          git -C src -c "http.extraHeader=$auth" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C src checkout --quiet "$GITHUB_SHA"
+
+      # The image (ci/playbook-lint/Dockerfile) has a digest-pinned base and hash-pinned tools.
+      # The checks run without network and with the repo mounted read-only.
+      - name: make playbook-ci
+        run: |
+          set -eu
+          cd src
+          make playbook-ci
+
+  all-green:
+    name: all green
+    if: always()
+    needs: [race-store, race-rest, check, shell, playbooks]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job must have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -eu
+          echo "results: $RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || { echo "a job did not succeed" >&2; exit 1; }
+          done

@@ -1,0 +1,46 @@
+[Unit]
+Description=PatchSight: read-only Docker socket proxy (wollomatic/socket-proxy, container and image lists only)
+Documentation=https://github.com/wollomatic/socket-proxy
+# The proxy is a maintained container, not PatchSight code. systemd (not the Docker restart policy) runs it:
+# - systemd creates /run/patchsight-docker again after each boot (tmpfs) with the correct owner and mode;
+# - one place for state and logs (systemctl status, journalctl -u pw-docker-proxy);
+# - the repository installs no Ansible collection for Docker (community.docker).
+Requires=docker.service
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=simple
+# Written by playbooks/agent-install.yml:
+#   PW_DOCKER_PROXY_IMAGE  image, pinned by tag and digest (name:tag@sha256:...)
+#   PW_DOCKER_PROXY_USER   <uid of the system user pw-docker-proxy>:<gid of the zabbix group>
+#   PW_DOCKER_PROXY_DOCKER_GID  group of /var/run/docker.sock
+EnvironmentFile=/etc/patchsight/docker-proxy.env
+# Only the zabbix group can enter the directory; the proxy (uid pw-docker-proxy) creates the socket in it.
+ExecStartPre=/usr/bin/install -d -o pw-docker-proxy -g zabbix -m 0750 /run/patchsight-docker
+ExecStartPre=/bin/rm -f /run/patchsight-docker/docker.sock
+ExecStartPre=-/usr/bin/docker rm -f pw-docker-proxy
+# - unix socket only (-proxysocketendpoint turns the TCP listener off), mode 0660, owner pw-docker-proxy,
+#   group zabbix: only the zabbix agent can connect;
+# - -allowGET: only GET of the container list and the image list, with an optional /v1.NN API version.
+#   The proxy anchors the expression (^...$) and matches the path only. Every other path gets 403, every
+#   other method (POST, PUT, DELETE, HEAD) gets 405: no inspect, no archive, no export, no exec, no create;
+# - no network, read-only root file system, no capabilities, no new privileges, small memory and pid limits,
+#   docker.sock read-only (the mount flag does not limit API calls; the allow list does).
+# "$$" is a literal "$" for systemd.
+ExecStart=/usr/bin/docker run --rm --name pw-docker-proxy \
+  --user ${PW_DOCKER_PROXY_USER} --group-add ${PW_DOCKER_PROXY_DOCKER_GID} \
+  --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --memory 32m --pids-limit 32 --log-driver none \
+  -v /var/run/docker.sock:/var/run/docker.sock:ro -v /run/patchsight-docker:/run/patchsight-docker \
+  ${PW_DOCKER_PROXY_IMAGE} \
+  -proxysocketendpoint /run/patchsight-docker/docker.sock -proxysocketendpointfilemode 0660 \
+  -allowGET=^(/v1[.][0-9]{1,3})?/(containers|images)/json$$ \
+  -loglevel WARN
+ExecStop=/usr/bin/docker stop -t 10 pw-docker-proxy
+ExecStopPost=/bin/rm -f /run/patchsight-docker/docker.sock
+Restart=always
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target

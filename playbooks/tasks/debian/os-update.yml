@@ -1,0 +1,13 @@
+---
+- name: Refuse a security-only update on the Debian family
+  ansible.builtin.assert:
+    that:
+      - not pw_security_only
+    fail_msg: "refusing: security_only is not supported on the Debian family (apt cannot select security updates cleanly). Use security_only=false."
+    quiet: true
+
+- name: Refresh package lists and dist-upgrade
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 0
+    upgrade: dist
